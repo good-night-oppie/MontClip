@@ -2356,6 +2356,19 @@ async function handleRequest(req, res) {
     return;
   }
 
+  /* API: where speech ends in a short window (#380): the sentence dialog's 〔试听到下一句说完〕 sends up to 5 s of mono
+     16 kHz float32 PCM around the next caption's end; the local Silero VAD answers {end} (null: no speech). Read only. */
+  if (p === "/api/sentence-tail" && req.method === "POST") {
+    const bytes = Number(req.headers["content-length"]);
+    if (!Number.isInteger(bytes) || bytes <= 0 || bytes > 320000 || bytes % 4) {
+      sendJSON(res, 400, {error: "Expected up to five seconds of 16 kHz float32 PCM"}); return;
+    }
+    try {
+      const end = require("./sentence-tail")(ASR_DIR, await readBody(req));
+      sendJSON(res, 200, { end });
+    } catch { sendJSON(res, 503, { end: null }); }
+    return;
+  }
   /* API: one frame of a source clip, or an N-up contact sheet across it —
      the "eyes" to go with /api/analyze's ears, so an agent can look at a
      moment instead of guessing from an energy number. JPEG in, JPEG out.
