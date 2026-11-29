@@ -12639,7 +12639,11 @@ async function showSentenceSelection(suggestion = null, onApplied = null, onCanc
       const start = Math.max(next.start, Math.min(end, limit) - 3);
       try {
         if (limit <= start) continue;
-        const mix = await renderAudioMix(start, limit, { raw: true });
+        // a heard sound in the window that is offline or cannot be decoded: the VAD would hear the other tracks only,
+        // so this range plays as 〔试听选段〕 does (QQ on #381)
+        if (mediaClips().some((c) => (c.kind === "audio" || c.kind === "video") && clipRenders(c) && c.start < limit && c.start + c.duration > start
+          && (!getMedia(c.mediaId) || isMediaOffline(c.mediaId)) && exportAudioHeard(c, getMedia(c.mediaId)))) continue;
+        const mix = await renderAudioMix(start, limit, { raw: true, strict: true });
         if (generation !== auditionGeneration) return;
         if (!mix) continue;
         const left = mix.getChannelData(0), right = mix.getChannelData(1);
@@ -21158,7 +21162,10 @@ async function renderAudioMix(t0, t1, opts = {}) {
   }
   const results = await Promise.all(jobs);
   const failed = exportMixFailure(results);
+  // strict (the sentence dialog's listen-through, #380): a heard sound that could not be read fails the raw mix too,
+  // so the VAD never judges a window with the voice missing
   if (failed && !opts.raw) throw failed;
+  if (failed && opts.strict) throw failed;
   if (Array.isArray(opts.silent)) opts.silent.push(...exportSilentSegments(results));
   const sources = results.filter((r) => r && !r.failed);
   if (!sources.length) return null;

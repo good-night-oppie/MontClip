@@ -43,6 +43,10 @@ test('the dialog: an extra button, a stop, and nothing it plays is written to th
   const app = read('app/app.js'), s = app.slice(app.indexOf('async function showSentenceSelection('), app.indexOf('dialog.querySelector("[data-apply]").addEventListener'));
   a.match(s, /data-next/); a.match(s, /data-stop/);
   a.match(s, /fetch\("\/api\/sentence-tail", \{ method: "POST", body: pcm \}\)/);
+  // QQ on #381: a heard sound that fails to decode (or is offline) must not leave the VAD the other tracks only
+  a.match(s, /renderAudioMix\(start, limit, \{ raw: true, strict: true \}\)/);
+  a.match(s, /isMediaOffline\(c\.mediaId\)\) && exportAudioHeard\(c, getMedia\(c\.mediaId\)\)\)\) continue;/);
+  a.match(app, /if \(failed && opts\.strict\) throw failed;/);
   // the audition plays its own copy of the ranges; the plan, the project and IN / OUT are not touched
   a.match(s, /ranges = plan\.keep\.map\(r => \(\{ \.\.\.r \}\)\)/);
   a.ok(!/plan\.keep\[[^\]]+\]\.to\s*=|scheduleSave|applyProject|pushUndo|inPoint\s*=|outPoint\s*=/.test(s.slice(s.indexOf('const audition'))));
