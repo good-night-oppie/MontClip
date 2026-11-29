@@ -399,6 +399,8 @@
     "sd-title": ["Select sentences", "按句选段"],
     "sd-intro": ["Only the checked sentences are kept, joined in order; the gaps and other media are removed from the edit. Source files stay unchanged, and one Undo restores it.", "只把勾选的句子接起来，其余部分从剪辑里去掉。原录像不会被改动，点一次撤销就能恢复。"],
     "sd-ranges": ["Or ordered ranges in seconds, one start,end per line (overrides the checks)", "或者按先后顺序填时间段（单位：秒，每行一段，写成 起点,终点）。填了就不看勾选。"],
+    "sd-next": ["Listen through the next sentence", "试听到下一句说完"],
+    "sd-stop": ["Stop listening", "停止试听"],
     "sd-preview": ["Preview", "试听选段"],
     "sd-apply": ["Apply", "保留选段"],
     "sd-cancel": ["Cancel", "取消"],
