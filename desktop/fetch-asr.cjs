@@ -57,9 +57,11 @@ async function main() {
     if (!fs.existsSync(path.join(stage, "engine", "node_modules", "sherpa-onnx-" + platform.replace(/^win32/, "win"))))
       throw new Error("no sherpa-onnx native package for " + platform);
     // the VAD
-    const vad = manifest.engine.vad, vadTo = path.join(stage, vad.file);
-    await download(vad.url, vadTo);
-    if (fs.statSync(vadTo).size !== vad.size || sha256(vadTo) !== vad.sha256) throw new Error(vad.file + ": does not match its SHA-256");
+    for (const vad of [manifest.engine.vad, manifest.engine.auditionVad]) {
+      const vadTo = path.join(stage, vad.file);
+      await download(vad.url, vadTo);
+      if (fs.statSync(vadTo).size !== vad.size || sha256(vadTo) !== vad.sha256) throw new Error(vad.file + ": does not match its SHA-256");
+    }
     // the models, the way the app gets them
     if (models.length) {
       const { createStore } = require("../server/asr-models"), { fetchFile } = require("../asr-download");
@@ -103,6 +105,7 @@ function verify({ dir = VENDOR, models = false } = {}) {
     if (rel.startsWith("models/") && !models) continue;
     check(rel, want);
   }
+  check(manifest.engine.auditionVad.file, manifest.engine.auditionVad.sha256);
   check(manifest.engine.vad.file, manifest.engine.vad.sha256);
   if (!Object.keys(source.files).some((rel) => rel.startsWith("engine/node_modules/sherpa-onnx-node/"))) bad.push("engine: missing");
   if (models) for (const key of ["asr", "punct"]) for (const [name, f] of Object.entries(manifest.models[key].files)) check(`models/${key}/${name}`, f.sha256);

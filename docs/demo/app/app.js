@@ -12573,6 +12573,7 @@ async function showSentenceSelection(suggestion = null, onApplied = null, onCanc
     <textarea data-ranges rows="2" placeholder="9,12&#10;1,4"></textarea></label>
     <div data-sentences></div><p data-summary role="status"></p>
     <div class="tr-row"><button type="button" class="btn" data-preview>${say("own.sd-preview")}</button>
+    ${byTime ? "" : '<button type="button" class="btn" data-next>' + say("own.sd-next") + '</button><button type="button" class="btn" data-stop>' + say("own.sd-stop") + '</button>'}
     <button type="button" class="btn primary" data-apply>${say("own.sd-apply")}</button>
     <button class="btn" value="cancel">${say("own.sd-cancel")}</button></div></form>`;
   // both dialogs say a refusal with #36's final words (JJ, 8 PRs: one set of words for this dialog)
@@ -12580,9 +12581,10 @@ async function showSentenceSelection(suggestion = null, onApplied = null, onCanc
   const list = dialog.querySelector("[data-sentences]"), summary = dialog.querySelector("[data-summary]");
   if(suggestion){dialog.querySelector('[data-ranges]').value=suggestion.keep.map(r=>r.from+','+r.to).join('\n');dialog.querySelector('[data-ranges]').readOnly=true;list.hidden=true;}
   const selected = new Set();
-  let previewTimer, plan;
+  let previewTimer, plan, auditionGeneration = 0;
   let previewSettings;
   const stopPreview = () => {
+    auditionGeneration++;
     clearInterval(previewTimer); previewTimer = null; pause();
     if (previewSettings) {
       state.workAreaPlay = previewSettings.limit; setPreviewRate(previewSettings.rate); previewSettings = null;
@@ -12610,6 +12612,7 @@ async function showSentenceSelection(suggestion = null, onApplied = null, onCanc
     } catch (error) { plan = null; summary.textContent = ownError(error); }
     dialog.querySelector("[data-apply]").disabled = !plan;
     dialog.querySelector("[data-preview]").disabled = !plan;
+    if (!byTime) dialog.querySelector("[data-next]").disabled = !plan;
   };
   for (const c of captions) {
     const label = document.createElement("label"), input = document.createElement("input"), text = document.createElement("span");
@@ -12621,22 +12624,59 @@ async function showSentenceSelection(suggestion = null, onApplied = null, onCanc
   dialog.querySelector("[data-ranges]").addEventListener("input", refresh);
   const current = () => JSON.stringify(projectJSON()) === signature && runtime.projectId === projectId && runtime.projectGen===projectGen && SeqLib.activeId(seqRoot())===sequenceId && (!suggestion||!busy()&&MontClipProposal.current(suggestion,projectJSON(),proposalContext()));
   const changed = () => { stopPreview(); summary.textContent = uiText("own.sd-changed"); };
-  dialog.querySelector("[data-preview]").addEventListener("click", () => {
+  const audition = async (extended) => {
     if (!plan) return;
     if (!current()) { changed(); return; }
     stopPreview();
+    const generation = auditionGeneration, ranges = plan.keep.map(r => ({ ...r }));
+    if (extended) for (const range of ranges) {
+      const next = captions.find(c => c.start >= range.to - 1e-6);
+      // the next sentence is already kept (it plays anyway): no extension here
+      if (!next || ranges.some(r => r !== range && r.from < next.start + next.duration - 1e-6 && r.to > next.start + 1e-6)) continue;
+      const end = next.start + next.duration;
+      const following = captions.find(c => c.start > next.start);
+      const limit = Math.min(end + 0.8, following?.start ?? Infinity, doc.clips.reduce((t,c) => Math.max(t,c.start+c.duration),0));
+      const start = Math.max(next.start, Math.min(end, limit) - 3);
+      try {
+        if (limit <= start) continue;
+        // a heard sound in the window that is offline or cannot be decoded: the VAD would hear the other tracks only,
+        // so this range plays as 〔试听选段〕 does (QQ on #381)
+        if (mediaClips().some((c) => (c.kind === "audio" || c.kind === "video") && clipRenders(c) && c.start < limit && c.start + c.duration > start
+          && (!getMedia(c.mediaId) || isMediaOffline(c.mediaId)) && exportAudioHeard(c, getMedia(c.mediaId)))) continue;
+        const mix = await renderAudioMix(start, limit, { raw: true, strict: true });
+        if (generation !== auditionGeneration) return;
+        if (!mix) continue;
+        const left = mix.getChannelData(0), right = mix.getChannelData(1);
+        const pcm = new Float32Array(Math.floor(left.length / 3));
+        for (let i = 0; i < pcm.length; i++) {
+          let sum = 0;
+          for (let j = 0; j < 3; j++) sum += left[i*3+j] + right[i*3+j];
+          pcm[i] = sum / 6;
+        }
+        const response = await fetch("/api/sentence-tail", { method: "POST", body: pcm });
+        if (response.ok) {
+          const { end: tail } = await response.json();
+          range.to = Math.max(range.to, Math.min(limit, Math.max(end, Number.isFinite(tail) ? start + tail : end) + 0.15));
+        }
+      } catch (e) { console.warn("[MontClip] listen through the next sentence: the original range plays", e && e.message); }
+      if (generation !== auditionGeneration) return;
+    }
+    if (generation !== auditionGeneration || !current()) return;
     let index = 0;
     previewSettings = { limit: state.workAreaPlay, rate: state.previewRate };
     state.workAreaPlay = false; setPreviewRate(1);
-    setTime(plan.keep[0].from); play();
+    setTime(ranges[0].from); play();
     previewTimer = setInterval(() => {
       if (!current()) { changed(); return; }
-      if (state.time >= plan.keep[index].to - 1e-6) {
-        if (++index >= plan.keep.length) { stopPreview(); return; }
-        setTime(plan.keep[index].from); play();
+      if (state.time >= ranges[index].to - 1e-6) {
+        if (++index >= ranges.length) { stopPreview(); return; }
+        setTime(ranges[index].from); play();
       } else if (!state.playing) stopPreview();
     }, 20);
-  });
+  };
+  dialog.querySelector("[data-preview]").addEventListener("click", () => audition(false));
+  dialog.querySelector("[data-next]")?.addEventListener("click", () => audition(true));
+  dialog.querySelector("[data-stop]")?.addEventListener("click", stopPreview);
   dialog.querySelector("[data-apply]").addEventListener("click", () => {
     if (!plan) return;
     stopPreview();
@@ -21122,7 +21162,10 @@ async function renderAudioMix(t0, t1, opts = {}) {
   }
   const results = await Promise.all(jobs);
   const failed = exportMixFailure(results);
+  // strict (the sentence dialog's listen-through, #380): a heard sound that could not be read fails the raw mix too,
+  // so the VAD never judges a window with the voice missing
   if (failed && !opts.raw) throw failed;
+  if (failed && opts.strict) throw failed;
   if (Array.isArray(opts.silent)) opts.silent.push(...exportSilentSegments(results));
   const sources = results.filter((r) => r && !r.failed);
   if (!sources.length) return null;

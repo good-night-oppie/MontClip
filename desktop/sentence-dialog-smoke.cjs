@@ -26,7 +26,7 @@ const READ=`(()=>{const d=document.querySelector("dialog.sentence-dialog[open]")
 const TICK=(i)=>`(()=>{const d=document.querySelector("dialog.sentence-dialog[open]");const b=d.querySelectorAll("[data-sentences] input")[${i}];b.click();return d.querySelector("[data-summary]").textContent;})()`;
 const original=BrowserWindow.prototype.loadURL;
 BrowserWindow.prototype.loadURL=async function(...args){await original.apply(this,args);const win=this,read=s=>win.webContents.executeJavaScript(s),wait=ms=>new Promise(r=>setTimeout(r,ms));
- const results={};
+ const results={};if(process.env.MONTCLIP_VERIFY_AUDITION)win.webContents.on('console-message',(_e,_l,m)=>process.stdout.write('PAGE '+m+'\n'));
  try{await read(`(async()=>{const until=Date.now()+15000;while(!state.connected&&Date.now()<until)await new Promise(r=>setTimeout(r,25));})()`);
   win.setContentSize(1270,800);await wait(600);
   await read(SETUP);await wait(500);
@@ -41,7 +41,75 @@ BrowserWindow.prototype.loadURL=async function(...args){await original.apply(thi
    results[language]={own:r.own,summary,checks:{oneLanguage:!other.test(r.own.replace(/SRT/g,'')),summaryOneLanguage:!other.test(summary.replace(/\\d|[sS]\\b/g,'')),noFalsePartial:!PARTIAL[language].test(summary)}};
    await read(`document.querySelector("dialog.sentence-dialog[open]").close();true`);await wait(300);
   }
-  // second pass: keep both sentences, then reopen and keep one of the new captions whole
+  // #380: preview, listen through the next sentence twice, stop: nothing is written — the project, the ticks, the
+  // undo history, IN / OUT and the export range are as they were; then 保留选段 and one undo bring the timeline back
+  await read('project.inPoint=0.1;project.outPoint=1.9;scheduleSave();flushSave()'); await wait(200);
+  await read('showSentenceSelection();true'); await wait(350); await read(TICK(0));
+  const snapshot = 'JSON.stringify({project:projectJSON(),selection:[...document.querySelectorAll("[data-sentences] input")].map(i=>i.checked),inOut:[project.inPoint,project.outPoint],exportRange:exportRange(),timeline:projDur(),undo:runtime.undo.length,redo:runtime.redo.length,summary:document.querySelector("[data-summary]").textContent})';
+  const before = await read(snapshot), stops = [];
+  for (const button of ['preview','next','next']) {
+    await read('document.querySelector("[data-'+button+']").click();true');
+    // the furthest the playhead gets before the audition ends by itself (the extended one first reads its sound)
+    let far=0;for(let k=0;k<80;k++){await wait(100);far=Math.max(far,await read('state.time'));if(k>15&&!(await read('state.playing')))break;}
+    stops.push(far);
+    await read('document.querySelector("[data-stop]").click();true');
+  }
+  const after = await read(snapshot);
+  const clipsOf = 'JSON.stringify(projectJSON().clips)', clipsBefore = await read(clipsOf);
+  await read('document.querySelector("dialog.sentence-dialog[open] [data-apply]").click();true'); await wait(800);
+  const kept = await read('JSON.stringify({timeline:projDur(),exportRange:exportRange(),undo:runtime.undo.length})');
+  await read('undo();true'); await wait(300); await read('flushSave()'); await wait(200);
+  const undone = await read(clipsOf), restored = await read('JSON.stringify({timeline:projDur(),exportRange:exportRange()})');
+  // the last sentence has no next one: 〔试听到下一句说完〕 plays it as 〔试听选段〕 does, to its own end (55 frames)
+  await read('showSentenceSelection();true'); await wait(350); await read(TICK(1));
+  await read('document.querySelector("[data-next]").click();true');
+  let last=0;for(let k=0;k<80;k++){await wait(100);last=Math.max(last,await read('state.time'));if(k>15&&!(await read('state.playing')))break;}
+  await read('document.querySelector("[data-stop]").click();document.querySelector("dialog.sentence-dialog[open]").close();true'); await wait(150);
+  stops.push(last);
+  // QQ on #381: stop while it is still reading the sound, and while it plays, then listen again; and a second track
+  // that reads while the voice's sound fails (or is offline) plays as 〔试听选段〕, never past the next caption
+  const far = async () => { let f=0;for(let k=0;k<80;k++){await wait(100);f=Math.max(f,await read('state.time'));if(k>15&&!(await read('state.playing')))break;} return f; };
+  const quiet = async (ms) => { const t0=await read('state.time');let moved=false,played=false;for(let k=0;k<ms/100;k++){await wait(100);if(await read('state.playing'))played=true;if(Math.abs(await read('state.time')-t0)>0.05)moved=true;}return {played,moved}; };
+  await read('showSentenceSelection();true'); await wait(350); await read(TICK(0));
+  await read('document.querySelector("[data-next]").click();document.querySelector("[data-stop]").click();true');
+  const waitingStop = await quiet(1500);
+  await read('document.querySelector("[data-next]").click();true'); const afterWaitingStop = await far();
+  await read('document.querySelector("[data-stop]").click();true');
+  await read('document.querySelector("[data-next]").click();true');
+  for(let k=0;k<80;k++){await wait(50);if(await read('state.playing&&state.time>0.5'))break;}
+  await read('document.querySelector("[data-stop]").click();true');
+  const playingStop = await quiet(1000);
+  await read('document.querySelector("[data-next]").click();true'); const afterPlayingStop = await far();
+  await read('document.querySelector("[data-stop]").click();document.querySelector("dialog.sentence-dialog[open]").close();true'); await wait(150);
+  // a second sound track, the same file on A2 (it reads); then the voice on A1 fails to decode, then its file is offline
+  await read('{const a=project.clips.find(c=>c.id==="a1");project.clips.push({...a,id:"a2",track:"A2",props:{}});rebuildClips();true}');
+  await read('window.__realSource=exportAudioSource;exportAudioSource=(m,c,...r)=>c.id==="a1"?Promise.reject(Error("synthetic decode failure")):window.__realSource(m,c,...r);true');
+  await read('showSentenceSelection();true'); await wait(350); await read(TICK(0));
+  await read('document.querySelector("[data-next]").click();true'); const voiceFailed = await far();
+  await read('document.querySelector("[data-stop]").click();true');
+  await read('exportAudioSource=window.__realSource;true');
+  await read('document.querySelector("[data-next]").click();true'); const bothRead = await far();
+  await read('document.querySelector("[data-stop]").click();true');
+  await read('mediaOffline.add(project.clips.find(c=>c.id==="a1").mediaId);true');
+  await read('document.querySelector("[data-next]").click();true'); const voiceOffline = await far();
+  await read('mediaOffline.clear();document.querySelector("[data-stop]").click();document.querySelector("dialog.sentence-dialog[open]").close();project.clips=project.clips.filter(c=>c.id!=="a2");rebuildClips();true'); await wait(150);
+  const verifyMode = process.env.MONTCLIP_VERIFY_AUDITION, extendedTo = (t) => verifyMode==='fallback' ? Math.abs(t-stops[0])<0.1 : t>=55/30;
+  results.stopAndReplay = {waitingStop, afterWaitingStop, playingStop, afterPlayingStop, voiceFailed, bothRead, voiceOffline, checks:{
+    waitingStopSilent:!waitingStop.played&&!waitingStop.moved, playingStopHolds:!playingStop.played&&!playingStop.moved,
+    replayAfterWaiting:!verifyMode||extendedTo(afterWaitingStop), replayAfterPlaying:!verifyMode||extendedTo(afterPlayingStop),
+    partialFailurePlain:!verifyMode||Math.abs(voiceFailed-stops[0])<0.1, bothTracksExtend:!verifyMode||extendedTo(bothRead),
+    offlinePlain:!verifyMode||Math.abs(voiceOffline-stops[0])<0.1}};
+  const B = JSON.parse(before), K = JSON.parse(kept), R = JSON.parse(restored);
+  results.audition = {stops,before:B,after:JSON.parse(after),kept:K,restored:R,checks:{unchanged:before===after,
+    lastSentencePlain:Math.abs(last-55/30)<0.1,
+    // MONTCLIP_VERIFY_AUDITION=1: the model is there, the audition runs past the next caption's end (55 frames);
+    // =fallback: no model, it plays the ticked range as 〔试听选段〕 does
+    extended:!process.env.MONTCLIP_VERIFY_AUDITION || (process.env.MONTCLIP_VERIFY_AUDITION==='fallback'
+      ? stops.slice(0,3).every(t=>Math.abs(t-stops[0])<0.1) : stops.slice(1,3).every(t=>t>=55/30 && t>stops[0]+0.4)),
+    repeatSame:!process.env.MONTCLIP_VERIFY_AUDITION || Math.abs(stops[1]-stops[2])<0.05,
+    keptIsOriginalCut:K.timeline<B.timeline-0.5&&K.undo===B.undo+1, undoRestores:undone===clipsBefore&&R.timeline===B.timeline}};
+  process.stdout.write('SD table '+JSON.stringify({before:{timeline:B.timeline,inOut:B.inOut,exportRange:B.exportRange,undo:B.undo},
+    afterAudition:{timeline:JSON.parse(after).timeline,exportRange:JSON.parse(after).exportRange,undo:JSON.parse(after).undo},kept:K,undone:R,stops})+'\n');
   await read(`showSentenceSelection();true`);await wait(700);await read(TICK(0));await read(TICK(1));await wait(200);
   await read(`document.querySelector("dialog.sentence-dialog[open] [data-apply]").click();true`);await wait(800);
   await read(`flushSave()`);await wait(300);

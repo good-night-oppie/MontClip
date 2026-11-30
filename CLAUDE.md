@@ -2573,6 +2573,11 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   while it runs — a yes is not asked again, a no stays `IMPORT_URL_DECLINED` and is not asked again. There is no
   "always allow". A URL the streamer pastes herself (「+ URL」) is not asked about. The card's words are placeholders
   until JJ finalizes them (`ui-preferences.js` `iu-*`).
+- `POST /api/sentence-tail` (body: up to 5 s of mono 16 kHz little-endian float32 PCM) → `{end}`: where the
+  last speech in that window ends, seconds from its start (`null` for silence), found by the local Silero VAD
+  v5.1.2 (`engine.auditionVad` in `desktop/asr-manifest.json`); 503 `{end:null}` when it is missing. Used only by
+  the sentence dialog's 〔试听到下一句说完〕, which plays through the next caption and its natural tail; nothing
+  is written to the project.
 - `GET  /api/transcript?src=/media/x.mp4` → `{transcript}` (`null` when the file has none yet; 404 when the
   file is missing) · `POST /api/transcript?src=` (a transcript document) → `{src, words}` ·
   `POST /api/transcript/status {srcs}` → `{status:{src: {words, language, model, duration, created} | false | null}}` ·
