@@ -16,7 +16,20 @@ Based on [ronak-create/FableCut](https://github.com/ronak-create/FableCut) (MIT)
 - **Import local recordings**: add video files from your computer to a project.
 - **Export MP4**: export the finished clip as MP4.
 
-Your recordings are processed on your computer by default. Going online only happens inside features you turn on yourself, and you see what will be sent before it goes out.
+Your recordings are processed on your computer by default.
+
+## Going online
+
+MontClip does not send anything out unless you use one of these:
+
+- **Review check (“Check these N seconds”) - desktop app only.** Off by default, and nothing is sent without a saved key. One click sends it: there is no second question and no box first. What goes: this stretch's picture (the video carries no sound) and its sound as a separate WAV, the subtitle text overlapping this stretch, the cut points, and the good/bad examples you saved; with “Send only these N seconds” on, the last three are left out. Whatever is visible in the picture - viewer names, chat - goes along as it is. At most 16 MB per check. Where: openrouter.ai, which hands it to Google AI Studio. The request asks that this content not be used for training; we cannot verify that it is not. To stop: turn the setting off, or remove the key. The “see what would be sent” page exists, but it is not a step you must go through.
+- **AI assistant - desktop app only.** The switch is on by default, but nothing is sent until you save a key for the service you pick (openrouter.ai, api.meta.ai, api.deepseek.com, api.openai.com). Every send shows a box listing all of it: what you typed, the parts you quoted, and a facts list that holds only numbers. No recordings, audio, screenshots or project files. To stop: turn off “use the AI assistant”, or remove the connection.
+- **Transcription model download.** About 232 MB (plus 76 MB for punctuation), from hf-mirror.com, then github.com. Only when you click Download, and the box shows the size and the site first.
+- **Browser way only** (running `node server/server.js` and opening it in a browser): Google Fonts, the files AI background removal needs from cdn.jsdelivr.net, and “+ URL” import from an address you type. Each asks first. The desktop app does none of these three, and it refuses “+ URL” import.
+
+If you drive MontClip through its MCP tools (a development feature), the review check uses the same setting and does not wait for a click. An agent connected this way can also import media from a web address: in the browser way it downloads without asking you; inside Cindy (through the MontClip plugin) it asks you first and downloads only after your own click on “下载” (Download); the desktop app refuses it.
+
+Everything else stays on your computer: importing, transcription once the model is downloaded, finding highlights, and export. There is no auto-update, no crash reporting and no telemetry.
 
 ## Get started
 
@@ -47,7 +60,7 @@ These are still in progress or not yet verified, and are not available now:
 
 - Keep by sentence: still being verified; it counts only once verified.
 - Export a matching SRT subtitle file: still being verified.
-- Optional AI assistant (you see what is sent before it goes out): still being verified.
+- Optional AI assistant: still being verified.
 - More of the interface in Chinese (some panels and dialogs are still in English)
 - An installer (for now MontClip runs the developer way)
 - Cutting Chinese by individual words (Chinese transcription currently has sentence-level timing only)
