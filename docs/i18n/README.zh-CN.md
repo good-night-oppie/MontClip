@@ -7,8 +7,8 @@
 基于 [ronak-create/FableCut](https://github.com/ronak-create/FableCut)（MIT 许可）。
 
 <p align="center">
-  <img src="../../docs/assets/demo/readme-demo-cover.png" width="720" alt="MontClip 演示片的一帧：左边是合成直播间的原画，右边是 MontClip 裁切、放大并遮住一块区域后的导出画面。画面是合成的，不是真实录像。">
-  <br><sub>演示片（15 秒，合成素材，不是真实录像）。<a href="https://github.com/good-night-oppie/MontClip/releases/tag/readme-demo-2026-11-16-15s">观看演示片</a></sub>
+  <a href="https://github.com/good-night-oppie/MontClip/releases/download/readme-demo-2026-11-16-15s/montclip-demo-15s.mp4"><b>▶ 观看演示片（15 秒，MP4，1.6 MB）</b></a>
+  <br><sub>片中的裁切、放大、遮挡是 MontClip 实际操作出来的；画面是合成素材，不是真实录像。</sub>
 </p>
 
 ## 现在能做的
