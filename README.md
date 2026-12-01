@@ -7,8 +7,8 @@ There is no installer yet: for now you run it from source. [Get started](#get-st
 Based on [ronak-create/FableCut](https://github.com/ronak-create/FableCut) (MIT).
 
 <p align="center">
-  <img src="docs/assets/demo/readme-demo-cover.png" width="720" alt="One frame from the MontClip demo: on the left, the original picture of a synthetic live room; on the right, the MontClip export after cropping, zooming in and hiding one area. The footage is synthetic, not a real recording.">
-  <br><sub>Demo (15 seconds, synthetic footage, not a real recording). <a href="https://github.com/good-night-oppie/MontClip/releases/tag/readme-demo-2026-11-16-15s">Watch the demo video</a></sub>
+  <a href="https://github.com/good-night-oppie/MontClip/releases/download/readme-demo-2026-11-16-15s/montclip-demo-15s.mp4"><b>▶ Watch the demo video (15 seconds, MP4, 1.6 MB)</b></a>
+  <br><sub>The cropping, zooming in and covering in the video were done by MontClip for real. The footage is synthetic, not a real recording.</sub>
 </p>
 
 ## What it can do today
