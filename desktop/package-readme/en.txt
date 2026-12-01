@@ -13,7 +13,7 @@ This is a test build for internal testing only, and it may have problems. Your o
 - Import an existing SRT subtitle file, then tick the sentences you want to keep. Preview first, then apply; one Undo reverts it.
 - Highlight candidates: on this computer, using the sound and subtitles, it lists a few pieces that may be worth keeping. They are only candidates. No AI is used, and nothing is cut for you; you tick what to keep.
 - Export MP4 and SRT subtitles. Each export opens a Windows save window: once for the video and once again for the subtitles. It starts in your Downloads folder; choose where to save, then click Save.
-- Optional AI assistant: connect your own OpenAI or DeepSeek account; charges go to your account. Editing works fine without it.
+- Optional AI assistant: connect your own AI service account (OpenRouter, Meta, DeepSeek or OpenAI); charges go to your account. Editing works fine without it.
 
 [Not in this build]
 - No Chinese transcription on this computer. You need an SRT subtitle file.
@@ -33,7 +33,7 @@ H.264 export (ordinary MP4) uses your graphics card's encoder or Windows' built-
 MontClip does not send anything out unless you use one of these:
 - Review check (“Check these N seconds”), desktop app only: off by default, and nothing is sent without a saved key. One click sends it, with no second question. What goes: this stretch's picture (the video carries no sound) and its sound as a separate WAV, the subtitle text overlapping it, the cut points and the good/bad examples you saved (with “Send only these N seconds” on, the last three are left out). Viewer names and chat visible in the picture go along as they are. At most 16 MB per check. Where: openrouter.ai, which hands it to Google AI Studio; the request asks that this content not be used for training, but we cannot verify that it is not. To stop: turn the setting off, or remove the key.
 - AI assistant, desktop app only: the switch is on by default, but nothing is sent until you save a key. Every send shows a box listing all of it - what you typed, what you quoted, and a facts list holding only numbers. No recordings, audio, screenshots or project files. To stop: turn off “use the AI assistant”, or remove the connection under Assistant › AI service.
-- Transcription model: about 232 MB (76 MB more for punctuation), from hf-mirror.com, then github.com. Only when you click Download, and the box shows the size and the site first.
+- Transcription model: about 232 MB, from hf-mirror.com, then github.com; the punctuation model, 76 MB more, comes from github.com only. Only when you click Download, and the box shows the size and the site first.
 - Other online features belong to the browser way of running it; if you go back to that, Google Fonts, AI background removal and URL import each ask first.
 - If you have other questions, ask whoever sent you the package.
 
