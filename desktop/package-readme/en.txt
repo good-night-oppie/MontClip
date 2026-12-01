@@ -29,10 +29,12 @@ H.264 export (ordinary MP4) uses your graphics card's encoder or Windows' built-
 - For better quality you can choose an FFmpeg with x264 that is already on your computer, in Settings. This is optional; export works without it.
 - Each export also leaves an extra copy on your computer, which takes up space on drive C (this will be fixed in the next version). The copy you saved yourself is not affected. If drive C is getting full, you can delete the extra copies: close MontClip, open any folder, type %APPDATA%\MontClip\workspace\exports into the address bar at the top, press Enter, and delete the video files there. Only delete things inside the exports folder. Do not delete any other folder or file in workspace; your projects are there and would be lost.
 
-[Internet]
-- Only the AI assistant connects to the internet, and only after you click Send and confirm.
-- The AI assistant sends only the text you see in the review box, never recordings, audio, screenshots or project files.
-- To stop using the AI assistant: under Assistant › AI service, click Remove this connection. The key saved on this computer is cleared.
+[Online]
+MontClip does not send anything out unless you use one of these:
+- Review check (“Check these N seconds”), desktop app only: off by default, and nothing is sent without a saved key. One click sends it, with no second question. What goes: this stretch's picture (the video carries no sound) and its sound as a separate WAV, the subtitle text overlapping it, the cut points and the good/bad examples you saved (with “Send only these N seconds” on, the last three are left out). Viewer names and chat visible in the picture go along as they are. At most 16 MB per check. Where: openrouter.ai, which hands it to Google AI Studio; the request asks that this content not be used for training, but we cannot verify that it is not. To stop: turn the setting off, or remove the key.
+- AI assistant, desktop app only: the switch is on by default, but nothing is sent until you save a key. Every send shows a box listing all of it - what you typed, what you quoted, and a facts list holding only numbers. No recordings, audio, screenshots or project files. To stop: turn off “use the AI assistant”, or remove the connection under Assistant › AI service.
+- Transcription model: about 232 MB (76 MB more for punctuation), from hf-mirror.com, then github.com. Only when you click Download, and the box shows the size and the site first.
+- Other online features belong to the browser way of running it; if you go back to that, Google Fonts, AI background removal and URL import each ask first.
 - If you have other questions, ask whoever sent you the package.
 
 [If something goes wrong]
