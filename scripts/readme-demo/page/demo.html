@@ -17,6 +17,11 @@ html,body{width:1280px;height:720px;overflow:hidden;background:#090D16;color:#F8
    ~4px (#268 review round 1, item 6). The synthetic notice (32px) and the cover note (30px) are larger still: at 20px
    they were ~6px on a phone (round 2, item 6). Terminal and code text stay small as decoration. */
 .chip{position:absolute;font:600 20px/1 JBM,monospace;letter-spacing:.03em;padding:8px 12px;border-radius:7px;white-space:nowrap}
+/* Labels in the shots the 15 s cut plays (hook, crop, ship) and the closing line: capital letters at least 36px tall
+   in the 1280x720 film, so they are about 11px on a 390px-wide phone (#268, PG 7318017783 after VV's measurements in
+   #367 7317966222: 20px chips gave 14px capitals, about 4px on a phone). JetBrains Mono capitals are 0.73 em, so 50px.
+   At this size the words are shorter so each label fits under its own panel. */
+.tag{position:absolute;font:700 50px/1 JBM,monospace;letter-spacing:0;padding:6px 10px;border-radius:9px;white-space:nowrap}
 .mono{font-family:JBM,monospace}
 .term{position:absolute;background:#0B1220;border:1px solid #1E293B;border-radius:10px;overflow:hidden}
 .term .bar{height:34px;border-bottom:1px solid #1E293B;display:flex;align-items:center;gap:7px;padding:0 14px;font:500 12px JBM;color:#64748B}
@@ -44,14 +49,14 @@ html,body{width:1280px;height:720px;overflow:hidden;background:#090D16;color:#F8
     <span id="w1" style="display:inline-block">A long stream in.</span>
     <span id="w2" style="display:inline-block;color:#3B82F6">A short clip out, cropped to the streamer.</span>
   </div>
-  <div id="synth" class="chip" style="left:60px;top:120px;background:#1E293B;color:#CBD5E1">合成素材效果示意 · SYNTHETIC ILLUSTRATION</div>
-  <div id="p1l" class="panel" style="left:60px;top:170px;width:540px;height:304px"><img id="srcimg"></div>
-  <div id="p1r" class="panel" style="left:680px;top:170px;width:540px;height:304px;border-color:#3B82F6"><img id="rzimg1"></div>
-  <div id="c_raw" class="chip" style="left:60px;top:486px;background:#1E293B;color:#CBD5E1">RAW · SYNTHETIC LIVE ROOM</div>
-  <div id="c_key" class="chip" style="left:412px;top:486px;background:#EF444422;color:#FCA5A5;border:1px solid #EF4444">NICKNAME VISIBLE</div>
-  <div id="c_out" class="chip" style="left:680px;top:486px;background:#3B82F622;color:#93C5FD;border:1px solid #3B82F6">MONTCLIP EXPORT · CROP + ZOOM + COVER</div>
-  <div id="arrow" class="abs mono" style="left:604px;top:300px;width:72px;text-align:center;font:700 13px JBM;color:#F59E0B">MCP<br><span style="font-size:26px">→</span></div>
-  <div id="edited" class="abs h1" style="left:60px;top:560px;color:#F59E0B">Edited by MontClip.</div>
+  <div id="synth" class="tag" style="left:60px;top:112px;background:#1E293B;color:#CBD5E1">合成素材 · SYNTHETIC FOOTAGE</div>
+  <div id="p1l" class="panel" style="left:60px;top:184px;width:540px;height:304px"><img id="srcimg"></div>
+  <div id="p1r" class="panel" style="left:680px;top:184px;width:540px;height:304px;border-color:#3B82F6"><img id="rzimg1"></div>
+  <div id="c_raw" class="tag" style="left:60px;top:498px;background:#1E293B;color:#CBD5E1">RAW</div>
+  <div id="c_key" class="tag" style="left:192px;top:498px;background:#EF444422;color:#FCA5A5;border:1px solid #EF4444">NICKNAME VISIBLE</div>
+  <div id="c_out" class="tag" style="left:748px;top:498px;background:#3B82F622;color:#93C5FD;border:1px solid #3B82F6">MONTCLIP EXPORT</div>
+  <div id="arrow" class="abs mono" style="left:604px;top:314px;width:72px;text-align:center;font:700 13px JBM;color:#F59E0B">MCP<br><span style="font-size:26px">→</span></div>
+  <div id="edited" class="abs h1" style="left:60px;top:570px;color:#F59E0B">Edited by MontClip.</div>
 </div>
 
 <!-- ===== S2 perceive ===== -->
@@ -81,13 +86,13 @@ html,body{width:1280px;height:720px;overflow:hidden;background:#090D16;color:#F8
 <!-- ===== S3 redact ===== -->
 <div id="s3" class="abs" style="inset:0">
   <div id="s3h" class="abs h2" style="left:60px;top:58px">Crop · zoom — <span style="color:#3B82F6">rendered by MontClip</span></div>
-  <div id="mini" class="abs" style="left:60px;top:124px;width:420px;height:236px">
+  <div id="mini" class="abs" style="left:60px;top:100px;width:420px;height:236px">
     <img src="detail-t3.jpg" style="width:420px;height:236px;display:block;border-radius:6px;border:1px solid #1E293B;opacity:.85">
     <div id="cropR" class="abs" style="left:0;top:18.9px;width:281.4px;height:217.1px;border:2px solid #F59E0B"></div>
     <div id="maskR" class="abs" style="left:4.5px;top:207.8px;width:272.9px;height:24.1px;background:repeating-linear-gradient(45deg,#EF4444aa 0 4px,transparent 4px 8px);border:1px solid #EF4444"></div>
   </div>
-  <div id="minilab" class="chip" style="left:60px;top:372px;background:#1E293B;color:#CBD5E1">SOURCE · <span style="color:#FCD34D">CROP</span> · <span style="color:#FCA5A5">COVER</span></div>
-  <div id="ops" class="term" style="left:60px;top:414px;width:420px;height:190px">
+  <div id="minilab" class="tag" style="left:60px;top:348px;background:#1E293B;color:#CBD5E1"><span style="color:#FCD34D">CROP</span> · <span style="color:#FCA5A5">COVER</span></div>
+  <div id="ops" class="term" style="left:60px;top:422px;width:420px;height:160px">
     <div class="bar"><i></i><i></i><i></i>&nbsp;fablecut_patch_project · ops</div>
     <div class="body" style="font-size:12.5px;line-height:1.5"><span style="color:#94A3B8">V1 video:</span> <span style="color:#FCD34D">"cropR": 33, "cropT": 8</span>
 <span style="color:#93C5FD">both: "keyframes": { "scale": [
@@ -95,9 +100,9 @@ html,body{width:1280px;height:720px;overflow:hidden;background:#090D16;color:#F8
 <span style="color:#94A3B8">V2 shape:</span> <span style="color:#FCA5A5">{ rect, "fill": "#000000",
     "opacity": 1, "blend": "normal" }</span></div>
   </div>
-  <div id="p3" class="panel" style="left:616px;top:124px;width:604px;height:340px;border-color:#3B82F6"><img id="rzimg3"></div>
-  <div id="c3" class="chip" style="left:616px;top:474px;background:#3B82F622;color:#93C5FD;border:1px solid #3B82F6">FABLECUT_EXPORT → REDACT-ZOOM.MP4 · 60 FPS</div>
-  <div id="n3" class="abs" style="left:510px;top:520px;width:710px;font:500 30px/1.2 Inter;color:#CBD5E1;text-align:right">The cover is an opaque shape on the track above; it zooms with the picture.</div>
+  <div id="p3" class="panel" style="left:616px;top:100px;width:604px;height:340px;border-color:#3B82F6"><img id="rzimg3"></div>
+  <div id="c3" class="tag" style="left:616px;top:448px;background:#3B82F622;color:#93C5FD;border:1px solid #3B82F6">EXPORT · 60 FPS</div>
+  <div id="n3" class="abs" style="left:510px;top:516px;width:710px;font:500 30px/1.2 Inter;color:#CBD5E1;text-align:right">The cover is an opaque shape on the track above; it zooms with the picture.</div>
 </div>
 
 <!-- ===== S4 ship ===== -->
@@ -106,10 +111,10 @@ html,body{width:1280px;height:720px;overflow:hidden;background:#090D16;color:#F8
     <div class="bar"><i></i><i></i><i></i>&nbsp;agent ⇄ montclip mcp-server</div>
     <div class="body" id="t4body" style="font-size:16px"></div>
   </div>
-  <div id="cta" class="abs" style="left:0;right:0;top:340px;text-align:center">
+  <div id="cta" class="abs" style="left:0;right:0;top:300px;text-align:center">
     <div id="ctaw" style="font:800 76px/1 Inter;letter-spacing:-.04em">Mont<span style="color:#3B82F6">Clip</span></div>
     <div id="ctat" style="margin-top:14px;font:600 26px Inter;color:#E2E8F0">Clip your own live streams into clips worth sharing.</div>
-    <div id="ctas" style="display:inline-block;margin-top:28px;padding:14px 28px;border-radius:999px;border:1.5px solid #F59E0B;background:#F59E0B1A;color:#FCD34D;font:700 30px Inter">No installer yet. Run it from source: see “Get started”.</div>
+    <div id="ctas" style="display:inline-block;margin-top:20px;padding:10px 32px;border-radius:28px;border:1.5px solid #F59E0B;background:#F59E0B1A;color:#FCD34D;font:700 50px/1.12 Inter">No installer yet.<br>Run it from source: see “Get started”.</div>
   </div>
 </div>
 </div>
