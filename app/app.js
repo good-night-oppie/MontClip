@@ -10682,12 +10682,12 @@ function transcriptOf(src) {
   return d && !(d instanceof Promise) ? d : null;
 }
 /** Ask the server for a file's transcript (once; `force` asks again). Resolves to it, or false. */
-function loadTranscript(src, force = false, pickedTrack = null) {
+function loadTranscript(src, force = false, pickedTrack = null, via = (url, init) => fetch(url, init)) {
   const m = project.media.find((x) => x.src === src), track = pickedTrack ?? (m ? MediaLib.audioTrackOf(m) : 0);
   const key = track > 0 ? src + '#a' + track : src;
   const have = transcriptCache.get(key);
   if (!force && have !== undefined) return have instanceof Promise ? have : Promise.resolve(have);
-  const p = fetch("/api/transcript?src=" + encodeURIComponent(src) + "&track=" + track).then((r) => (r.ok ? r.json() : null))
+  const p = via("/api/transcript?src=" + encodeURIComponent(src) + "&track=" + track).then((r) => (r.ok ? r.json() : null))
     .then((j) => {
       let d = false;
       try { d = j && j.transcript ? MontClipTranscribe.validate(j.transcript) : false; } catch { }
@@ -10916,14 +10916,14 @@ async function asrGetPunct() {
 /** Transcribe one file in the local server, which saves its transcript. Resolves to {doc, saved}. `ranges`: only those
  *  parts of it ([[from, to], …] file seconds — a long recording's clips), added to what its transcript covers. It reads the
  *  file's picked audio track (audioTrack, #177); each track has its own transcript. */
-async function transcribeFile(src, ranges = null, again = false, track = null) {
+async function transcribeFile(src, ranges = null, again = false, track = null, via = (url, init) => fetch(url, init)) {
   const m = project.media.find((x) => x.src === src);
   if (track == null) track = m ? MediaLib.audioTrackOf(m) : 0;
-  const r = await fetch("/api/asr/transcribe", { method: "POST", body: JSON.stringify({ src, track, ...(ranges ? { ranges } : {}), ...(again ? { again: true } : {}) }) });
+  const r = await via("/api/asr/transcribe", { method: "POST", body: JSON.stringify({ src, track, ...(ranges ? { ranges } : {}), ...(again ? { again: true } : {}) }) });
   let j = {};
   try { j = await r.json(); } catch { }
   if (!r.ok) throw Object.assign(new Error(j.error || "transcription failed"), { code: j.code });
-  const doc = await loadTranscript(src, true, track);
+  const doc = await loadTranscript(src, true, track, via);
   if (!doc) throw new Error("the transcript was not saved");
   transcriptGen++;
   return { doc, saved: true };
@@ -10942,7 +10942,7 @@ async function transcribeSrcs(srcs, opts = transcribeSettings(), beat = null) {
       paintTranscribeBusy();
       busy.beat();
       try {
-        const r = await transcribeFile(srcs[i], (opts.ranges && opts.ranges[srcs[i]]) || null, !!opts.again, opts.tracks?.[srcs[i]]);
+        const r = await transcribeFile(srcs[i], (opts.ranges && opts.ranges[srcs[i]]) || null, !!opts.again, opts.tracks?.[srcs[i]], opts.via || undefined);
         const gaps = r.doc.gaps || [];
         out.done.push({ src: srcs[i], words: r.doc.words.length, language: r.doc.language, saved: r.saved,
           status: gaps.length ? "partial" : "complete", gaps: gaps.length, gapSeconds: Math.round(gaps.reduce((t, g) => t + g[1] - g[0], 0) * 10) / 10 });
@@ -11671,7 +11671,7 @@ function autoRec(id) { return autoState().recs.find((r) => r.mediaId === id) || 
 function autoMedia(id) { return project.media.find((m) => m.id === id) || null; }
 
 /** 「这一步在你的电脑上完成。」 and the search share this one judgment (auto-slices.js runsHere; #283). */
-function autoRunsHere(st = autoState()) { return MontClipAutoSlices.runsHere({ subs: st.subs, subMode: autoSubMode() }); }
+function autoRunsHere(st = autoState()) { return MontClipAutoSlices.runsHere({ subs: st.subs, subMode: autoSubMode(), local: MontClipAutoSlices.localHost(location.hostname) }); }
 /** One line for a wait (#283): 「找片段 37% · 大约还要 8 分钟」. est is an auto-slices.js eta(); done is 0…1. */
 function waitLine(action, est, done) {
   const f = Math.max(0, Math.min(1, Number(done) || 0)), w = MontClipAutoSlices.etaWords(est.update(performance.now() / 1000, f));
@@ -11895,9 +11895,10 @@ async function autoRun() {
   if (!recs.length) return;
   // the line above the button and this run share one judgment (auto-slices.js runsHere): a search that would open the
   // network is not started from here, and while the line holds every request goes to the editor's own server only
-  const here = autoRunsHere(st);
-  if (!here) { autoToast(uiText("own.as-not-here"), false); return; }
-  const find = MontClipAutoSlices.hereFetch((url, init) => fetch(url, init), here);
+  // (QQ on #389) the line is said only where the editor's server is this computer (autoRunsHere); the search itself
+  // is held to the editor's own server everywhere, the transcript and the transcription included, redirects refused
+  if (!MontClipAutoSlices.staysOnEditor({ subs: st.subs, subMode: autoSubMode() })) { autoToast(uiText("own.as-not-here"), false); return; }
+  const find = MontClipAutoSlices.hereFetch((url, init) => fetch(url, init), true);
   const run = { recs: recs.map((m) => m.id), phase: 0, frac: 0, k: 0, stop: false, error: null, src: null, eta: MontClipAutoSlices.eta(performance.now() / 1000) };
   st.run = run; st.hist = []; st.histKept = []; autoRender("run");
   const waitTimer = setInterval(() => { if (st.run !== run) clearInterval(waitTimer); else autoWaitPaint(run); }, 1000);
@@ -11914,9 +11915,9 @@ async function autoRun() {
       const danmaku = autoDanmaku(m);
       run.phase = 1; tick();
       // 听写成文字: with subtitles on and the model installed, a recording without a transcript is transcribed (#70)
-      const had = st.subs && autoSubMode() === "local" ? await loadTranscript(m.src) : null;
+      const had = st.subs && autoSubMode() === "local" ? await loadTranscript(m.src, false, null, find) : null;
       if (st.subs && autoSubMode() === "local" && (!had || had.spans)) {
-        try { await transcribeSrcs([m.src]); } catch { }
+        try { await transcribeSrcs([m.src], { ...transcribeSettings(), via: find }); } catch { }
         if (run.stop) throw Object.assign(new Error("stopped"), { stopped: true });
       }
       run.phase = 2; tick();
@@ -21712,7 +21713,6 @@ function renderQueue() {
       // the timeline), not from here
       `</div><div class="xq-actions">${[
       q.status === "done" && q.src ? (q.saved ? `<span class="dlv-q-saved">${escapeHtml(uiText("own.q-saved"))}</span>` : `<button type="button" class="btn tiny" data-q-save="${escapeHtml(q.id)}"${q.saving ? ` disabled title="${escapeHtml(uiText("own.save-busy"))}"` : ""}>${escapeHtml(uiText("own.q-save"))}</button>`) : "",
-      q.status === "done" && q.src && window.montclipReveal ? `<button type="button" class="btn tiny" data-q-reveal="${escapeHtml(q.id)}">${escapeHtml(uiText("own.q-reveal"))}</button>` : "",
       q.bg && q.status === "running" ? `<button type="button" class="btn tiny" data-q-bgcancel="${escapeHtml(q.id)}">${escapeHtml(uiText("term.cancel"))}</button>` : "",
       !q.bg && (q.status === "failed" || q.status === "cancelled") ? `<button type="button" class="btn tiny" data-q-retry="${escapeHtml(q.id)}">${escapeHtml(uiText("btnRetryThis"))}</button>` : "",
       blank ? `<button type="button" class="btn tiny" data-q-copy="${escapeHtml(q.id)}" title="${escapeHtml(uiText("copyProblemNote"))}">${escapeHtml(uiText("btnCopyProblem"))}</button>` : "",
@@ -21842,10 +21842,12 @@ function bgExportTitle(j) {
 function renderBgExport(j = bgExport && bgExport.job()) {
   const b = $("btnExport");
   if (b && j) {
-    b.textContent = j.hasProgress ? uiText("own.bg-export-btn", { pct: Math.round((j.progress || 0) * 100) }) : uiText("own.bg-export-preparing");
+    // the button shows the icon and the percentage, wide and narrow; its name in words is the tooltip and the label
+    const words = j.hasProgress ? uiText("own.bg-export-btn", { pct: Math.round((j.progress || 0) * 100) }) : uiText("own.bg-export-preparing");
     b.dataset.exportShort = j.hasProgress ? "⬇ " + Math.round((j.progress || 0) * 100) + "%" : "⬇ …";
-    b.title = b.textContent;
-    b.setAttribute("aria-label", b.textContent);
+    b.textContent = b.dataset.exportShort;
+    b.title = words;
+    b.setAttribute("aria-label", words);
     b.classList.add("bg-exporting");
     b.disabled = false;
   } else if (b && b.classList.contains("bg-exporting")) {
