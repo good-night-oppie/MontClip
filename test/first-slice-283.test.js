@@ -24,6 +24,8 @@ function found() {
   return { loudness, highlights, r: A.build({ recordings: [{ mediaId: 'm1', duration: DUR, songs: [], loudness, highlights }], kind: 'chat', count: 5 }) };
 }
 
+// renderTranscript as the page has it, from its first line to the line where it starts painting (the lookups it makes)
+function redrawHead() { const s = fnSrc('renderTranscript'), i = s.indexOf('  paintTranscribeBusy();'); a.ok(i > 0 && /loadTranscript\(src\)\.then\(\(\) => renderTranscript\(true\)\)/.test(s.slice(0, i))); return s.slice(0, i) + '}'; }
 /* The page's own search, run as it is: autoRun cut out of app/app.js, the page around it stubbed. fetch is a spy that
    answers as the editor's own server does. */
 function runSearch({ subMode = 'local', kind = 'auto', host = '127.0.0.1' } = {}) {
@@ -36,7 +38,10 @@ function runSearch({ subMode = 'local', kind = 'auto', host = '127.0.0.1' } = {}
     autoState: () => st, autoRecordings: () => project.media, autoRender: (step) => { st.step = step; }, autoSubMode: () => subMode, autoDanmaku: () => [],
     // the transcript and the transcription are the page's own functions too (QQ on #389): only what they draw is stubbed
     location: { hostname: host }, Map, MediaLib: { audioTrackOf: () => 0 }, transcriptCache: new Map(), transcriptGen: 0, MontClipTranscribe: { validate: (d) => d },
-    transcribeAvailable: () => true, trState: { busy: null }, renderTranscript() { }, paintTranscribeBusy() { }, paintAsrStatus() { }, transcribeSettings: () => ({}),
+    transcribeAvailable: () => true, trState: { busy: null, open: true, built: true }, paintTranscribeBusy() { }, paintAsrStatus() { }, transcribeSettings: () => ({}),
+    // the Transcript panel is open and the timeline has a second recording, B, whose transcript is not cached yet: the
+    // panel's own redraw asks for it (QQ on #389). renderTranscript is the page's own, up to where it starts painting.
+    els: { transcriptPage: {} }, transcriptGroups: () => [[{ mediaId: 'mB' }]], getMedia: () => ({ src: '/media/b.mp4' }), srcAudioKey: (src) => src,
     asrState: { status: null, asking: null },   // the status asked after a transcription is the page's own loadAsrStatus too
     autoApplyKept: async (clips) => clips,
     fetch: async (url, init) => { asked.push({ url: String(url), method: (init && init.method) || 'GET', redirect: init && init.redirect });
@@ -47,7 +52,7 @@ function runSearch({ subMode = 'local', kind = 'auto', host = '127.0.0.1' } = {}
       if (String(url).startsWith('/api/songs?')) return { ok: true, json: async () => ({ state: 'done', songs: [], done: 1, total: 1 }) };
       return { ok: true, json: async () => ({}) }; } };
   vm.createContext(box);
-  vm.runInContext(['loadTranscript', 'loadAsrStatus', 'transcribeFile', 'transcribeSrcs', 'autoRunsHere', 'autoRun'].map(fnSrc).join('\n'), box);
+  vm.runInContext(['ownFetch', 'loadTranscript', 'loadAsrStatus', 'transcribeFile', 'transcribeSrcs', 'autoRunsHere', 'autoRun'].map(fnSrc).join('\n') + '\n' + redrawHead(), box);
   return { st, asked, project, before, toasts, here: () => vm.runInContext('autoRunsHere(autoState())', box), go: () => vm.runInContext('autoRun()', box) };
 }
 
@@ -144,10 +149,15 @@ test('3 LOCK: while the line is shown, a search sends 0 requests off this comput
   a.deepEqual(off, [], 'requests to anything but the editor\'s own server: 0');
   for (const q of s.asked) a.match(q.url, /^\/api\/(signals\/loudness\?src=|songs(\?src=|\/cancel|$)|transcript\?src=|asr\/transcribe$|asr\/status$)/, q.url);
   // the subtitle branch really ran, through the same guard: the transcript was read, the recording transcribed, read again
-  a.equal(s.asked.filter((q) => q.url.startsWith('/api/transcript?')).length, 2); a.equal(s.asked.filter((q) => q.url === '/api/asr/transcribe' && q.method === 'POST').length, 1);
+  a.equal(s.asked.filter((q) => q.url.startsWith('/api/transcript?src=%2Fmedia%2Frec.mp4')).length, 2);
+  // the panel was open while it ran: its redraw asked for B's transcript once — through the same rule, not the page's bare fetch
+  a.deepEqual(s.asked.filter((q) => q.url.startsWith('/api/transcript?src=%2Fmedia%2Fb.mp4')).map((q) => q.redirect), ['error']); a.equal(s.asked.filter((q) => q.url === '/api/asr/transcribe' && q.method === 'POST').length, 1);
   // and the status the transcription asks for when it ends (QQ on #389): the real request, through the same guard
   a.equal(s.asked.filter((q) => q.url === '/api/asr/status').length, 1); a.match(fnSrc('transcribeSrcs'), /loadAsrStatus\(opts\.via \|\| null\);/);
-  a.equal((['loadTranscript', 'loadAsrStatus', 'transcribeFile', 'transcribeSrcs'].map(fnSrc).join('\n').match(/(?<![A-Za-z_.])fetch\(/g) || []).length, 3, 'in the four functions the page\'s own fetch is only the fallback when no caller brings one');
+  const own = ['loadTranscript', 'loadAsrStatus', 'transcribeFile', 'transcribeSrcs', 'cancelTranscribe'].map(fnSrc).join('\n');
+  a.equal((own.replace('const fetch = via || ownFetch;', '').match(/(?<![A-Za-z_.])fetch\(/g) || []).length, 1, 'the only fetch( left is the one transcribeFile names its request function (via || ownFetch)');
+  a.equal((own.match(/via \|\| ownFetch/g) || []).length, 3); a.match(own, /ownFetch\("\/api\/asr\/cancel", \{ method: "POST" \}\)/, 'the cancel too');
+  a.match(fnSrc('ownFetch'), /MontClipAutoSlices\.hereFetch\(\(u, i\) => fetch\(u, i\), true\)\(url, init\)/, 'ownFetch is the guard, always on');
   for (const q of s.asked) a.equal(q.redirect, 'error', 'a redirect is never followed: ' + q.url);
   a.equal(JSON.stringify(s.project), s.before, 'and the project is as it was: nothing changes before she picks');
   // the guard itself: with the line shown, a request to another origin is refused before anything is asked
