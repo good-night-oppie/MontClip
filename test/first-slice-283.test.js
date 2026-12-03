@@ -303,3 +303,32 @@ test('every new string has both languages, and the English has no Chinese', () =
   const v = { n: 2, total: 4, name: 'x', min: 3, h: 1, m: 2, sec: 5, folder: 'x', file: 'a.mp4' };
   for (const k of keys) { const e = en(k, v), c = zh(k, v); a.ok(e && c && e !== c, k); a.ok(!/[\u4e00-\u9fff]/.test(e), k + ': ' + e); a.ok(!/[A-Za-z]:\\|\/Users\//.test(e + c), k); }
 });
+
+test('6 a file name with markup in it goes through the page\'s own save flow as text: the queue row and the toast (QQ on #389)', () => {
+  // the page's own code, cut out: the handler of a finished save, the queue's drawing, the two sentences, the escaping
+  const i = APP.indexOf('window.montclipDownloads?.onDone('), done = APP.slice(i, APP.indexOf('\n});\n', i) + 5);
+  a.ok(i > 0 && /exportSavedText\(folder/.test(done));
+  const el = () => ({ textContent: '', innerHTML: '', disabled: false }), els = {}, toasts = [];
+  const NAME = '<img src=x onerror=alert(1)>"\'&.mp4', RENAMED = '改名<script>alert(1)</script>&"\'.mp4', FOLDER = '<b>切片</b>"&';
+  const box = { JSON, Object, String, Map, Set, Math, console, uiText: (k, v) => zh(k.replace(/^own\./, ''), v), toast: (m) => toasts.push(m), toastAction() { }, saySaved: (m) => toasts.push(m),
+    $: (id) => (els[id] = els[id] || el()), queueRunning: false, projectFps: () => 30, exportProfileMeta: () => ({ summary: 'H.264 <fast>' }), exportWaitText: () => '',
+    MontClipView: { batchReason: () => '', errorText: () => ({}) }, mcView: { get: () => ({ language: 'zh-CN' }) }, Delivery: { CONTAINERS: {} },
+    pendingSaves: new Map(), pendingExports: new Set([NAME]), pendingKinds: new Map(),
+    exportQueue: [{ id: 'q"1', status: 'done', src: '/exports/x.mp4', file: NAME, name: NAME, profile: 'p', saving: true }] };
+  box.window = { montclipDownloads: { onDone(f) { box.finished = f; }, expect() { } } };
+  vm.createContext(box);
+  vm.runInContext(['escapeHtml', 'exportSavedText', 'exportSaveLine', 'renderQueue'].map(fnSrc).join('\n') + '\n' + done, box);
+  box.finished({ state: 'completed', name: NAME, removed: true, folder: { kind: 'named', label: FOLDER, file: RENAMED } });
+  const line = '已存进「' + FOLDER + '」文件夹：' + RENAMED;
+  a.deepEqual(toasts, [line], 'the toast is text: the name as she typed it');
+  a.equal(box.exportQueue[0].savedLine, line); a.equal(box.exportQueue[0].saved, true); a.equal(box.exportQueue[0].saving, false);
+  const html = els.exportQueueList.innerHTML;
+  a.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;') && html.includes('&lt;b&gt;切片&lt;/b&gt;'), 'the row says the name and the folder, escaped');
+  // read as a page would: every tag in the row is one the editor wrote, and no attribute is broken out of
+  const tags = [...html.matchAll(/<\/?([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z-]+(?:="[^"<>]*")?)*)\s*>/g)];
+  a.equal(html.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z-]+(?:="[^"<>]*")?)*)\s*>/g, '').includes('<'), false, 'nothing else opens a tag');
+  for (const t of tags) a.ok(['li', 'div', 'span', 'button', 'b', 'small'].includes(t[1].toLowerCase()), 'a tag the editor wrote: ' + t[0]);
+  for (const bad of ['<img', '<script', 'onerror=alert(1)>', '<b>切片']) a.ok(!html.includes(bad), bad);
+  a.match(html, /data-q-remove="q&quot;1"/, 'an id with a quote stays inside its attribute');
+  a.ok(!/data-q-reveal/.test(html), 'and the finished row has no open-folder button');
+});
