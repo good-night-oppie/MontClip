@@ -1374,7 +1374,7 @@ const pendingSaves = new Map(), pendingExports = new Set(), pendingKinds = new M
 async function revealFileBySrc(src) {
   if (!window.montclipReveal || !isLocalSrc(src) && !String(src || "").startsWith("/exports/")) return;
   const r = await window.montclipReveal.show(src).catch(() => ({ ok: false }));
-  if (!r || r.ok !== true) toast(uiText(r && r.code === "REVEAL_NOT_FOUND" ? "own.reveal-not-found" : "own.reveal-failed"));
+  if (!r || r.ok !== true) toast(uiText(r && r.code === "REVEAL_NOT_FOUND" ? (String(src).startsWith("/exports/") ? "own.reveal-not-found-export" : "own.reveal-not-found") : "own.reveal-failed"));
 }
 function saveDownload(href, name, { savedMsg, exportFile = false, kind = null } = {}) {
   const a = document.createElement("a");
@@ -11774,7 +11774,7 @@ function autoBuild() {
       <span class="as-stepline" data-as-stepline role="status"></span>
       <ol class="as-stepper">${["start", "run", "review", "done"].map((s) => `<li data-as-st="${escapeHtml(s)}">${autoSay("as-step-" + s)}</li>`).join("")}</ol>
       <span class="as-spacer"></span><span class="as-keep">${autoSay("as-keep")}</span>
-      <button type="button" class="btn tiny" data-as-close>${autoSay("as-close")}</button></div>
+      <button type="button" class="btn tiny" data-as-close title="${autoSay("as-keep")}">${autoSay("as-close")}</button></div>
     <div class="as-body" data-as-body></div>
     <footer class="as-footer" data-as-footer hidden></footer>
     <div class="as-toast" data-as-toast hidden><span data-as-toast-msg></span> <button type="button" class="btn tiny" data-as-toast-undo>${autoSay("as-undo")}</button></div>

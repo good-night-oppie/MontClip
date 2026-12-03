@@ -5061,6 +5061,10 @@ body[data-mc-mode] .upper > .inspector { grid-column:3; grid-row:1; }
 .auto-slices .as-chip { display: inline-block; margin-top: 4px; font-size: 11px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border); }
 .auto-slices .as-chip.ok { color: #7ec249; }
 .auto-slices .as-chip.warn { color: #f4a261; }
+/* VV on #389: on the light theme these read 1.5 : 1; the darker ones are above 4.5 : 1 on the light panels */
+html[data-host-theme="light"] .auto-slices .as-chip.warn, html[data-host-theme="light"] .auto-slices .as-tag-estimated { color: #7a3e00; }
+html[data-host-theme="light"] .auto-slices .as-tag-estimated { border-color: #7a3e00; }
+html[data-host-theme="light"] .auto-slices .as-chip.ok { color: #295e0f; }
 .auto-slices .as-seg { display: flex; flex-wrap: wrap; gap: 6px; }
 .auto-slices .as-seg button { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 14px; padding: 4px 12px; cursor: pointer; }
 .auto-slices .as-seg button.on { border-color: var(--accent); background: var(--accent); color: #fff; }
@@ -5171,6 +5175,12 @@ dialog.as-learn .as-warn { color: #f4a261; margin: 0 0 8px; }
   .auto-slices .as-few .as-small { display: none; }
   /* #283: the step line says which step this is; the row of step names gives it its place, so the head stays one row */
   .auto-slices .as-stepper { display: none; }
+  /* VV on #389: at 280 px the head took three rows. The step line and the close button share one row; the title
+     (the dialog's label says it) and the note about closing (the button's tooltip says it) are put away */
+  .auto-slices .as-head { flex-wrap: nowrap; gap: 8px; padding: 8px 12px; }
+  .auto-slices .as-head b, .auto-slices .as-keep, .auto-slices .as-spacer { display: none; }
+  .auto-slices .as-stepline { flex: 1 1 auto; min-width: 0; }
+  .auto-slices .as-head [data-as-close] { flex: none; }
   .auto-slices .as-footer { flex-wrap: nowrap; gap: 8px; padding: 8px 12px; }
   .auto-slices .as-sum-some { display: none; }
   .auto-slices .as-long { display: none; }
