@@ -182,7 +182,7 @@ test("a background export leaves the editor usable: not in its exporting state, 
   a.match(w.frames[0].src, /^\/\?exportWorker=bg/);
   a.equal(w.E.exportOverlay.classList.contains("hidden"), false, "the progress window opens first");
   a.equal(w.E.btnExportHide.classList.contains("hidden"), false, "with a button to close it");
-  a.equal(w.E.exportNote.textContent, '导出会继续做。想看进度，点顶栏的「导出中」。');
+  a.equal(w.E.exportNote.textContent, '导出会继续做。想看进度，点顶栏带百分比的按钮。');
   w.api.hideBgExportOverlay();
   a.equal(w.E.exportOverlay.classList.contains("hidden"), true, "closed: nothing covers the editor");
   a.equal(w.api.bgExportBusy(), true, "the export goes on");
@@ -192,7 +192,7 @@ test("a background export leaves the editor usable: not in its exporting state, 
   a.equal(w.posted[0].doc.clips.length, 2);
   w.fromPage({ bgExport: 1, id: j.id, type: "phase", phase: "rendering" });
   w.fromPage({ bgExport: 1, id: j.id, type: "progress", f: 0.4 });
-  a.equal(w.E.btnExport.textContent, "导出中 40%", "the top bar shows the percentage");
+  a.equal(w.E.btnExport.textContent, "⬇ 40%", "the top bar shows the icon and the percentage");
   a.equal(w.queue[0].status, "running"); a.equal(w.queue[0].progress, 0.4);
   // a message from another window is not the page's
   for (const fn of w.deps.window.listeners) fn({ source: {}, origin: w.deps.location.origin, data: { bgExport: 1, id: j.id, type: "progress", f: 0.9 } });
@@ -307,14 +307,14 @@ test("the notes say what each engine does: only an engine that runs in the backg
 test("JJ progress copy is permanent and bilingual", () => {
   a.equal(view.t('zh-CN', 'own.bg-keep-editing'), '收起，接着剪');
   a.equal(view.t('en', 'own.bg-keep-editing'), 'Hide, keep editing');
-  a.equal(view.t('en', 'own.bg-progress-note'), 'The export keeps going. To check on it, click "Exporting" at the top.');
+  a.equal(view.t('en', 'own.bg-progress-note'), 'The export keeps going. To check on it, click the button with the percentage at the top.');
   a.equal(view.t('en', 'own.bg-export-version-changed', { file: 'p.mp4', time: '15:02' }), 'Exported p.mp4. This file is how things were at 15:02, when you clicked Export. Edits made after that are not in it. To include them, export again.');
 });
 
 test("both languages prepare until a real progress message, not a ready or phase message", () => {
   // #283: the button keeps its words; the progress window has the wait line (and never a rest before a percentage)
-  for (const [language, preparing, progressed, preparingLong, progressedLong] of [['zh-CN','准备导出…','导出中 50%','准备导出… 长录像要等一会儿','导出 50% · 正在估算还要多久…'],
-    ['en','Preparing export…','Exporting 50%','Getting ready to export… long recordings take a while','Exporting 50% · Estimating time left…']]) {
+  for (const [language, preparing, progressed, preparingLong, progressedLong] of [['zh-CN','⬇ …','⬇ 50%','准备导出… 长录像要等一会儿','导出 50% · 正在估算还要多久…'],
+    ['en','⬇ …','⬇ 50%','Getting ready to export… long recordings take a while','Exporting 50% · Estimating time left…']]) {
     const w = editor(language), j = w.api.startBgExport({profile:'default'});
     const assertPreparing = () => { a.equal(w.E.btnExport.textContent, preparing); a.equal(w.E.exportTitle.textContent, preparingLong); };
     assertPreparing();
