@@ -62,8 +62,8 @@ instead") and not obeyed. With both names set, the new one decides and nothing i
 
 Tool names are not stored in her data: projects, versions, transcripts and the saved assistant sessions
 (`agent-sessions-v1.json`: role and text only) do not hold them. One short-lived record does — the receipt of a
-bounded tool call (`server/tool-tasks.js`) is filed under the tool's name, so a task id or retry key issued before the
-update cannot be read back after it. The work that call did is saved as before; only the receipt is not found.
+bounded tool call (`server/tool-tasks.js`) retains its original claim identity, so a retry key or task id issued before the
+update can retrieve the same receipt without executing the operation again.
 
 ## Same names in the Cindy plugin
 

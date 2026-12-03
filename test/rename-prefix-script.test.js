@@ -66,6 +66,14 @@ test('a file that is not valid UTF-8 keeps every other byte', (t) => {
   a.ok(fs.readFileSync(path.join(d, 'notes.txt')).equals(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('caf\xe9 montclip_docs \xff\xfe\n', 'latin1')])));
 });
 
+test('index symlink entries are skipped even in a checkout with regular link placeholders', t => {
+  const d = repo(t, { link: 'fablecut_docs' });
+  const blob = execFileSync('git', ['rev-parse', ':link'], { cwd: d, encoding: 'utf8' }).trim();
+  execFileSync('git', ['update-index', '--cacheinfo', '120000,' + blob + ',link'], { cwd: d });
+  a.deepEqual(R.renameTree({ root: d, ...quiet }), { changed: 0, occurrences: 0 });
+  a.equal(fs.readFileSync(path.join(d, 'link'), 'utf8'), 'fablecut_docs');
+});
+
 // The acceptance of #383, kept as a test: outside history, licence files, the two rename scripts, this test and
 // lines marked fablecut-keep, no tracked file writes an old name. A branch that brings one back fails here; running
 // the script on it once puts it right.
@@ -73,7 +81,7 @@ test('this repository: no old tool name or launch parameter is left for the scri
   const { kept, unexplained } = R.left({ root: ROOT });
   a.deepEqual(unexplained, [], 'run: node scripts/rename-fablecut-prefix.cjs');
   const marked = kept.filter((k) => k.why === 'marked').map((k) => k.file);
-  a.deepEqual(marked, ['server/paths.js'], 'the only marked lines are the start-up refusal of the old data-folder parameter');
+  a.deepEqual(marked, ['server/paths.js', 'server/tool-tasks.js'], 'startup guard and durable receipt identity');
   for (const k of kept.filter((x) => x.why === 'history')) a.match(k.file, /^(CHANGELOG\.md$|docs\/(decisions|backlog|validation)\/)/, k.file);
 });
 
@@ -85,6 +93,25 @@ test('the tools the server offers and the manifest lists are all montclip_*', ()
   const mcp = JSON.parse(fs.readFileSync(path.join(ROOT, '.mcp.json'), 'utf8'));
   a.deepEqual(Object.keys(mcp.mcpServers), ['fablecut'], 'the registration name stays');
   a.deepEqual(mcp.mcpServers.fablecut.env, { MONTCLIP_DATA_DIR: '${CLAUDE_PLUGIN_DATA}' }, 'the plugin still hands the same folder to the server, under the new parameter name');
+});
+
+test('a renamed mutation reuses its durable receipt by key or by ticket', async t => {
+  const { createToolTasks } = require('../server/tool-tasks');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-receipt-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let revision = 0;
+  const mutate = () => ++revision;
+  const old = { scope: 'editing', name: 'fablecut_patch_project', args: { value: 1 }, key: 'edit-1', waitForCompletion: true };
+  const before = await createToolTasks({ dir }).call(old, mutate);
+  const next = { ...old, name: 'montclip_patch_project' }, tasks = createToolTasks({ dir });
+  for (const options of [next, { ...next, taskId: before.taskId }]) {
+    const result = await tasks.call(options, mutate);
+    a.equal(result.taskId, before.taskId);
+    a.equal(result.result, before.result);
+    a.equal(result.name, next.name);
+  }
+  await a.rejects(tasks.call({ ...next, args: { value: 2 } }, mutate), /different arguments/);
+  a.equal(revision, 1);
 });
 
 // Her work must not move. A launcher that still sets only the old data-folder parameter would be ignored and the
@@ -105,6 +132,11 @@ test('a launcher that still sets the old data-folder parameter is refused; the n
   a.equal(old.stdout, '');
   a.ok(!fs.existsSync(data), 'nothing was created');
 
+  for (const extra of [{ MONTCLIP_DATA_DIR: '   ' }, { FABLECUT_DATA_DIR: data, MONTCLIP_DATA_DIR: '   ' }, { FABLECUT_DATA_DIR: '   ' }]) {
+    a.notEqual(run(extra).status, 0);
+    a.ok(!fs.existsSync(data));
+  }
+  a.equal(run({ FABLECUT_DATA_DIR: '' }).status, 0);
   const now = run({ MONTCLIP_DATA_DIR: data });
   a.equal(now.status, 0, now.stderr);
   a.equal(now.stdout, path.resolve(data));

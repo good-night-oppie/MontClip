@@ -79,10 +79,16 @@ function renameText(src) {
 /** The tracked files of `root` as [path, text]. Read byte for byte (latin1), so line ends, a BOM and every
     character outside the renamed names are written back untouched. Binary files and submodules are left out. */
 function* trackedText(root) {
-  const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', cwd: root, maxBuffer: 1 << 28 }).split('\0').filter(Boolean);
-  for (const f of files) {
+  root = fs.realpathSync(root);
+  const files = execFileSync('git', ['ls-files', '--stage', '-z'], { encoding: 'utf8', cwd: root, maxBuffer: 1 << 28 }).split('\0').filter(Boolean);
+  for (const file of files) {
+    if (!/^100(?:644|755) /.test(file)) continue; // only regular files in the index
+    const f = file.slice(file.indexOf('\t') + 1), full = path.join(root, f);
     let buf;
-    try { buf = fs.readFileSync(path.join(root, f)); } catch { continue; } // a submodule, or a file deleted in the work tree
+    try {
+      if (!fs.lstatSync(full).isFile() || fs.realpathSync(full) !== full) continue;
+      buf = fs.readFileSync(full);
+    } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
     if (buf.subarray(0, 8000).includes(0)) continue;
     yield [f, buf.toString('latin1')];
   }

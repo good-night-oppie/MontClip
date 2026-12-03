@@ -30,12 +30,13 @@ const FROM_NPM = APP_DIR.split(path.sep).includes("node_modules");
    change; nothing is opened, created or moved. Any other old-named parameter is named on stderr. */
 const OLD_PREFIX = "FABLECUT_"; // fablecut-keep: read only to refuse it
 const oldNamed = [...new Set(Object.keys(process.env).map((k) => (process.platform === "win32" ? k.toUpperCase() : k)))]
-  .filter((k) => k.startsWith(OLD_PREFIX) && process.env[k] && !process.env["MONTCLIP_" + k.slice(OLD_PREFIX.length)]);
+  .filter((k) => k.startsWith(OLD_PREFIX) && process.env[k] && !process.env["MONTCLIP_" + k.slice(OLD_PREFIX.length)]?.trim());
 if (oldNamed.includes(OLD_PREFIX + "DATA_DIR")) {
   throw new Error(OLD_PREFIX + "DATA_DIR is set, but this version reads MONTCLIP_DATA_DIR. Nothing was opened or changed. " +
     "Set MONTCLIP_DATA_DIR to the same folder and start again.");
 }
 for (const k of oldNamed) console.error("MontClip: " + k + " is not read any more; set MONTCLIP_" + k.slice(OLD_PREFIX.length) + " instead.");
+if (process.env.MONTCLIP_DATA_DIR && !process.env.MONTCLIP_DATA_DIR.trim()) throw new Error("MONTCLIP_DATA_DIR must name a folder.");
 const DATA_DIR = process.env.MONTCLIP_DATA_DIR
   ? path.resolve(process.env.MONTCLIP_DATA_DIR)
   : FROM_NPM ? path.join(os.homedir(), "FableCut") : APP_DIR;
