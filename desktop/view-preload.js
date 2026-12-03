@@ -96,7 +96,7 @@ contextBridge.exposeInMainWorld('montclipFlv',Object.freeze({
 
 // how each of the editor's downloads ended (completed / cancelled / interrupted), its file name and whether its export
 // copy was removed; and, before its own export's download, which file that is
-contextBridge.exposeInMainWorld('montclipDownloads',Object.freeze({onDone:cb=>{ipcRenderer.on('montclip:download:done',(_e,v)=>cb({state:String(v&&v.state),name:String(v&&v.name),removed:v&&v.removed===true,folder:{kind:v&&v.folder&&(v.folder.kind==='named'||v.folder.kind==='home')?v.folder.kind:'none',label:String(v&&v.folder&&v.folder.label||'').slice(0,80)}}));},expect:name=>ipcRenderer.send('montclip:downloads:expect',String(name))}));
+contextBridge.exposeInMainWorld('montclipDownloads',Object.freeze({onDone:cb=>{ipcRenderer.on('montclip:download:done',(_e,v)=>cb({state:String(v&&v.state),name:String(v&&v.name),removed:v&&v.removed===true,folder:{kind:v&&v.folder&&(v.folder.kind==='named'||v.folder.kind==='home')?v.folder.kind:'none',label:String(v&&v.folder&&v.folder.label||'').slice(0,80),file:String(v&&v.folder&&v.folder.file||'').replace(/[\\/]/g,'').slice(0,255)}}));},expect:name=>ipcRenderer.send('montclip:downloads:expect',String(name))}));
 contextBridge.exposeInMainWorld('montclipAgentSessions',Object.freeze({get:()=>ipcRenderer.sendSync('montclip:sessions:get'),set:value=>ipcRenderer.sendSync('montclip:sessions:set',value)}));
 // The desktop shell's own "show in folder": only a workspace name (/exports/…, /media/…, /library/…), resolved in main.
 contextBridge.exposeInMainWorld('montclipReveal',Object.freeze({show:src=>ipcRenderer.invoke('montclip:reveal',String(src))}));
