@@ -150,7 +150,7 @@ BrowserWindow.prototype.loadURL = async function (...args) {
     await wait(300);
     check('the export runs in the background', await read('bgExportBusy()'));
     check('the progress window opened, with 〔收起，接着剪〕', await read(`!els.exportOverlay.classList.contains('hidden') && !document.getElementById('btnExportHide').classList.contains('hidden') && document.getElementById('btnExportHide').textContent`) === '收起，接着剪');
-    check('its permanent progress note', await read('els.exportNote.textContent') === '导出会继续做。想看进度，点顶栏的「导出中」。');
+    check('its permanent progress note', await read('els.exportNote.textContent') === '导出会继续做。想看进度，点顶栏带百分比的按钮。');
     await click('#btnExportHide');
     check('〔收起，接着剪〕 closes it', await read(`els.exportOverlay.classList.contains('hidden')`));
     check('the editor is not in its exporting state', await read('!state.exporting && !state.rendering'));
@@ -158,7 +158,7 @@ BrowserWindow.prototype.loadURL = async function (...args) {
     for (let i = 0; i < 600 && !(await read('(bgExport.job() && bgExport.job().progress) || 0') > 0.02); i++) await wait(25);
     const t0 = Date.now(), p0 = await read('(bgExport.job() && bgExport.job().progress) || 0');
     out('BG_STAGE', { renderingAt: p0 });
-    check('the top bar shows the percentage', /^导出中 \d+%$/.test(await read(`document.getElementById('btnExport').textContent`)), await read(`document.getElementById('btnExport').textContent`));
+    check('the top bar shows the percentage', /^⬇ \d+%$/.test(await read(`document.getElementById('btnExport').textContent`)), await read(`document.getElementById('btnExport').textContent`));
     check('a click on clip A reaches it (nothing covers the timeline)', await click('.clip[data-id="A"]'));
     check('clip A is selected', await read('state.selId') === 'A', await read('state.selId'));
     check('the Inspector shows a clip', await read(`!!document.querySelector('#inspector, .inspector') && !(document.querySelector('#inspector, .inspector').textContent||'').includes(uiText('own.inspector-empty'))`));
