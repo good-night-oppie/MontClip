@@ -10682,14 +10682,17 @@ function transcriptOf(src) {
   return d && !(d instanceof Promise) ? d : null;
 }
 /** Ask the server for a file's transcript (once; `force` asks again). Resolves to it, or false. */
+/** The transcript's own requests (reading one, the engine's status, a transcription, its cancel) ask the editor's own
+ *  server only and never follow a redirect, whoever starts them — the search, or the panel redrawing itself while a
+ *  search runs (QQ on #389). A caller may bring its own request function (via); this is what is used otherwise. */
+function ownFetch(url, init) { return MontClipAutoSlices.hereFetch((u, i) => fetch(u, i), true)(url, init); }
 function loadTranscript(src, force = false, pickedTrack = null, via = null) {
   const m = project.media.find((x) => x.src === src), track = pickedTrack ?? (m ? MediaLib.audioTrackOf(m) : 0);
   const key = track > 0 ? src + '#a' + track : src;
   const have = transcriptCache.get(key);
   if (!force && have !== undefined) return have instanceof Promise ? have : Promise.resolve(have);
   const url = "/api/transcript?src=" + encodeURIComponent(src) + "&track=" + track;
-  // via: a caller's own request function (the search's guarded one, #283); the page's fetch otherwise
-  const p = (via ? via(url) : fetch(url)).then((r) => (r.ok ? r.json() : null))
+  const p = (via || ownFetch)(url).then((r) => (r.ok ? r.json() : null))
     .then((j) => {
       let d = false;
       try { d = j && j.transcript ? MontClipTranscribe.validate(j.transcript) : false; } catch { }
@@ -10715,8 +10718,7 @@ const asrState = { status: null, asking: null, downloading: null, phase: null, w
 /** What the server has: {model, engine, vad, asr: {ready, where, missing, bad}, punct: {…}}. */
 function loadAsrStatus(via = null) {
   if (asrState.asking) return asrState.asking;
-  // via: a caller's own request function (the search's guarded one, #283); the page's fetch otherwise
-  asrState.asking = (via ? via("/api/asr/status") : fetch("/api/asr/status")).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+  asrState.asking = (via || ownFetch)("/api/asr/status").then((r) => (r.ok ? r.json() : null)).catch(() => null)
     .then((s) => { asrState.status = s; asrState.asking = null; paintAsrStatus(); renderTranscript(true); return s; });
   return asrState.asking;
 }
@@ -10923,8 +10925,8 @@ async function transcribeFile(src, ranges = null, again = false, track = null, v
   const m = project.media.find((x) => x.src === src);
   if (track == null) track = m ? MediaLib.audioTrackOf(m) : 0;
   // one call to the engine, whoever asks: through the caller's own request function when it brings one (the search's
-  // guarded one, #283), else the page's
-  const fetch = via || ((url, init) => globalThis.fetch(url, init));
+  // guarded one, #283), else ownFetch — the same rule either way
+  const fetch = via || ownFetch;
   const r = await fetch("/api/asr/transcribe", { method: "POST", body: JSON.stringify({ src, track, ...(ranges ? { ranges } : {}), ...(again ? { again: true } : {}) }) });
   let j = {};
   try { j = await r.json(); } catch { }
@@ -10968,7 +10970,7 @@ async function transcribeSrcs(srcs, opts = transcribeSettings(), beat = null) {
 function cancelTranscribe() {
   if (!trState.busy) return;
   trState.busy.cancel = true;
-  fetch("/api/asr/cancel", { method: "POST" }).catch(() => {});
+  ownFetch("/api/asr/cancel", { method: "POST" }).catch(() => {});
 }
 
 /** Each linked group that sounds (its audio stems, else the clip), as on the timeline. */
