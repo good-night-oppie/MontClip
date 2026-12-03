@@ -2938,8 +2938,9 @@ Export is the Export button → dialog, or `montclip_export` from an agent (belo
    (`bg-export.js`, MontClip#263): a hidden page of the editor (`/?exportWorker=<id>`)
    renders a copy of the timeline taken when Export is clicked, so the progress
    window can be closed and editing goes on; later edits are not in that file. The
-   top bar's Export button and progress title show Preparing export… until the
-   first progress message; then both show Exporting N%. The button reopens the progress window
+   top bar's Export button shows ⬇ … until the first progress message, then ⬇ N% (its tooltip has
+   the words); the progress title shows the wait line (see "From a long recording to the first slice").
+   The button reopens the progress window
    (Cancel). The toast and queue name the file; only a changed timeline adds the
    click time (HH:MM) and asks to export again to include later edits. Readback
    warnings precede that message on a separate line. One background export at a time. It stays in the window
@@ -3365,6 +3366,41 @@ dialog keeps it as it is for the project (in memory, not saved). When a search e
 desktop's main process shows one local notification (`montclip:notify:found`, a count only); the page's web
 permissions stay denied. Not yet: the part bar for songs, song names, 直接说, multiple recordings shown apart,
 keeping ticks and edits when picking again, and the rest of the frozen design (see the P3 pull request's table).
+
+#### From a long recording to the first slice (#283)
+
+One path from an imported recording to a saved slice; it joins parts that were there and adds no model, no dependency and
+no outbound request. The pure logic is in `auto-slices.js`; `test/first-slice-283.test.js` holds the spec's E1–E5.
+
+- **One entry.** While the timeline has no clip and a recording is in, the timeline shows one primary button,
+  〔✨ 帮我找片段〕 (`#firstSliceCta`), which opens the same dialog as ✨ 自动出切片.
+- **Steps and how long.** The dialog's head says 「第 {n} 步，共 {total} 步：{name}」 (`stepLine`), following the page forward
+  and back. Import, the search and export show how long is left by one rule (`eta`, `etaWords`): 正在估算还要多久… for the
+  first 10 s or under 3 %; 大约还要 N 分钟 (rounded up; 大约还要 H 小时 M 分 past an hour); 不到 1 分钟; 已用 N 秒 where a stretch
+  has no percentage (never a made-up rest); 还在处理，这一步比较慢 when nothing moved for 30 s. The number changes at most
+  every 5 s and goes up only when the new estimate is more than 20 % above the one shown. The top bar's Export button
+  holds 「⬇ 37%」 only; the words are its tooltip and accessible name.
+- **Before it starts.** Right above 〔开始找高光〕, 「这一步在你的电脑上完成。」 is drawn by `runsHere({subs, subMode})`, the same
+  judgment the search runs by: a way of making subtitles that is not listed in `SUB_WAYS` as staying on this computer
+  hides the line, and the search is then not started from here. While the line holds, every request of the search goes
+  through `hereFetch`, which refuses anything but a path of the editor's own server (`FIND_NOT_LOCAL`, nothing sent). The
+  test runs the page's own `autoRun` and counts 0 requests to anything else.
+- **A round stays whole.** The highlight engine cuts a lively run longer than 45 s into pieces that touch. `rounds()` joins
+  the pieces of one recording that touch or lie within 1 s into one round (a PK from its start to its result) and
+  `build()` makes one card of it; `brokenRounds(cards, rounds)` lists every round some card cuts through, and is the
+  check a test turns red by cutting one in the middle. Which stretch is a PK is not recognised: a round is a lively run.
+- **Placing and undo** are as before: 〔放到时间线上〕 is one undo step, and one undo is back to the imported state.
+- **Export.** Getting ready reads 「准备导出… 长录像要等一会儿」 and, after 10 s, 「 · 已用 N 秒」. In the desktop app a finished
+  export that is not saved yet reads 「导好了，点「保存」选个文件夹存起来」 beside 〔保存〕; once the save completed, 「已存进「{folder}」
+  文件夹：{file}」. The main process works the folder out (`desktop/export-downloads.js` `savedFolder`): the last folder's
+  name only, the system's Desktop / Downloads / Videos … by the name the interface language shows, 「已存进你的个人文件夹」
+  for her personal folder, 「已存好：{file}」 for a drive's root. `montclip:download:done` carries `{state, name, removed,
+  folder: {kind, label}}`; no path and no user name reaches the page. There is no open-folder button with it.
+- **Round captions.** Beside the caption style, 字体：跟随样式 / 圆体（幼圆）puts the system's own round face (`YouYuan`) on
+  the captions (locked ones stay; one undo step) and on captions made afterwards. Where this computer does not have the
+  face the option is grey and reads 「这台电脑上没有这个字体」; nothing is drawn in another face in its place. Preview and
+  export draw text with one font string (`fontCss`); `exportFonts(doc)` lists the faces an export draws with. No font
+  ships with MontClip for this.
 
 #### 记住我的剪辑习惯 (MontClip desktop)
 

@@ -63,7 +63,7 @@
     if (!LENS.includes(len)) len = DEFAULTS.len;
     count = Math.max(1, Math.floor(Number(count) || DEFAULTS.count));
     const wantSongs = kind === "auto" || kind === "sing", wantMoments = kind !== "sing";
-    const all = [];
+    const all = [], found = [];
     for (const rec of recordings) {
       const usual = median((rec.loudness && rec.loudness.values) || []);
       const songs = (wantSongs ? rec.songs || [] : []).slice().sort((x, y) => x.from - y.from);
@@ -76,17 +76,147 @@
         all.push({ id: rec.mediaId + "_s" + (i + 1), mediaId: rec.mediaId, kind: "song", no: i + 1, s: a, e: b, at: s.from, song: [s.from, s.to],
           score: r3(Math.min(1, Math.max(0, above) / LOUD_FULL) * LOUD_WEIGHT), reasons, marks: s.marks || [], confidence: s.confidence === "likely" ? "likely" : "estimated", s0: a, e0: b, hook: len !== "song" });
       });
-      if (wantMoments) for (const h of rec.highlights || []) {
+      if (wantMoments) for (const h of rounds(rec.highlights)) {
+        found.push({ mediaId: rec.mediaId, from: h.from, to: h.to });
         const inside = songs.some((s) => Math.min(h.to, s.to) - Math.max(h.from, s.from) > (h.to - h.from) / 2);
         if (inside) continue;
         all.push({ id: rec.mediaId + "_m" + Math.round(h.from * 10), mediaId: rec.mediaId, kind: "moment", no: null, s: h.from, e: h.to, at: h.from,
-          score: h.score, reasons: h.reasons || [], marks: [], s0: h.from, e0: h.to });
+          score: h.score, reasons: h.reasons || [], marks: [], s0: h.from, e0: h.to, round: [h.from, h.to] });
       }
     }
     all.sort((x, y) => y.score - x.score || x.at - y.at);
     // picked: the search ticked it — the review's title tells "as the search ticked them" from the streamer's own ticks
     const clips = all.slice(0, count).map((c, i) => ({ ...c, on: i < checked, picked: i < checked }));
-    return { clips, found: clips.length, few: clips.length < count ? { found: clips.length, count } : null };
+    return { clips, found: clips.length, few: clips.length < count ? { found: clips.length, count } : null, rounds: found };
+  }
+  /* ── From a long recording to the first slice (#283) ── */
+  /* A round stays whole. The highlight engine cuts a lively run longer than its maxLen into pieces that touch
+     (highlight-candidates.js); pieces of one recording that touch or lie within ROUND_JOIN seconds are one round — a PK
+     from its start to its result — and become one card, never two. The round takes its best piece's score and reasons. */
+  const ROUND_JOIN = 1;
+  function rounds(highlights) {
+    const list = (Array.isArray(highlights) ? highlights : []).filter((h) => h && Number.isFinite(h.from) && Number.isFinite(h.to) && h.to > h.from)
+      .slice().sort((x, y) => x.from - y.from || x.to - y.to), out = [];
+    for (const h of list) {
+      const cur = out[out.length - 1];
+      if (cur && h.from - cur.to <= ROUND_JOIN) {
+        cur.to = Math.max(cur.to, h.to); cur.parts += 1;
+        if ((h.score || 0) > (cur.score || 0)) { cur.score = h.score; cur.reasons = h.reasons || []; }
+      } else out.push({ ...h, reasons: h.reasons || [], parts: 1 });
+    }
+    return out;
+  }
+  /** The rounds the cards cut through: a round some card touches must be inside one card from its start to its end.
+   *  → [{mediaId, from, to, cuts}] (cuts: the card ends that fall inside the round); empty when every round is whole.
+   *  A card the streamer moved herself (edgeLevel adjusted) is hers to cut: pass only the cards as the search made them. */
+  function brokenRounds(clips, roundList, tol = 0.05) {
+    const out = [];
+    for (const r of Array.isArray(roundList) ? roundList : []) {
+      const touch = (Array.isArray(clips) ? clips : []).filter((c) => c.mediaId === r.mediaId && Math.min(c.e, r.to) - Math.max(c.s, r.from) > tol);
+      if (!touch.length || touch.some((c) => c.s <= r.from + tol && c.e >= r.to - tol)) continue;
+      const cuts = [...new Set(touch.flatMap((c) => [c.s, c.e]).filter((t) => t > r.from + tol && t < r.to - tol))].sort((a, b) => a - b);
+      out.push({ mediaId: r.mediaId, from: r.from, to: r.to, cuts });
+    }
+    return out;
+  }
+  /** The dialog's pages in order, and 「第 n 步，共 total 步：name」 for one of them ({n, total, key}; key names the page). */
+  const STEPS = Object.freeze(["start", "run", "review", "done"]);
+  function stepLine(step) {
+    const i = Math.max(0, STEPS.indexOf(step));
+    return { n: i + 1, total: STEPS.length, key: "as-step-" + STEPS[i] };
+  }
+  /* 「这一步在你的电脑上完成。」 and the search itself use this one judgment (SOP 13: what is said and what runs share
+     one judgment). A search reads the recording's sound through the editor's own server and, with subtitles on, the
+     speech model already installed on this computer; SUB_WAYS lists every way subtitles can be made and whether it opens
+     the network. A way that is not listed is not known to stay here. */
+  const SUB_WAYS = Object.freeze({ local: Object.freeze({ network: false }), none: Object.freeze({ network: false }) });
+  function runsHere({ subs = true, subMode = "none" } = {}) {
+    if (!subs) return true;
+    const way = Object.prototype.hasOwnProperty.call(SUB_WAYS, subMode) ? SUB_WAYS[subMode] : null;
+    return !!way && way.network === false;
+  }
+  /** A path of the editor's own server (same origin): "/api/…", never another origin, scheme or "//host". */
+  const ownPath = (url) => typeof url === "string" && url.startsWith("/api/") && !url.includes("\\") && !url.includes("://");
+  /** The search's fetch. While the line is shown (here), anything but the editor's own server is refused before it is
+   *  asked: FIND_NOT_LOCAL, nothing sent. sent() → the paths asked, for the test that locks the line. */
+  function hereFetch(fetchImpl, here) {
+    const asked = [];
+    const f = (url, init) => {
+      if (here && !ownPath(url)) return Promise.reject(Object.assign(new Error("FIND_NOT_LOCAL"), { code: "FIND_NOT_LOCAL" }));
+      asked.push(String(url)); return fetchImpl(url, init);
+    };
+    f.sent = () => asked.slice();
+    return f;
+  }
+  /* How long is left (VV / JJ, #283). update(now seconds, done 0…1 | null) → {kind, seconds}:
+     used — no percentage for this stretch: the seconds so far, never a made-up rest;
+     estimating — the first 10 s, or under 3 %;  slow — nothing moved for 30 s;  left — seconds left, from the speed
+     of the last 30 s. The number shown changes at most every 5 s and only goes up when the new estimate is more than
+     20 % above the one shown. */
+  const ETA = Object.freeze({ warm: 10, minDone: 0.03, stall: 30, every: 5, up: 1.2, window: 30 });
+  function eta(start = 0) {
+    let last = { t: start, f: 0 }, moved = start, shown = null, shownAt = -Infinity;
+    const seen = [{ t: start, f: 0 }];
+    return { update(now, done) {
+      if (done == null || !Number.isFinite(done)) return { kind: "used", seconds: Math.max(0, now - start) };
+      const f = Math.max(0, Math.min(1, done));
+      if (f > last.f + 1e-9) { moved = now; last = { t: now, f }; seen.push(last); while (seen.length > 2 && now - seen[1].t >= ETA.window) seen.shift(); }
+      if (now - start < ETA.warm || f < ETA.minDone) return { kind: "estimating" };
+      if (now - moved >= ETA.stall) return { kind: "slow" };
+      if (shown != null && now - shownAt < ETA.every) return { kind: "left", seconds: shown };
+      const a = seen[0], speed = last.t > a.t ? (last.f - a.f) / (last.t - a.t) : 0;
+      if (!(speed > 0)) return shown != null ? { kind: "left", seconds: shown } : { kind: "estimating" };
+      const next = (1 - f) / speed, due = shown == null ? null : Math.max(0, shown - (now - shownAt));
+      shown = due == null || next > shown * ETA.up ? next : Math.min(next, due);
+      shownAt = now;
+      return { kind: "left", seconds: shown };
+    } };
+  }
+  /** The words for an eta().update() answer: {key, vars} for the page's string table. Minutes round up. */
+  function etaWords(r) {
+    if (!r || r.kind === "estimating") return { key: "wait-estimating", vars: {} };
+    if (r.kind === "slow") return { key: "wait-slow", vars: {} };
+    const s = Math.max(0, r.seconds || 0);
+    if (r.kind === "used") {
+      const sec = Math.floor(s), min = Math.floor(sec / 60);
+      return sec < 60 ? { key: "wait-used-s", vars: { sec } } : min <= 60 ? { key: "wait-used-min", vars: { min } } : { key: "wait-used-hm", vars: { h: Math.floor(min / 60), m: min % 60 } };
+    }
+    if (s < 60) return { key: "wait-under", vars: {} };
+    const min = Math.ceil(s / 60);
+    return min <= 60 ? { key: "wait-min", vars: { min } } : { key: "wait-hm", vars: { h: Math.floor(min / 60), m: min % 60 } };
+  }
+  /* Captions in a round face that comes with the system (JJ's spec v2; no font ships with MontClip for this). The option
+     is offered only where the computer has the face: without it the option is greyed and says so — never another face
+     in its place. */
+  const ROUND_FONT = Object.freeze({ id: "round", family: "YouYuan", sample: "圆体字幕 Aa" });
+  /** The canvas font of a text clip's props: what the preview and the export both draw with. */
+  function fontCss(p, size, weight) {
+    return (p && p.italic ? "italic " : "") + weight + " " + size + 'px "' + ((p && p.font) || "Segoe UI") + '", sans-serif';
+  }
+  /** The caption-face choice as it can be offered: {value, family, disabled}. has(family) → is the face on this computer. */
+  function captionFaces(has) {
+    return [{ value: "", family: null, disabled: false }, { value: ROUND_FONT.id, family: ROUND_FONT.family, disabled: !(typeof has === "function" && has(ROUND_FONT.family) === true) }];
+  }
+  /** Put the chosen face on caption clips (props.caption): the round face, or ("") each caption style's own face back.
+   *  styleFont(styleKey) → that style's face. A face this computer lacks changes nothing. → how many changed. */
+  function setCaptionFace(clips, value, { has, styleFont } = {}) {
+    const face = captionFaces(has).find((x) => x.value === value);
+    if (!face || face.disabled) return 0;
+    let n = 0;
+    for (const c of Array.isArray(clips) ? clips : []) {
+      if (!c || c.kind !== "text" || !c.props || !c.props.caption) continue;
+      const font = face.family || (typeof styleFont === "function" ? styleFont(c.props.captionStyle) : null);
+      if (!font || c.props.font === font) continue;
+      c.props.font = font; n += 1;
+    }
+    return n;
+  }
+  /** The faces the export of [from, to) draws text with: the text clips that show in it (not disabled, not on a
+   *  disabled track), by name. */
+  function exportFonts(doc, from = 0, to = Infinity) {
+    const off = new Set((doc && doc.disabledTracks) || []);
+    return [...new Set(((doc && doc.clips) || []).filter((c) => c && c.kind === "text" && !c.disabled && !off.has(c.track) && c.start < to && c.start + c.duration > from)
+      .map((c) => (c.props && c.props.font) || "Segoe UI"))].sort();
   }
   /** 1:12:04 over an hour, 12:04 under. */
   function hms(t) {
@@ -170,5 +300,6 @@
     const carry = (c) => (pasted.has(c.id) ? { ...c, lyricText: pasted.get(c.id) } : c);
     return { ...restored, clips: (restored.clips || []).map(carry), dropped: (restored.dropped || []).map(carry) };
   }
-  return { KINDS, LENS, COUNTS, DEFAULTS, SONG_GATE, SONG_MEASURED, songsTrusted, title, edgeLevel, build, hms, nudge, overview, totals, numbered, reviewHead, cardReasons, lyricScope, lyricCuesOn, keepPasted };
+  return { KINDS, LENS, COUNTS, DEFAULTS, SONG_GATE, SONG_MEASURED, songsTrusted, title, edgeLevel, build, hms, nudge, overview, totals, numbered, reviewHead, cardReasons, lyricScope, lyricCuesOn, keepPasted,
+    ROUND_JOIN, rounds, brokenRounds, STEPS, stepLine, SUB_WAYS, runsHere, ownPath, hereFetch, ETA, eta, etaWords, ROUND_FONT, fontCss, captionFaces, setCaptionFace, exportFonts };
 });

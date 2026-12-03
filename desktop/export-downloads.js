@@ -17,6 +17,25 @@ function saveDialogOptions(filename, language, downloadsDir) {
   return { title, defaultPath: downloadsDir ? path.join(downloadsDir, filename) : filename };
 }
 
+/* Where a save landed, for the page's 「已存进「切片」文件夹」 (#283, #248): the last folder's display name only — the page
+   never gets a path or the user name. → {kind, label}: named (label = that folder's name; the system's Desktop,
+   Downloads, Videos … by the name the interface language shows), home (her personal folder: its name is her user
+   name, so no label), none (a drive's root, or nothing that can be said). */
+const SYSTEM_NAMES = { desktop: ['Desktop', '桌面'], downloads: ['Downloads', '下载'], videos: ['Videos', '视频'], documents: ['Documents', '文档'], music: ['Music', '音乐'], pictures: ['Pictures', '图片'] };
+function savedFolder(saved, { language, home = '', system = {}, user = '' } = {}) {
+  const none = { kind: 'none', label: '' };
+  if (typeof saved !== 'string' || !saved) return none;
+  const P = /^[A-Za-z]:[\\/]|^\\\\/.test(saved) ? path.win32 : path.posix;
+  const norm = (p) => { if (typeof p !== 'string' || !p) return ''; const r = P.resolve(p).replace(/[\\/]+$/, ''); return P === path.win32 ? r.toLowerCase() : r; };
+  const dir = P.dirname(P.resolve(saved)), key = norm(dir);
+  if (P.dirname(dir) === dir) return none;
+  if (home && key === norm(home)) return { kind: 'home', label: '' };
+  for (const [k, names] of Object.entries(SYSTEM_NAMES)) if (system && system[k] && key === norm(system[k])) return { kind: 'named', label: names[language === 'en' ? 0 : 1] };
+  const label = P.basename(dir), low = label.toLowerCase();
+  if (!label || (user && low === String(user).toLowerCase()) || (home && low === P.basename(P.resolve(home)).toLowerCase())) return none;
+  return { kind: 'named', label: label.slice(0, 80) };
+}
+
 // The workspace file behind an /exports/<name> download of this origin; null for anything else.
 function exportCopy(url, { origin, exportsDir }) {
   let u; try { u = new URL(url); } catch { return null; }
@@ -35,7 +54,7 @@ function exportCopy(url, { origin, exportsDir }) {
    One download of an export file at a time (VV, 71cd650): while one is open, attach refuses another of the same file
    (returns false; the caller cancels it), so a copy is never removed while a second save is still reading it.
    `busy` holds the open ones; `take(name)` uses up the page's expectation — only for a download that goes ahead. */
-function attach(item, { origin, exportsDir, language, downloadsDir, onDone, onSaved, expected, take = () => false, claim = async () => false, busy = new Set(),
+function attach(item, { origin, exportsDir, language, downloadsDir, onDone, onSaved, folderOf = null, expected, take = () => false, claim = async () => false, busy = new Set(),
   stallMs = 120000, checkMs = 5000 } = {}) {
   const copy = exportCopy(item.getURL(), { origin, exportsDir });
   const key = copy ? path.resolve(copy).toLowerCase() : null;
@@ -70,11 +89,14 @@ function attach(item, { origin, exportsDir, language, downloadsDir, onDone, onSa
       // the server may still be closing its read of the file: try again for a few seconds, then leave it
       if (fresh) removed = await new Promise((resolve) => { const remove = (tries) => { try { fs.rmSync(copy, { force: true }); resolve(true); } catch { if (tries > 0) setTimeout(() => remove(tries - 1), 500); else resolve(false); } }; remove(10); });
     }
-    if (onDone) onDone({ state, name, removed });
+    // where it landed, as the last folder's display name (savedFolder): only for a save that completed
+    let folder = { kind: 'none', label: '' };
+    if (saved && folderOf) { try { const f = folderOf(saved); if (f && typeof f.kind === 'string') folder = { kind: f.kind, label: String(f.label || '') }; } catch { /* nothing to say */ } }
+    if (onDone) onDone(folderOf ? { state, name, removed, folder } : { state, name, removed });
   };
   item.on('updated', (_e, state) => { last = Date.now(); if (state === 'interrupted') end('interrupted', true); });
   item.once('done', (_e, state) => end(state, false));
   return true;
 }
 
-module.exports = { saveDialogOptions, exportCopy, attach };
+module.exports = { saveDialogOptions, exportCopy, attach, savedFolder, SYSTEM_NAMES };
