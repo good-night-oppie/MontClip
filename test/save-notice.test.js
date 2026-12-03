@@ -27,7 +27,7 @@ test("JJ's wording, zh and en, word for word", () => {
 test('main and preload: one fixed channel each way, plain values only', () => {
   const main = read('desktop/main.js'), preload = read('desktop/view-preload.js');
   a.match(main, /win\.webContents\.send\("montclip:download:done", \{ state: v\.state, name: v\.name, removed: v\.removed, folder: v\.folder \}\)/);   // folder: the last folder's display name (#283)
-  a.match(preload, /onDone:cb=>\{ipcRenderer\.on\('montclip:download:done',\(_e,v\)=>cb\(\{state:String\(v&&v\.state\),name:String\(v&&v\.name\),removed:v&&v\.removed===true,folder:\{kind:v&&v\.folder&&\(v\.folder\.kind==='named'\|\|v\.folder\.kind==='home'\)\?v\.folder\.kind:'none',label:String\(v&&v\.folder&&v\.folder\.label\|\|''\)\.slice\(0,80\)\}\}\)\);\}/);
+  a.match(preload, /onDone:cb=>\{ipcRenderer\.on\('montclip:download:done',\(_e,v\)=>cb\(\{state:String\(v&&v\.state\),name:String\(v&&v\.name\),removed:v&&v\.removed===true,folder:\{kind:v&&v\.folder&&\(v\.folder\.kind==='named'\|\|v\.folder\.kind==='home'\)\?v\.folder\.kind:'none',label:String\(v&&v\.folder&&v\.folder\.label\|\|''\)\.slice\(0,80\),file:[^;]*\}\}\)\);\}/);
   a.match(preload, /expect:name=>ipcRenderer\.send\('montclip:downloads:expect',String\(name\)\)/);
 });
 
