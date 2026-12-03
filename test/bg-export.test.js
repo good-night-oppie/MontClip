@@ -192,8 +192,7 @@ test("a background export leaves the editor usable: not in its exporting state, 
   a.equal(w.posted[0].doc.clips.length, 2);
   w.fromPage({ bgExport: 1, id: j.id, type: "phase", phase: "rendering" });
   w.fromPage({ bgExport: 1, id: j.id, type: "progress", f: 0.4 });
-  a.equal(w.E.btnExport.textContent, "⬇ 40%", "the top bar shows the percentage, and nothing longer (#283)");
-  a.equal(w.E.btnExport.title, "导出中 40%", "its tooltip has the words");
+  a.equal(w.E.btnExport.textContent, "导出中 40%", "the top bar shows the percentage");
   a.equal(w.queue[0].status, "running"); a.equal(w.queue[0].progress, 0.4);
   // a message from another window is not the page's
   for (const fn of w.deps.window.listeners) fn({ source: {}, origin: w.deps.location.origin, data: { bgExport: 1, id: j.id, type: "progress", f: 0.9 } });
@@ -313,17 +312,17 @@ test("JJ progress copy is permanent and bilingual", () => {
 });
 
 test("both languages prepare until a real progress message, not a ready or phase message", () => {
-  // #283: the button holds 「⬇ …」 / 「⬇ 50%」 and keeps the words as its tooltip; the progress window has the wait line
+  // #283: the button keeps its words; the progress window has the wait line (and never a rest before a percentage)
   for (const [language, preparing, progressed, preparingLong, progressedLong] of [['zh-CN','准备导出…','导出中 50%','准备导出… 长录像要等一会儿','导出 50% · 正在估算还要多久…'],
     ['en','Preparing export…','Exporting 50%','Getting ready to export… long recordings take a while','Exporting 50% · Estimating time left…']]) {
     const w = editor(language), j = w.api.startBgExport({profile:'default'});
-    const assertPreparing = () => { a.equal(w.E.btnExport.textContent, '⬇ …'); a.equal(w.E.btnExport.title, preparing); a.equal(w.E.exportTitle.textContent, preparingLong); };
+    const assertPreparing = () => { a.equal(w.E.btnExport.textContent, preparing); a.equal(w.E.exportTitle.textContent, preparingLong); };
     assertPreparing();
     for (const message of [{type:'ready'},{type:'phase',phase:'mixing'},{type:'session',sess:'s1'},{type:'phase',phase:'rendering'},{type:'progress',f:NaN}]) {
       w.fromPage({bgExport:1,id:j.id,...message}); assertPreparing();
     }
     w.fromPage({bgExport:1,id:j.id,type:'progress',f:0.5});
-    a.equal(w.E.btnExport.textContent, '⬇ 50%'); a.equal(w.E.btnExport.title, progressed); a.equal(w.E.exportTitle.textContent, progressedLong);
+    a.equal(w.E.btnExport.textContent, progressed); a.equal(w.E.exportTitle.textContent, progressedLong);
     w.fromPage({bgExport:1,id:j.id,type:'phase',phase:'encoding'});
     a.equal(w.E.exportTitle.textContent, progressedLong);
     w.fromPage({bgExport:1,id:j.id,type:'done',result:{cancelled:true}});
