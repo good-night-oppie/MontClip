@@ -54,7 +54,7 @@ BrowserWindow.prototype.loadURL=async function(...args){await original.apply(thi
   assert.equal(out.saved.dialog.title,'保存导出的视频');
   assert.equal(path.dirname(out.saved.dialog.defaultPath),downloads);assert.equal(path.basename(out.saved.dialog.defaultPath),name1);
   assert.equal(out.saved.state,'completed');assert.ok(fs.statSync(path.join(saved,'mine.mp4')).size>0);
-  assert.equal(out.saved.toast,'Exported '+name1,'the success message once saved');
+  assert.equal(out.saved.toast,'已存进「Saved」文件夹：mine.mp4 Exported '+name1,'the success message once saved: the last folder and the name it was saved under (#283), then the message');
   assert.equal(out.saved.copyLeft,false,'this export\'s copy is removed');
   // the queue in the interface language (JJ): 导出队列 · n, 保存 on each item, 已保存 once saved; no English left in them
   const queueView=()=>read(`(()=>{renderQueue();const l=document.getElementById('exportQueueList').innerHTML,b=document.getElementById('btnOpenQueue').textContent;

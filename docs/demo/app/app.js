@@ -1369,10 +1369,10 @@ let toastTimer = null;
    once saved its copy in exports/ may go (desktop/export-downloads.js); a cancel keeps it and says where it is, and
    its queue row then says it was saved. The browser shows the message as before. */
 const pendingSaves = new Map(), pendingExports = new Set(), pendingKinds = new Map();   // name → success message · exports · kind
-/* Show a workspace file in the desktop shell (an export, or a media/library src). The page passes only the same
+/* Show a workspace file in the desktop shell (a media/library src; the export queue has no such button, #283). The page passes only the same
    /exports/… or /media|/library/… name it already serves; the shell resolves it inside the data folder. */
 async function revealFileBySrc(src) {
-  if (!window.montclipReveal || !isLocalSrc(src) && !String(src || "").startsWith("/exports/")) return;
+  if (!window.montclipReveal || !isLocalSrc(src)) return;
   const r = await window.montclipReveal.show(src).catch(() => ({ ok: false }));
   if (!r || r.ok !== true) toast(uiText(r && r.code === "REVEAL_NOT_FOUND" ? "own.reveal-not-found" : "own.reveal-failed"));
 }
@@ -1391,14 +1391,21 @@ function saveDownload(href, name, { savedMsg, exportFile = false, kind = null } 
 function saySaved(msg) {
   if (typeof msg === "function") msg(); else toast(msg);
 }
-window.montclipDownloads?.onDone(({ state, name, removed }) => {
+window.montclipDownloads?.onDone(({ state, name, removed, folder }) => {
   // another save of this file is open: main refused this one; that one keeps its state
   if (state === "refused") { toast(uiText("own.save-busy")); return; }
   const msg = pendingSaves.get(name), wasExport = pendingExports.has(name), kind = pendingKinds.get(name);
   pendingSaves.delete(name); pendingExports.delete(name); pendingKinds.delete(name);
   for (const q of exportQueue) if (q.file === name) { q.saving = false; if (removed) q.saved = true; }
   renderQueue();
-  if (state === "completed") { if (msg) saySaved(msg); }
+  if (state === "completed") {
+    // an export that reached the folder she picked says so by that folder's last name (#283, #248): only now, never
+    // while the file is still in MontClip's own exports folder
+    const line = wasExport ? exportSavedText(folder, (folder && folder.file) || name) : "";
+    if (line) { for (const q of exportQueue) if (q.file === name) q.savedLine = line; renderQueue(); }
+    if (line && typeof msg !== "function") toast(msg ? line + " " + msg : line);
+    else if (msg) saySaved(msg);
+  }
   else if (state === "cancelled") toast(uiText(wasExport ? "own.export-save-cancelled" : kind === "captions" ? "own.captions-save-cancelled" : "own.save-canceled"));
   else if (wasExport) {
     const q = exportQueue.find((x) => x.file === name && x.src);
@@ -2551,7 +2558,8 @@ function wavePeaksFor(c) {
 const IMPORTING = new Map();
 function importingStart(name) {
   const ticket = "t_" + uid();
-  IMPORTING.set(ticket, { name, sent: 0, tidy: 0, tidies: MediaLib.importTidies(name) });
+  IMPORTING.set(ticket, { name, sent: 0, tidy: 0, tidies: MediaLib.importTidies(name), eta: MontClipAutoSlices.eta(performance.now() / 1000) });
+  if (!importingClock) importingClock = setInterval(importingTick, 1000);
   renderBin(); autoAfterImport();
   return ticket;
 }
@@ -2561,6 +2569,19 @@ function importingSet(ticket, part) {
   Object.assign(it, part);
   const say = uiText("own.bin-importing", { pct: MediaLib.importPercent(it) });
   document.querySelectorAll(`[data-importing="${ticket}"] [data-importing-pct]`).forEach((n) => { n.textContent = say; });
+  const rest = importingRest(it);
+  document.querySelectorAll(`[data-importing="${ticket}"] [data-importing-rest]`).forEach((n) => { n.textContent = rest; });
+}
+/** How long an import still takes, after its percentage (#283): 「· 大约还要 8 分钟」. */
+function importingRest(it) {
+  const w = MontClipAutoSlices.etaWords(it.eta.update(performance.now() / 1000, MediaLib.importPercent(it) / 100));
+  return "· " + uiText("own." + w.key, w.vars);
+}
+// a wait that stopped moving still says so: the lines are read again every second while something is importing
+let importingClock = 0;
+function importingTick() {
+  if (!IMPORTING.size) { clearInterval(importingClock); importingClock = 0; return; }
+  for (const ticket of IMPORTING.keys()) importingSet(ticket, {});
 }
 function importingEnd(ticket) {
   if (!ticket || !IMPORTING.delete(ticket)) return;
@@ -2569,7 +2590,8 @@ function importingEnd(ticket) {
 function importingHtml(cls) {
   return [...IMPORTING].map(([ticket, it]) => `<div class="${escapeHtml(cls)}" data-importing="${escapeHtml(ticket)}" role="status">
     <span class="bin-importing-name">${escapeHtml(it.name)}</span>
-    <span class="bin-importing-pct" data-importing-pct>${escapeHtml(uiText("own.bin-importing", { pct: MediaLib.importPercent(it) }))}</span></div>`).join("");
+    <span class="bin-importing-pct" data-importing-pct>${escapeHtml(uiText("own.bin-importing", { pct: MediaLib.importPercent(it) }))}</span>
+    <span class="bin-importing-rest" data-importing-rest>${escapeHtml(importingRest(it))}</span></div>`).join("");
 }
 function onUploadEvent(data) {
   let e; try { e = JSON.parse(data); } catch { return; }
@@ -10660,12 +10682,17 @@ function transcriptOf(src) {
   return d && !(d instanceof Promise) ? d : null;
 }
 /** Ask the server for a file's transcript (once; `force` asks again). Resolves to it, or false. */
-function loadTranscript(src, force = false, pickedTrack = null) {
+/** The transcript's own requests (reading one, the engine's status, a transcription, its cancel) ask the editor's own
+ *  server only and never follow a redirect, whoever starts them — the search, or the panel redrawing itself while a
+ *  search runs (QQ on #389). A caller may bring its own request function (via); this is what is used otherwise. */
+function ownFetch(url, init) { return MontClipAutoSlices.hereFetch((u, i) => fetch(u, i), true)(url, init); }
+function loadTranscript(src, force = false, pickedTrack = null, via = null) {
   const m = project.media.find((x) => x.src === src), track = pickedTrack ?? (m ? MediaLib.audioTrackOf(m) : 0);
   const key = track > 0 ? src + '#a' + track : src;
   const have = transcriptCache.get(key);
   if (!force && have !== undefined) return have instanceof Promise ? have : Promise.resolve(have);
-  const p = fetch("/api/transcript?src=" + encodeURIComponent(src) + "&track=" + track).then((r) => (r.ok ? r.json() : null))
+  const url = "/api/transcript?src=" + encodeURIComponent(src) + "&track=" + track;
+  const p = (via || ownFetch)(url).then((r) => (r.ok ? r.json() : null))
     .then((j) => {
       let d = false;
       try { d = j && j.transcript ? MontClipTranscribe.validate(j.transcript) : false; } catch { }
@@ -10689,9 +10716,9 @@ function onTranscriptEvent(data) {
    address. */
 const asrState = { status: null, asking: null, downloading: null, phase: null, why: "", space: null, note: "" };
 /** What the server has: {model, engine, vad, asr: {ready, where, missing, bad}, punct: {…}}. */
-function loadAsrStatus() {
+function loadAsrStatus(via = null) {
   if (asrState.asking) return asrState.asking;
-  asrState.asking = fetch("/api/asr/status").then((r) => (r.ok ? r.json() : null)).catch(() => null)
+  asrState.asking = (via || ownFetch)("/api/asr/status").then((r) => (r.ok ? r.json() : null)).catch(() => null)
     .then((s) => { asrState.status = s; asrState.asking = null; paintAsrStatus(); renderTranscript(true); return s; });
   return asrState.asking;
 }
@@ -10894,14 +10921,17 @@ async function asrGetPunct() {
 /** Transcribe one file in the local server, which saves its transcript. Resolves to {doc, saved}. `ranges`: only those
  *  parts of it ([[from, to], …] file seconds — a long recording's clips), added to what its transcript covers. It reads the
  *  file's picked audio track (audioTrack, #177); each track has its own transcript. */
-async function transcribeFile(src, ranges = null, again = false, track = null) {
+async function transcribeFile(src, ranges = null, again = false, track = null, via = null) {
   const m = project.media.find((x) => x.src === src);
   if (track == null) track = m ? MediaLib.audioTrackOf(m) : 0;
+  // one call to the engine, whoever asks: through the caller's own request function when it brings one (the search's
+  // guarded one, #283), else ownFetch — the same rule either way
+  const fetch = via || ownFetch;
   const r = await fetch("/api/asr/transcribe", { method: "POST", body: JSON.stringify({ src, track, ...(ranges ? { ranges } : {}), ...(again ? { again: true } : {}) }) });
   let j = {};
   try { j = await r.json(); } catch { }
   if (!r.ok) throw Object.assign(new Error(j.error || "transcription failed"), { code: j.code });
-  const doc = await loadTranscript(src, true, track);
+  const doc = await loadTranscript(src, true, track, via);
   if (!doc) throw new Error("the transcript was not saved");
   transcriptGen++;
   return { doc, saved: true };
@@ -10920,7 +10950,7 @@ async function transcribeSrcs(srcs, opts = transcribeSettings(), beat = null) {
       paintTranscribeBusy();
       busy.beat();
       try {
-        const r = await transcribeFile(srcs[i], (opts.ranges && opts.ranges[srcs[i]]) || null, !!opts.again, opts.tracks?.[srcs[i]]);
+        const r = await transcribeFile(srcs[i], (opts.ranges && opts.ranges[srcs[i]]) || null, !!opts.again, opts.tracks?.[srcs[i]], opts.via || null);
         const gaps = r.doc.gaps || [];
         out.done.push({ src: srcs[i], words: r.doc.words.length, language: r.doc.language, saved: r.saved,
           status: gaps.length ? "partial" : "complete", gaps: gaps.length, gapSeconds: Math.round(gaps.reduce((t, g) => t + g[1] - g[0], 0) * 10) / 10 });
@@ -10933,14 +10963,14 @@ async function transcribeSrcs(srcs, opts = transcribeSettings(), beat = null) {
   } finally {
     trState.busy = null;
     renderTranscript(true);
-    loadAsrStatus();
+    loadAsrStatus(opts.via || null);   // the status after a run goes the way the run went
   }
   return out;
 }
 function cancelTranscribe() {
   if (!trState.busy) return;
   trState.busy.cancel = true;
-  fetch("/api/asr/cancel", { method: "POST" }).catch(() => {});
+  ownFetch("/api/asr/cancel", { method: "POST" }).catch(() => {});
 }
 
 /** Each linked group that sounds (its audio stems, else the clip), as on the timeline. */
@@ -11017,6 +11047,8 @@ function buildTranscriptPage() {
         <select data-tr-cap-style title="The look: subtitle on a dark bar, karaoke (words light up as said), highlight (the word being said in colour), word pop (a few big words at a time)">${Object.entries(MontClipCaptions.STYLES).map(([k, st]) =>
           `<option value="${escapeHtml(k)}" ${k === (set.captionStyle || MontClipCaptions.DEFAULT_STYLE) ? "selected" : ""}>${escapeHtml(st.label)}</option>`).join("")}</select>
         <button type="button" class="btn tiny" data-tr-cap-quick${captionQuickTargets("all").length ? "" : " hidden"} data-i18n="own.cq-open">${escapeHtml(uiText("own.cq-open"))}</button>
+        <select data-tr-cap-face title="${escapeHtml(uiText("own.cap-face"))}" aria-label="${escapeHtml(uiText("own.cap-face"))}">${captionFaces().map((f) =>
+          `<option value="${escapeHtml(f.value)}"${f.disabled ? " disabled" : ""}${f.value === captionFace() ? " selected" : ""}>${escapeHtml(uiText(f.value ? "own.cap-face-round" : "own.cap-face-default") + (f.disabled ? " — " + uiText("own.cap-face-missing") : ""))}</option>`).join("")}</select>
         <button type="button" class="btn tiny" data-tr-cap-lyrics title="${escapeHtml(uiText("own.ly-open-title"))}" data-i18n="own.ly-open" data-i18n-title="own.ly-open-title">${escapeHtml(uiText("own.ly-open"))}</button>
         ${listen ? `<button type="button" class="btn tiny" data-tr-cap-add title="Make captions from these words, timed word by word, on a video lane above the edit (replaces the captions there; one undo step)" data-i18n="term.add-captions">${escapeHtml(uiText("term.add-captions"))}</button>` : ""}
         <button type="button" class="btn tiny" data-tr-cap-file="srt" title="Download the timeline's captions as a SubRip file">SRT</button>
@@ -11057,6 +11089,7 @@ function buildTranscriptPage() {
   });
   q("[data-tr-copy]").addEventListener("click", copyTranscript);
   q("[data-tr-cap-style]").addEventListener("change", (e) => saveTranscribeSettings({ captionStyle: e.target.value }));
+  q("[data-tr-cap-face]").addEventListener("change", (e) => captionFaceApply(e.target.value));
   q("[data-tr-cap-quick]").addEventListener("click", () => openCaptionQuick());
   q("[data-tr-cap-lyrics]").addEventListener("click", () => openLyricsAlign());
   q("[data-tr-cap-add]")?.addEventListener("click", () => addCaptionsFromTranscript(q("[data-tr-cap-style]").value));
@@ -11355,6 +11388,7 @@ function placeCaptions(list, styleKey, from) {
   for (const id of oldIds) state.selIds.delete(id);
   if (oldIds.has(state.selId)) state.selId = null;
   for (const cue of list) project.clips.push({ ...C.clip(cue, { style: styleKey, width: project.width, height: project.height, track }), id: "c_" + uid() });
+  if (list.length) captionFaceOn(project.clips.slice(-list.length));
   pushUndo(snap);
   pruneSelection();
   state.dirtyTimeline = true;
@@ -11595,6 +11629,7 @@ function autoPlaceCaptions(placed, at0, end) {
   let track = lane.track;
   if (lane.add) { const t = addTimelineTrack("video"); if (!t) return 0; track = t.id; }
   for (const q of cues) project.clips.push({ ...C.clip({ ...q, end: Math.min(q.end, end) }, { style, width: project.width, height: project.height, track }), id: "c_" + uid() });
+  captionFaceOn(project.clips.slice(-cues.length));
   return cues.length;
 }
 /** An import started or ended (its 〔+ 导入录像〕 or the main 〔+ 导入〕): the open dialog's first page shows it. */
@@ -11643,6 +11678,92 @@ function autoName(c) {
 function autoRec(id) { return autoState().recs.find((r) => r.mediaId === id) || null; }
 function autoMedia(id) { return project.media.find((m) => m.id === id) || null; }
 
+/** 「这一步在你的电脑上完成。」 and the search share this one judgment (auto-slices.js runsHere; #283). */
+function autoRunsHere(st = autoState()) { return MontClipAutoSlices.runsHere({ subs: st.subs, subMode: autoSubMode(), local: MontClipAutoSlices.localHost(location.hostname) }); }
+/** One line for a wait (#283): 「找片段 37% · 大约还要 8 分钟」. est is an auto-slices.js eta(); done is 0…1. */
+function waitLine(action, est, done) {
+  const f = Math.max(0, Math.min(1, Number(done) || 0)), w = MontClipAutoSlices.etaWords(est.update(performance.now() / 1000, f));
+  return uiText("own.wait-line", { action: uiText("own.wait-act-" + action), pct: Math.round(f * 100), rest: uiText("own." + w.key, w.vars) });
+}
+/* A wait's clock: when it started and, once it has a percentage, its estimate. Kept beside the job, not in it (a queue
+   item is plain data). */
+const WAITS = new WeakMap();
+function waitOf(o) { let w = WAITS.get(o); if (!w) WAITS.set(o, w = { t0: performance.now() / 1000, eta: null }); return w; }
+/** An export's status line: 「准备导出… 长录像要等一会儿 · 已用 25 秒」 until it has a percentage (no made-up rest; #266), then the
+ *  wait line. */
+function exportWaitText(o, progress, hasProgress = progress > 0) {
+  const w = waitOf(o), now = performance.now() / 1000;
+  if (!exportWaitClock) exportWaitClock = setInterval(exportWaitTick, 1000);
+  if (!hasProgress) {
+    const used = now - w.t0, u = MontClipAutoSlices.etaWords({ kind: "used", seconds: used });
+    return uiText("own.export-preparing-long") + (used >= 10 ? " · " + uiText("own." + u.key, u.vars) : "");
+  }
+  w.eta ||= MontClipAutoSlices.eta(now);
+  return waitLine("export", w.eta, progress);
+}
+// a preparing export counts its seconds, and a stalled one says so: its line is read again every second while one runs
+let exportWaitClock = 0;
+function exportWaitTick() {
+  if (typeof bgExportBusy === "function" && bgExportBusy()) renderBgExport();
+  else if (exportQueue.some((q) => q.status === "running")) renderQueueProgress();
+  else { clearInterval(exportWaitClock); exportWaitClock = 0; }
+}
+/** After a save completed: 「已存进「切片」文件夹：file」. folder is {kind, label, file} from the desktop's main process — the last
+ *  folder's display name and the name the file was saved under; no path and no user name ever reaches the page (#248). */
+function exportSavedText(folder, file) {
+  const f = folder || {};
+  return f.kind === "named" && f.label ? uiText("own.saved-folder", { folder: f.label, file })
+    : f.kind === "home" ? uiText("own.saved-home", { file }) : uiText("own.saved-plain", { file });
+}
+/** Under a finished export in the queue: where it was saved, or — in the desktop app, not saved yet — that 保存 saves it. */
+function exportSaveLine(q) {
+  return q.savedLine || (window.montclipDownloads && q.src && !q.saved && !q.saving ? uiText("own.export-ready-save") : "");
+}
+function autoWaitText(r) {
+  if (!r || !r.eta) return "";
+  return waitLine("find", r.eta, ((r.k || 0) + ((r.phase || 0) + (r.frac || 0)) / 5) / Math.max(1, (r.recs || []).length));
+}
+function autoWaitPaint(run) {
+  const el = AUTO.el && AUTO.el.querySelector("[data-as-wait]");
+  if (el) el.textContent = autoWaitText(run);
+}
+/** 「✨ 帮我找片段」 on an empty timeline once a recording is in (#283): the first step is one obvious button. */
+function renderFirstSliceCta() {
+  const el = $("firstSliceCta");
+  if (!el) return;
+  const show = !project.clips.length && !state.compCtx && !(AUTO.el && AUTO.el.open) && autoRecordings().length > 0;
+  if (el.hidden === show) el.hidden = !show;
+}
+/* Captions in the round face that comes with the system (#283; auto-slices.js ROUND_FONT). The choice is live only
+   where this computer has the face (fontInstalled): without it the option is grey and says so — never another face in
+   its place. Kept in this browser, like the caption style. */
+const CAPTION_FACE_KEY = "montclip.captionFace";
+const captionFaces = () => MontClipAutoSlices.captionFaces((family) => fontInstalled(family));
+function captionFace() {
+  let v = "";
+  try { v = localStorage.getItem(CAPTION_FACE_KEY) || ""; } catch { v = ""; }
+  return captionFaces().some((f) => f.value === v && !f.disabled) ? v : "";
+}
+/** New captions take the chosen face; with none chosen they keep their style's own. */
+function captionFaceOn(clips) {
+  const v = captionFace();
+  return v ? MontClipAutoSlices.setCaptionFace(clips, v, { has: (family) => fontInstalled(family) }) : 0;
+}
+/** The choice changed: remember it, and put it on the captions there are (locked ones stay), as one undo step. */
+function captionFaceApply(value) {
+  const f = captionFaces().find((x) => x.value === value);
+  if (!f || f.disabled) return;
+  try { localStorage.setItem(CAPTION_FACE_KEY, value); } catch { }
+  const snap = undoSnapshot();
+  const n = MontClipAutoSlices.setCaptionFace(captionQuickTargets("all"), value, { has: (family) => fontInstalled(family),
+    styleFont: (k) => { try { return MontClipCaptions.STYLES[MontClipCaptions.style(k || MontClipCaptions.DEFAULT_STYLE)].props.font; } catch { return null; } } });
+  if (!n) return;
+  pushUndo(snap);
+  const depth = runtime.undo.length;
+  state.dirtyTimeline = true;
+  scheduleSave(); renderInspector(); drawFrame();
+  toastAction(uiText("own.cap-face-done", { n }), uiText("own.as-undo"), () => { if (runtime.undo.length === depth) undo(); });
+}
 function openAutoSlices() {
   if (state.exporting) { toast(uiText("own.as-busy-export")); return; }
   if (state.compCtx) { toast(uiText("own.as-busy-comp")); return; }
@@ -11658,9 +11779,10 @@ function autoBuild() {
   const d = document.createElement("dialog");
   d.className = "auto-slices"; d.setAttribute("aria-label", uiText("own.as-open")); d.tabIndex = -1;
   d.innerHTML = `<div class="as-head"><b>${autoSay("as-open")}</b>
+      <span class="as-stepline" data-as-stepline role="status"></span>
       <ol class="as-stepper">${["start", "run", "review", "done"].map((s) => `<li data-as-st="${escapeHtml(s)}">${autoSay("as-step-" + s)}</li>`).join("")}</ol>
       <span class="as-spacer"></span><span class="as-keep">${autoSay("as-keep")}</span>
-      <button type="button" class="btn tiny" data-as-close>${autoSay("as-close")}</button></div>
+      <button type="button" class="btn tiny" data-as-close title="${autoSay("as-keep")}">${autoSay("as-close")}</button></div>
     <div class="as-body" data-as-body></div>
     <footer class="as-footer" data-as-footer hidden></footer>
     <div class="as-toast" data-as-toast hidden><span data-as-toast-msg></span> <button type="button" class="btn tiny" data-as-toast-undo>${autoSay("as-undo")}</button></div>
@@ -11694,6 +11816,9 @@ function autoRender(step) {
   const st = autoState(), d = AUTO.el;
   if (!d) return;
   st.step = step;
+  // 「第 2 步，共 4 步：找高光」: one page is one step, and a page back changes the number with it (#283)
+  const sl = MontClipAutoSlices.stepLine(step), line = d.querySelector("[data-as-stepline]");
+  if (line) line.textContent = uiText("own.as-stepline", { n: sl.n, total: sl.total, name: uiText("own." + sl.key) });
   const order = ["start", "run", "review", "done"], n = order.indexOf(step);
   d.querySelectorAll("[data-as-st]").forEach((li) => { const k = order.indexOf(li.dataset.asSt); li.className = k === n ? "on" : k < n ? "done" : ""; });
   const body = d.querySelector("[data-as-body]"), same = body.dataset.step === step, had = d.contains(document.activeElement), keep = autoFocusSelector(document.activeElement);
@@ -11754,6 +11879,7 @@ function autoStartHtml() {
         ${autoSubMode() === "none" && autoCanInstall() ? `<button type="button" class="btn tiny" data-as-act="sub-go">${autoSay("as-sub-go")}</button>` : ""}
         <p class="as-small" data-as-subs-hint>${autoSubMode() === "none" ? autoSay("as-sub-none-hint") : ""}</p></div></div>
     </details>
+    ${autoRunsHere(st) ? `<p class="as-here" data-as-here><span class="as-here-ic" aria-hidden="true">💻</span> ${autoSay("as-here")}</p>` : ""}
     <div class="as-cta"><button type="button" class="btn primary" data-as-act="go"${st.picked.size ? "" : " disabled"}>${autoSay(st.picked.size > 1 ? "as-go-n" : "as-go", { n: st.picked.size })}</button>
       ${st.picked.size ? `<span class="as-small">${autoSay("as-go-hint")}</span>` : `<span class="as-small" data-as-go-why>${autoSay("as-go-why-none")}</span>`}</div>`;
 }
@@ -11768,47 +11894,57 @@ function autoRunHtml() {
   return `<h1>${autoSay("as-run-title")}</h1><p class="as-sub">${autoSay("as-run-sub", { name, dur: autoDur(dur) })}</p>
     <section class="as-card-box"><ul class="as-steps">${steps.map((s, k) => `<li class="${k < r.phase ? "done" : k === r.phase ? "now" : ""}"><span class="as-dot">${k < r.phase ? "✓" : ""}</span>${s === "listen" ? autoSay(listenKey) : s === "hot" ? autoSay(hotKey) : autoSay(autoSongKey("as-run-" + s))}</li>`).join("")}</ul>
       <div class="as-bar"><i data-as-bar style="width:${Math.round(((r.phase + r.frac) / steps.length) * 100)}%"></i></div>
+      <p class="as-wait" data-as-wait role="status">${escapeHtml(autoWaitText(r))}</p>
       ${r.error ? `<p class="as-warn" role="alert">${escapeHtml(r.error)}</p>` : ""}</section>
     <div class="as-cta"><button type="button" class="btn" data-as-act="stop">${autoSay("as-stop")}</button><span class="as-small">${autoSay("as-stop-hint")}</span></div>`;
 }
 async function autoRun() {
   const st = autoState(), recs = autoRecordings().filter((m) => st.picked.has(m.id));
   if (!recs.length) return;
-  const run = { recs: recs.map((m) => m.id), phase: 0, frac: 0, stop: false, error: null, src: null };
+  // the line above the button and this run share one judgment (auto-slices.js runsHere): a search that would open the
+  // network is not started from here, and while the line holds every request goes to the editor's own server only
+  // (QQ on #389) the line is said only where the editor's server is this computer (autoRunsHere); the search itself
+  // is held to the editor's own server everywhere, the transcript and the transcription included, redirects refused
+  if (!MontClipAutoSlices.staysOnEditor({ subs: st.subs, subMode: autoSubMode() })) { autoToast(uiText("own.as-not-here"), false); return; }
+  const find = MontClipAutoSlices.hereFetch((url, init) => fetch(url, init), true);
+  const run = { recs: recs.map((m) => m.id), phase: 0, frac: 0, k: 0, stop: false, error: null, src: null, eta: MontClipAutoSlices.eta(performance.now() / 1000) };
   st.run = run; st.hist = []; st.histKept = []; autoRender("run");
+  const waitTimer = setInterval(() => { if (st.run !== run) clearInterval(waitTimer); else autoWaitPaint(run); }, 1000);
   const tick = () => { if (AUTO.el && AUTO.el.open && st.step === "run" && st.run === run) autoRender("run"); };
   const wantSongs = st.kind === "auto" || st.kind === "sing", out = [];
   let current = null;
   try {
     for (const m of recs) {
-      current = m;
+      current = m; run.k = recs.indexOf(m);
       run.phase = 0; run.frac = 0; tick();
       let loudness = null;
-      try { const r = await fetch("/api/signals/loudness?src=" + encodeURIComponent(m.src)); if (r.ok) loudness = await r.json(); } catch { loudness = null; }
+      try { const r = await find("/api/signals/loudness?src=" + encodeURIComponent(m.src)); if (r.ok) loudness = await r.json(); } catch { loudness = null; }
       if (run.stop) throw Object.assign(new Error("stopped"), { stopped: true });
       const danmaku = autoDanmaku(m);
       run.phase = 1; tick();
       // 听写成文字: with subtitles on and the model installed, a recording without a transcript is transcribed (#70)
-      const had = st.subs && autoSubMode() === "local" ? await loadTranscript(m.src) : null;
+      const had = st.subs && autoSubMode() === "local" ? await loadTranscript(m.src, false, null, find) : null;
       if (st.subs && autoSubMode() === "local" && (!had || had.spans)) {
-        try { await transcribeSrcs([m.src]); } catch { }
+        try { await transcribeSrcs([m.src], { ...transcribeSettings(), via: find }); } catch { }
         if (run.stop) throw Object.assign(new Error("stopped"), { stopped: true });
       }
       run.phase = 2; tick();
-      const highlights = loudness ? MontClipHighlightCandidates.candidates({ duration: m.duration, sentences: [], loudness, danmaku: danmaku.map((t) => ({ t })) }) : [];
+      // every piece, not only the best 12 the panel lists: a round is joined from its pieces (MontClipAutoSlices.rounds) before the
+      // cards are counted, so a piece left out here would cut a long round short, or through its middle (#283)
+      const highlights = loudness ? MontClipHighlightCandidates.candidates({ duration: m.duration, sentences: [], loudness, danmaku: danmaku.map((t) => ({ t })) }, { max: Infinity }) : [];
       run.phase = 3; tick();
       let songs = [];
       if (wantSongs) {
         run.src = m.src;
-        const post = await fetch("/api/songs", { method: "POST", body: JSON.stringify({ src: m.src }) });
+        const post = await find("/api/songs", { method: "POST", body: JSON.stringify({ src: m.src }) });
         if (!post.ok) { const j = await post.json().catch(() => ({})); throw Object.assign(new Error(j.error || "HTTP " + post.status), { code: j.code, drive: j.drive }); }
         for (;;) {
-          if (run.stop) { await fetch("/api/songs/cancel", { method: "POST", body: JSON.stringify({ src: m.src }) }).catch(() => {}); throw Object.assign(new Error("stopped"), { stopped: true }); }
-          const g = await (await fetch("/api/songs?src=" + encodeURIComponent(m.src))).json();
+          if (run.stop) { await find("/api/songs/cancel", { method: "POST", body: JSON.stringify({ src: m.src }) }).catch(() => {}); throw Object.assign(new Error("stopped"), { stopped: true }); }
+          const g = await (await find("/api/songs?src=" + encodeURIComponent(m.src))).json();
           run.frac = g.total ? Math.min(1, g.done / g.total) : 0; tick();
           if (g.state === "done") { songs = g.songs; break; }
           if (g.state === "failed") throw Object.assign(new Error(g.error || "failed"), { code: g.code, drive: g.drive });
-          if (g.state === "stopped" || g.state === "none") { const again = await fetch("/api/songs", { method: "POST", body: JSON.stringify({ src: m.src }) }); if (!again.ok) throw new Error("HTTP " + again.status); }
+          if (g.state === "stopped" || g.state === "none") { const again = await find("/api/songs", { method: "POST", body: JSON.stringify({ src: m.src }) }); if (!again.ok) throw new Error("HTTP " + again.status); }
           await new Promise((r) => setTimeout(r, 400));
         }
       }
@@ -18800,7 +18936,7 @@ function textFontWeight(p) {
 }
 function setTextFont(ctx, p, size) {
   const weight = textFontWeight(p);
-  ctx.font = `${p.italic ? "italic " : ""}${weight} ${size}px "${p.font || "Segoe UI"}", sans-serif`;
+  ctx.font = MontClipAutoSlices.fontCss(p, size, weight);   // one string for the preview and the export (#283)
   try { ctx.letterSpacing = `${+p.letterSpacing || 0}px`; } catch { }
 }
 function textSourceString(p) {
@@ -19541,6 +19677,7 @@ function loop(ts) {
     updateTimecode(dur);
   }
   updateMeterUI(dt);
+  renderFirstSliceCta();
   if (isSourceMode()) updateSourceScrub();
   if (state.exporting && !state.rendering) {
     const w = exportWindow;
@@ -21566,30 +21703,31 @@ function renderQueue() {
     const why = q.status === "failed" ? MontClipView.batchReason(mcView.get().language, q) : null;
     // a file that came out black or silent (export-check.js): JJ's sentence as it is, and the 〔复制问题信息〕 it asks for
     const blank = q.status === "failed" && MontClipView.errorText(mcView.get().language, q).copy;
-    const status = q.status === "running" ? uiText("qRendering", { pct: Math.round(q.progress * 100) })
+    const status = q.status === "running" ? exportWaitText(q, q.progress)
       : q.status === "done" ? (q.saved ? "" : uiText("qDone", { file: q.file || q.name + ext }))
         : blank ? why
           : why ? uiText("qFailed") + why
             : q.status === "cancelled" ? uiText("qStopped") : uiText("qWaiting");
-    const actions = [
-      // 保存 opens the save window again; once a save went through, 已保存
-      q.status === "done" && q.src ? (q.saved ? `<span class="dlv-q-saved">${escapeHtml(uiText("own.q-saved"))}</span>` : `<button type="button" class="btn tiny" data-q-save="${escapeHtml(q.id)}"${q.saving ? ` disabled title="${escapeHtml(uiText("own.save-busy"))}"` : ""}>${escapeHtml(uiText("own.q-save"))}</button>`) : "",
-      q.status === "done" && q.src && window.montclipReveal ? `<button type="button" class="btn tiny" data-q-reveal="${escapeHtml(q.id)}">${escapeHtml(uiText("own.q-reveal"))}</button>` : "",
-      q.bg && q.status === "running" ? `<button type="button" class="btn tiny" data-q-bgcancel="${escapeHtml(q.id)}">${escapeHtml(uiText("term.cancel"))}</button>` : "",
-      // a background export is started again from Export (a new copy of the timeline), not from here
-      !q.bg && (q.status === "failed" || q.status === "cancelled") ? `<button type="button" class="btn tiny" data-q-retry="${escapeHtml(q.id)}">${escapeHtml(uiText("btnRetryThis"))}</button>` : "",
-      blank ? `<button type="button" class="btn tiny" data-q-copy="${escapeHtml(q.id)}" title="${escapeHtml(uiText("copyProblemNote"))}">${escapeHtml(uiText("btnCopyProblem"))}</button>` : "",
-      q.status !== "running" ? `<button type="button" class="btn tiny" data-q-remove="${escapeHtml(q.id)}" title="Remove from the queue">✕</button>` : "",
-    ].join("");
     return `<li class="${escapeHtml(q.status)}" data-q="${escapeHtml(q.id)}"><div class="xq-main"><b>${escapeHtml(q.label)} — ${escapeHtml(q.name + ext)}</b>` +
       `<span class="xq-sub">${escapeHtml(sub)} · ${q.range && typeof q.range === "object" ? `${fmt(q.range.start)}–${fmt(q.range.end)}` : q.range === "in-out" ? "IN–OUT" : "entire timeline"}</span>` +
       (q.status === "running" ? `<div class="progress"><div class="progress-fill" style="width:${(q.progress * 100).toFixed(1)}%"></div></div>` : "") +
       `<span class="xq-status">${escapeHtml(status)}</span>` +
       (q.report ? `<span class="xq-report${q.report.ok ? "" : " warn"}">${q.report.ok ? "✓ " : ""}${escapeHtml(exportReportLine(q.report))}</span>` : "") +
+      (q.status === "done" && exportSaveLine(q) ? `<span class="xq-save-line" data-q-save-line>${escapeHtml(exportSaveLine(q))}</span>` : "") +
       (q.note ? `<span class="xq-note">${escapeHtml(q.note)}</span>` : "") +
       (q.report && q.report.checks.some((c) => !c.ok && c.code === "AUDIO_ONE_SIDED" && oneSidedWarning(c).ids)
         ? `<button type="button" class="btn tiny" data-q-fix="${escapeHtml(q.id)}">${escapeHtml(uiText("own.export-one-sided-fix"))}</button>` : "") +
-      `</div><div class="xq-actions">${escapeHtml(actions)}</div></li>`;
+      // the buttons are markup the editor builds here from escaped text: written out as they are (escaped as text they
+      // showed as code and pushed the row off the queue; #283 needs 〔保存〕 beside 「导好了…」). 保存 opens the save window
+      // again, and reads 已保存 once a save went through; a background export is started again from Export (a new copy of
+      // the timeline), not from here
+      `</div><div class="xq-actions">${[
+      q.status === "done" && q.src ? (q.saved ? `<span class="dlv-q-saved">${escapeHtml(uiText("own.q-saved"))}</span>` : `<button type="button" class="btn tiny" data-q-save="${escapeHtml(q.id)}"${q.saving ? ` disabled title="${escapeHtml(uiText("own.save-busy"))}"` : ""}>${escapeHtml(uiText("own.q-save"))}</button>`) : "",
+      q.bg && q.status === "running" ? `<button type="button" class="btn tiny" data-q-bgcancel="${escapeHtml(q.id)}">${escapeHtml(uiText("term.cancel"))}</button>` : "",
+      !q.bg && (q.status === "failed" || q.status === "cancelled") ? `<button type="button" class="btn tiny" data-q-retry="${escapeHtml(q.id)}">${escapeHtml(uiText("btnRetryThis"))}</button>` : "",
+      blank ? `<button type="button" class="btn tiny" data-q-copy="${escapeHtml(q.id)}" title="${escapeHtml(uiText("copyProblemNote"))}">${escapeHtml(uiText("btnCopyProblem"))}</button>` : "",
+      q.status !== "running" ? `<button type="button" class="btn tiny" data-q-remove="${escapeHtml(q.id)}" title="Remove from the queue">✕</button>` : "",
+    ].join("")}</div></li>`;
   }).join("");
 }
 function renderQueueProgress() {
@@ -21599,7 +21737,7 @@ function renderQueueProgress() {
     if (!li) continue;
     const fill = li.querySelector(".progress-fill"), st = li.querySelector(".xq-status");
     if (fill) fill.style.width = (q.progress * 100).toFixed(1) + "%";
-    if (st) st.textContent = uiText("qRendering", { pct: Math.round(q.progress * 100) });
+    if (st) st.textContent = exportWaitText(q, q.progress);
   }
 }
 async function runQueue(opts) {
@@ -21706,16 +21844,20 @@ const bgExportBusy = () => !!(bgExport && bgExport.busy());
 function bgExportTitle(j) {
   const pct = Math.round((j.progress || 0) * 100);
   if (j.state === "cancelling") return uiText("own.bg-export-cancelling");
-  return j.hasProgress ? uiText("own.bg-export-btn", { pct }) : uiText("own.bg-export-preparing");
+  // 「准备导出… 长录像要等一会儿」 (after 10 s with the seconds so far), then 「导出 37% · 大约还要 2 分钟」 (#283)
+  if (j.q) WAITS.set(j.q, waitOf(j));
+  return exportWaitText(j, pct / 100, !!j.hasProgress);
 }
 /** The top bar's Export button, the queue entry and (when open) the progress window follow the job. */
 function renderBgExport(j = bgExport && bgExport.job()) {
   const b = $("btnExport");
   if (b && j) {
-    b.textContent = j.hasProgress ? uiText("own.bg-export-btn", { pct: Math.round((j.progress || 0) * 100) }) : uiText("own.bg-export-preparing");
+    // the button shows the icon and the percentage, wide and narrow; its name in words is the tooltip and the label
+    const words = j.hasProgress ? uiText("own.bg-export-btn", { pct: Math.round((j.progress || 0) * 100) }) : uiText("own.bg-export-preparing");
     b.dataset.exportShort = j.hasProgress ? "⬇ " + Math.round((j.progress || 0) * 100) + "%" : "⬇ …";
-    b.title = b.textContent;
-    b.setAttribute("aria-label", b.textContent);
+    b.textContent = b.dataset.exportShort;
+    b.title = words;
+    b.setAttribute("aria-label", words);
     b.classList.add("bg-exporting");
     b.disabled = false;
   } else if (b && b.classList.contains("bg-exporting")) {
@@ -22688,6 +22830,7 @@ $("btnBatchExport")?.addEventListener("click", () => {
 $("btnOpenQueue")?.addEventListener("click", () => { els.exportSetup.classList.add("hidden"); openQueue(); });
 $("btnQueueStart")?.addEventListener("click", () => (queueRunning ? stopQueue() : runQueue()));
 $("btnAutoSlices")?.addEventListener("click", () => openAutoSlices());
+$("btnFindClips")?.addEventListener("click", () => openAutoSlices());
 $("btnQueueClose")?.addEventListener("click", closeQueue);
 $("exportQueue")?.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeQueue(); }
@@ -22698,8 +22841,8 @@ $("btnQueueClear")?.addEventListener("click", () => {
 });
 $("exportQueueList")?.addEventListener("click", (e) => {
   if (e.target.dataset.qBgcancel) { bgExport?.cancel(); return; }
-  const r = e.target.dataset.qRetry, x = e.target.dataset.qRemove, s = e.target.dataset.qSave, c = e.target.dataset.qCopy, f = e.target.dataset.qFix, rv = e.target.dataset.qReveal;
-  const q = exportQueue.find((v) => v.id === (r || x || s || c || f || rv));
+  const r = e.target.dataset.qRetry, x = e.target.dataset.qRemove, s = e.target.dataset.qSave, c = e.target.dataset.qCopy, f = e.target.dataset.qFix;
+  const q = exportQueue.find((v) => v.id === (r || x || s || c || f));
   if (!q) return;
   if (c) { copyProblem(sayError(q, "export-queue")); return; }
   // 〔改成两边都有〕 under a one-sided warning: the same fix as the open-project question (one undo step)
@@ -22710,7 +22853,6 @@ $("exportQueueList")?.addEventListener("click", (e) => {
     return;
   }
   // show the exported file in its folder (desktop shell; a browser keeps the status line)
-  if (rv) { revealFileBySrc(q.src); return; }
   // save this export again: it names itself, so the copy goes only once a save completes
   if (s) { if (q.saving) return; q.saving = true; renderQueue(); saveDownload(q.src, q.file || decodeURIComponent(q.src.split("/").pop()), { exportFile: true }); return; }
   if (r) { q.status = "pending"; q.error = null; q.code = null; q.progress = 0; }

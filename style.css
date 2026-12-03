@@ -5030,6 +5030,19 @@ body[data-mc-mode] .upper > .inspector { grid-column:3; grid-row:1; }
 .auto-slices h2 { font-size: 14px; margin: 0 0 8px; }
 .auto-slices .as-head { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .auto-slices .as-stepper { display: flex; gap: 6px; list-style: none; margin: 0; padding: 0; font-size: 12px; }
+/* #283: 「第 2 步，共 4 步：找高光」, the line above 〔开始找高光〕 and the wait line; none may be cut off in a narrow window */
+.auto-slices .as-stepline { font-size: 12px; font-weight: 600; color: var(--text); white-space: normal; overflow-wrap: anywhere; }
+.auto-slices .as-here { display: flex; align-items: center; gap: 6px; margin: 14px 0 -6px; font-size: 12px; color: var(--dim); }
+.auto-slices .as-wait { margin: 8px 0 0; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+.timeline { position: relative; }
+.first-slice-cta { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  width: min(92%, 460px); padding: 12px 16px; text-align: center; pointer-events: none; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+.first-slice-cta[hidden] { display: none; }
+.first-slice-cta .btn { pointer-events: auto; font-size: 14px; padding: 8px 18px; }
+.first-slice-cta .fs-cta-hint { font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+.bin-importing-rest, .xq-save-line { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+.xq-save-line { display: block; }
+.tr-row select[data-tr-cap-face] { flex: 1 1 112px; min-width: 112px; }
 .auto-slices .as-stepper li { padding: 2px 8px; border-radius: 10px; color: var(--dim); }
 .auto-slices .as-stepper li.on { background: #7b6cff2e; color: var(--accent); font-weight: 600; }
 .auto-slices .as-stepper li.done { color: var(--text); }
@@ -5048,6 +5061,10 @@ body[data-mc-mode] .upper > .inspector { grid-column:3; grid-row:1; }
 .auto-slices .as-chip { display: inline-block; margin-top: 4px; font-size: 11px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border); }
 .auto-slices .as-chip.ok { color: #7ec249; }
 .auto-slices .as-chip.warn { color: #f4a261; }
+/* VV on #389: on the light theme these read 1.5 : 1; the darker ones are above 4.5 : 1 on the light panels */
+html[data-host-theme="light"] .auto-slices .as-chip.warn, html[data-host-theme="light"] .auto-slices .as-tag-estimated { color: #7a3e00; }
+html[data-host-theme="light"] .auto-slices .as-tag-estimated { border-color: #7a3e00; }
+html[data-host-theme="light"] .auto-slices .as-chip.ok { color: #295e0f; }
 .auto-slices .as-seg { display: flex; flex-wrap: wrap; gap: 6px; }
 .auto-slices .as-seg button { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 14px; padding: 4px 12px; cursor: pointer; }
 .auto-slices .as-seg button.on { border-color: var(--accent); background: var(--accent); color: #fff; }
@@ -5156,6 +5173,14 @@ dialog.as-learn .as-warn { color: #f4a261; margin: 0 0 8px; }
   /* the first screen shows the first card: 够好的只有 one short line, the footer one line */
   .auto-slices .as-few { padding: 6px 10px; margin: 6px 0; }
   .auto-slices .as-few .as-small { display: none; }
+  /* #283: the step line says which step this is; the row of step names gives it its place, so the head stays one row */
+  .auto-slices .as-stepper { display: none; }
+  /* VV on #389: at 280 px the head took three rows. The step line and the close button share one row; the title
+     (the dialog's label says it) and the note about closing (the button's tooltip says it) are put away */
+  .auto-slices .as-head { flex-wrap: nowrap; gap: 8px; padding: 8px 12px; }
+  .auto-slices .as-head b, .auto-slices .as-keep, .auto-slices .as-spacer { display: none; }
+  .auto-slices .as-stepline { flex: 1 1 auto; min-width: 0; }
+  .auto-slices .as-head [data-as-close] { flex: none; }
   .auto-slices .as-footer { flex-wrap: nowrap; gap: 8px; padding: 8px 12px; }
   .auto-slices .as-sum-some { display: none; }
   .auto-slices .as-long { display: none; }

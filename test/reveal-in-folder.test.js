@@ -30,11 +30,12 @@ test('main resolves only a name under exports/, media/ or library/ of this data 
 
 test('a finished export in the queue gets 在文件夹里显示 (desktop only); the click reveals it', () => {
   const app = read('app/app.js');
-  a.match(app, /q\.status === "done" && q\.src && window\.montclipReveal \? `<button type="button" class="btn tiny" data-q-reveal="\$\{escapeHtml\(q\.id\)\}">\$\{escapeHtml\(uiText\("own\.q-reveal"\)\)\}<\/button>` : "",/, 'no dead button in a plain browser');
-  a.match(app, /rv = e\.target\.dataset\.qReveal;/);
-  a.match(app, /if \(rv\) \{ revealFileBySrc\(q\.src\); return; \}/, 'reveal does not disturb the save flow');
+  // #283 (PG / JJ, QQ on #389): a finished row has 保存 and 重试 only — no open-folder button; the copy in exports/ is
+  // not the file she saved under another name
+  a.ok(!app.includes('data-q-reveal="'), 'no open-folder button on a finished row');
+  a.ok(!/qReveal|q-reveal|reveal-not-found-export/.test(app + read('ui-preferences.js')), 'nor its click, its words, or the sentence only it could reach');
   a.match(app, /async function revealFileBySrc\(src\) \{\s*\n\s*if \(!window\.montclipReveal/, 'a browser without the shell bridge quietly keeps its old behaviour');
-  a.match(app, /if \(!r \|\| r\.ok !== true\) toast\(uiText\(r && r\.code === "REVEAL_NOT_FOUND" \? "own\.reveal-not-found" : "own\.reveal-failed"\)\);/, 'a vanished file is said in plain words');
+  a.ok(app.includes('toast(uiText(r && r.code === "REVEAL_NOT_FOUND" ? "own.reveal-not-found" : "own.reveal-failed"));'), 'a vanished file is said in plain words, with what to do next');
 });
 
 test('the media right-click menu shows 在文件夹里显示, disabled (with the reason) when the file is offline', () => {
@@ -46,11 +47,10 @@ test('the media right-click menu shows 在文件夹里显示, disabled (with the
 test('the visible words are bilingual drafts in the own-wording table (草稿，待 JJ 定稿)', () => {
   const prefs = read('ui-preferences.js');
   for (const [key, en, zh] of [
-    ['q-reveal', 'Show in folder', '在文件夹里显示'],
     ['reveal-in-folder', 'Show in folder', '在文件夹里显示'],
     ['reveal-offline', 'The file is offline', '文件不在，先重新链接'],
-    ['reveal-not-found', "The file isn't there any more", '文件已经不在了'],
-    ['reveal-failed', "Couldn't open the folder", '没能打开文件夹'],
+    ['reveal-not-found', "The file isn't there any more. Import it again.", '文件已经不在了。请重新导入这个文件。'],
+    ['reveal-failed', "Couldn't open the folder. Open the folder the file is in yourself.", '没能打开文件夹。请自己打开存这个文件的文件夹。'],
     ['needs-desktop', 'Only in the desktop app', '只在桌面版里能用'],
   ]) a.ok(prefs.includes(`"${key}": ["${en}", "${zh}"]`), key);
 });

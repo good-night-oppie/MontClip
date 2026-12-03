@@ -182,8 +182,11 @@ async function start() {
     if (!require("./export-downloads").attach(item, { origin, exportsDir: path.join(env.MONTCLIP_DATA_DIR, "exports"), language: languageOf(settings.get()), downloadsDir: app.getPath("downloads"),
       busy: exportDownloads, take: (n) => expectedExports.delete(n),
       onSaved: rememberSavedExport,
+      // the page hears the last folder's display name only (#283, #248): worked out here, the path stays here
+      folderOf: (saved) => require("./export-downloads").savedFolder(saved, { language: languageOf(settings.get()), home: app.getPath("home"), user: require("node:os").userInfo().username,
+        system: Object.fromEntries(["desktop", "downloads", "videos", "documents", "music", "pictures"].map((k) => { try { return [k, app.getPath(k)]; } catch { return [k, ""]; } })) }),
       claim: async (n) => { const r = await fetch(origin + "/api/export/claim?name=" + encodeURIComponent(n), { method: "POST", headers: { "X-MontClip-Session": token } }); return r.ok && (await r.json()).fresh === true; },
-      onDone: (v) => { if (win && !win.isDestroyed()) win.webContents.send("montclip:download:done", { state: v.state, name: v.name, removed: v.removed }); } })) {
+      onDone: (v) => { if (win && !win.isDestroyed()) win.webContents.send("montclip:download:done", { state: v.state, name: v.name, removed: v.removed, folder: v.folder }); } })) {
       event.preventDefault();
       if (win && !win.isDestroyed()) win.webContents.send("montclip:download:done", { state: "refused", name: item.getFilename(), removed: false });
     }

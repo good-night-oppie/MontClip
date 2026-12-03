@@ -4,7 +4,7 @@
 // (webContents.sendInputEvent), not function calls, wherever the streamer would click or press a key.
 //   electron desktop/background-export-smoke.cjs --montclip-smoke --user-data-dir=<fresh>
 // 1. Export (the dialog's own 〔导出〕 button, Fast) → the progress window → 〔收起，接着剪〕 → nothing covers the editor;
-//    a click selects a clip on the timeline, the Inspector shows it, Home moves the playhead; the top bar shows 导出中 N%.
+//    a click selects a clip on the timeline, the Inspector shows it, Home moves the playhead; the top bar shows ⬇ N%.
 // 2. While it renders: the second clip is selected and deleted (Delete key) and the edit is saved.
 // 3. It finishes: a toast that names the timeline's time and says later edits are not in it; the queue has the file;
 //    ffprobe: the file is 12 s long (both clips, as at the click), not 6 s; the saved project has one clip (the export
@@ -144,13 +144,13 @@ BrowserWindow.prototype.loadURL = async function (...args) {
       bgExport.receive=(m)=>{const t=window.__bgStartup;if(t&&!t.firstProgressAt){t.events.push({type:m.type,phase:m.phase,elapsedMs:Date.now()-t.clickAt});if(m.type==='progress'&&Number.isFinite(m.f))t.firstProgressAt=Date.now();}return receive(m);};
     })()`);
     await startFromDialog();
-    check('both surfaces say preparing before progress', await read(`!bgExport.job().hasProgress && document.getElementById('btnExport').textContent==='准备导出…' && els.exportTitle.textContent==='准备导出…'`));
+    check('both surfaces say preparing before progress', await read(`!bgExport.job().hasProgress && document.getElementById('btnExport').textContent==='⬇ …' && document.getElementById('btnExport').getAttribute('aria-label')==='准备导出…' && els.exportTitle.textContent.startsWith('准备导出… 长录像要等一会儿')`));   // #283: the progress window says the wait may be long
     for(let i=0;i<1200 && !(await read('window.__bgStartup.firstProgressAt'));i++) await wait(25);
     out('BG_STARTUP_OBSERVATION', await read(`({...window.__bgStartup,clickToFirstProgressMs:window.__bgStartup.firstProgressAt-window.__bgStartup.clickAt})`));
     await wait(300);
     check('the export runs in the background', await read('bgExportBusy()'));
     check('the progress window opened, with 〔收起，接着剪〕', await read(`!els.exportOverlay.classList.contains('hidden') && !document.getElementById('btnExportHide').classList.contains('hidden') && document.getElementById('btnExportHide').textContent`) === '收起，接着剪');
-    check('its permanent progress note', await read('els.exportNote.textContent') === '导出会继续做。想看进度，点顶栏的「导出中」。');
+    check('its permanent progress note', await read('els.exportNote.textContent') === '导出会继续做。想看进度，点顶栏带百分比的按钮。');
     await click('#btnExportHide');
     check('〔收起，接着剪〕 closes it', await read(`els.exportOverlay.classList.contains('hidden')`));
     check('the editor is not in its exporting state', await read('!state.exporting && !state.rendering'));
@@ -158,7 +158,7 @@ BrowserWindow.prototype.loadURL = async function (...args) {
     for (let i = 0; i < 600 && !(await read('(bgExport.job() && bgExport.job().progress) || 0') > 0.02); i++) await wait(25);
     const t0 = Date.now(), p0 = await read('(bgExport.job() && bgExport.job().progress) || 0');
     out('BG_STAGE', { renderingAt: p0 });
-    check('the top bar shows the percentage', /^导出中 \d+%$/.test(await read(`document.getElementById('btnExport').textContent`)), await read(`document.getElementById('btnExport').textContent`));
+    check('the top bar shows the percentage', /^⬇ \d+%$/.test(await read(`document.getElementById('btnExport').textContent`)), await read(`document.getElementById('btnExport').textContent`));
     check('a click on clip A reaches it (nothing covers the timeline)', await click('.clip[data-id="A"]'));
     check('clip A is selected', await read('state.selId') === 'A', await read('state.selId'));
     check('the Inspector shows a clip', await read(`!!document.querySelector('#inspector, .inspector') && !(document.querySelector('#inspector, .inspector').textContent||'').includes(uiText('own.inspector-empty'))`));
