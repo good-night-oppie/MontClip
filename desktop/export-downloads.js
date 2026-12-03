@@ -20,20 +20,20 @@ function saveDialogOptions(filename, language, downloadsDir) {
 /* Where a save landed, for the page's 「已存进「切片」文件夹」 (#283, #248): the last folder's display name only — the page
    never gets a path or the user name. → {kind, label}: named (label = that folder's name; the system's Desktop,
    Downloads, Videos … by the name the interface language shows), home (her personal folder: its name is her user
-   name, so no label), none (a drive's root, or nothing that can be said). */
+   name, so no label), none (a drive's root, or nothing that can be said). file: the name it was saved under (she may
+   have renamed it in the save window) — a file name, never a path. */
 const SYSTEM_NAMES = { desktop: ['Desktop', '桌面'], downloads: ['Downloads', '下载'], videos: ['Videos', '视频'], documents: ['Documents', '文档'], music: ['Music', '音乐'], pictures: ['Pictures', '图片'] };
 function savedFolder(saved, { language, home = '', system = {}, user = '' } = {}) {
-  const none = { kind: 'none', label: '' };
-  if (typeof saved !== 'string' || !saved) return none;
+  if (typeof saved !== 'string' || !saved) return { kind: 'none', label: '', file: '' };
   const P = /^[A-Za-z]:[\\/]|^\\\\/.test(saved) ? path.win32 : path.posix;
   const norm = (p) => { if (typeof p !== 'string' || !p) return ''; const r = P.resolve(p).replace(/[\\/]+$/, ''); return P === path.win32 ? r.toLowerCase() : r; };
-  const dir = P.dirname(P.resolve(saved)), key = norm(dir);
+  const dir = P.dirname(P.resolve(saved)), key = norm(dir), file = P.basename(P.resolve(saved)).slice(0, 255), none = { kind: 'none', label: '', file };
   if (P.dirname(dir) === dir) return none;
-  if (home && key === norm(home)) return { kind: 'home', label: '' };
-  for (const [k, names] of Object.entries(SYSTEM_NAMES)) if (system && system[k] && key === norm(system[k])) return { kind: 'named', label: names[language === 'en' ? 0 : 1] };
+  if (home && key === norm(home)) return { kind: 'home', label: '', file };
+  for (const [k, names] of Object.entries(SYSTEM_NAMES)) if (system && system[k] && key === norm(system[k])) return { kind: 'named', label: names[language === 'en' ? 0 : 1], file };
   const label = P.basename(dir), low = label.toLowerCase();
   if (!label || (user && low === String(user).toLowerCase()) || (home && low === P.basename(P.resolve(home)).toLowerCase())) return none;
-  return { kind: 'named', label: label.slice(0, 80) };
+  return { kind: 'named', label: label.slice(0, 80), file };
 }
 
 // The workspace file behind an /exports/<name> download of this origin; null for anything else.
@@ -90,8 +90,8 @@ function attach(item, { origin, exportsDir, language, downloadsDir, onDone, onSa
       if (fresh) removed = await new Promise((resolve) => { const remove = (tries) => { try { fs.rmSync(copy, { force: true }); resolve(true); } catch { if (tries > 0) setTimeout(() => remove(tries - 1), 500); else resolve(false); } }; remove(10); });
     }
     // where it landed, as the last folder's display name (savedFolder): only for a save that completed
-    let folder = { kind: 'none', label: '' };
-    if (saved && folderOf) { try { const f = folderOf(saved); if (f && typeof f.kind === 'string') folder = { kind: f.kind, label: String(f.label || '') }; } catch { /* nothing to say */ } }
+    let folder = { kind: 'none', label: '', file: '' };
+    if (saved && folderOf) { try { const f = folderOf(saved); if (f && typeof f.kind === 'string') folder = { kind: f.kind, label: String(f.label || ''), file: String(f.file || '') }; } catch { /* nothing to say */ } }
     if (onDone) onDone(folderOf ? { state, name, removed, folder } : { state, name, removed });
   };
   item.on('updated', (_e, state) => { last = Date.now(); if (state === 'interrupted') end('interrupted', true); });
