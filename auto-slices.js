@@ -130,10 +130,21 @@
      speech model already installed on this computer; SUB_WAYS lists every way subtitles can be made and whether it opens
      the network. A way that is not listed is not known to stay here. */
   const SUB_WAYS = Object.freeze({ local: Object.freeze({ network: false }), none: Object.freeze({ network: false }) });
-  function runsHere({ subs = true, subMode = "none" } = {}) {
+  function staysOnEditor({ subs = true, subMode = "none" } = {}) {
     if (!subs) return true;
     const way = Object.prototype.hasOwnProperty.call(SUB_WAYS, subMode) ? SUB_WAYS[subMode] : null;
     return !!way && way.network === false;
+  }
+  /** Is the editor's server on the computer the page is shown on? Only a loopback address says so: a second computer
+   *  that opens the editor over the local network has the work done on the editor's computer, not on its own. */
+  function localHost(hostname) {
+    const h = String(hostname == null ? "" : hostname).toLowerCase().replace(/^\[|\]$/g, "");
+    return h === "localhost" || h === "::1" || /^127(?:\.\d{1,3}){3}$/.test(h);
+  }
+  /** 「这一步在你的电脑上完成。」 holds only when the search stays on the editor's server (staysOnEditor) and that
+   *  server is this computer (local: the page's own address is a loopback one). Not known: not said. */
+  function runsHere({ subs = true, subMode = "none", local = false } = {}) {
+    return local === true && staysOnEditor({ subs, subMode });
   }
   /** A path of the editor's own server (same origin): "/api/…", never another origin, scheme or "//host". */
   const ownPath = (url) => typeof url === "string" && url.startsWith("/api/") && !url.includes("\\") && !url.includes("://");
@@ -143,7 +154,9 @@
     const asked = [];
     const f = (url, init) => {
       if (here && !ownPath(url)) return Promise.reject(Object.assign(new Error("FIND_NOT_LOCAL"), { code: "FIND_NOT_LOCAL" }));
-      asked.push(String(url)); return fetchImpl(url, init);
+      asked.push(String(url));
+      // a redirect is never followed: an answer that points somewhere else fails instead of being asked there
+      return fetchImpl(url, here ? Object.assign({}, init, { redirect: "error" }) : init);
     };
     f.sent = () => asked.slice();
     return f;
@@ -301,5 +314,5 @@
     return { ...restored, clips: (restored.clips || []).map(carry), dropped: (restored.dropped || []).map(carry) };
   }
   return { KINDS, LENS, COUNTS, DEFAULTS, SONG_GATE, SONG_MEASURED, songsTrusted, title, edgeLevel, build, hms, nudge, overview, totals, numbered, reviewHead, cardReasons, lyricScope, lyricCuesOn, keepPasted,
-    ROUND_JOIN, rounds, brokenRounds, STEPS, stepLine, SUB_WAYS, runsHere, ownPath, hereFetch, ETA, eta, etaWords, ROUND_FONT, fontCss, captionFaces, setCaptionFace, exportFonts };
+    ROUND_JOIN, rounds, brokenRounds, STEPS, stepLine, SUB_WAYS, staysOnEditor, localHost, runsHere, ownPath, hereFetch, ETA, eta, etaWords, ROUND_FONT, fontCss, captionFaces, setCaptionFace, exportFonts };
 });
