@@ -6,6 +6,7 @@
 版本：v2 = v1 全文（sha256 3ec69dbf9c2ca9b670530f97d3ad09fb6bba0030c9fc7b654f8d158ac8d57d26，JJ 2026-11-02）+ README 的封面图与两张示意图（JJ 2026-11-07 定稿，PR #201 issuecomment-6699400448）；2026-11-07 按 Deja 裁定 issuecomment-6704689435 把两张示意图挪到「Technical reference / 技术参考」一节，节标题与小标题见 JJ issuecomment-6704704979，发布后封面说明行见 JJ issuecomment-6704713780。v1 文件保留不改。
 
 2026-12-01（#370）：README 中英的隐私句「联网只发生在你自己打开的功能里，发之前先给你看。」换成「联网 / Going online」一节，字是 JJ 在 #370 issuecomment-6937767360 第一节的定稿；其中讲 MCP 的那一段末尾加了从网址导入的一句（#375 / #376 合并后的事实，Deja 暂行，JJ 回来可改）；「计划中」里 AI 助手那条去掉了括号（Deja 暂行）。docs 首页的表格没有动。同日第二次修改（Deja 暂行，JJ 回来可改）：docs/start 下载页「录像说明 / Recordings」一行的旧句换成指向 README「联网 / Going online」一节的一句，页面里「README」带链接；README 联网一节里模型下载那一条写明标点模型只从 github.com 下（desktop/asr-manifest.json 里它只有这一个来源）。
+2026-12-03（#370，QQ 在 #382 的审查 6166395656）：README 中英联网一节里审片那一条写明实际发出的音画范围：选的这一段再加前面几秒前导（默认 3 秒，最早到时间线开头），开着「只发这 N 秒」时画面和声音仍带前导；字是 Deja 在 #370 issuecomment-7373236342 给的暂行字，JJ 回来可改。依据 server/review-service.js 的 DEFAULT_LEAD_S 和 from = Math.max(0, s - l)。
 
 ## 落地规则（实施必读，不进页面）
 
@@ -48,7 +49,7 @@
 
 MontClip 不会自己往外发东西。会联网的只有下面几处：
 
-- **审片「检查这 N 秒」（只有桌面版有）**：默认关，没存密钥也不会发。点一下这个按钮就直接发，不会再问你一次。发的是：这一段的画面（视频里不带声音）和单独一段声音、和这一段有重叠的字幕文字、剪辑时间点、你存的好坏例子；开着「只发这 N 秒」时，后面三样不发。画面里看得到的观众昵称和弹幕，原样在内。一次最多 16 MB。发到 openrouter.ai，由它交给 Google AI Studio；请求里要求对方不拿这段内容训练，但对方到底做不做，我们没法核实。不想用：在设置里关掉这个开关，或者把密钥删掉。「先看要发的内容」那一页还在，但不是必经的一步。
+- **审片「检查这 N 秒」（只有桌面版有）**：默认关，没存密钥也不会发。点一下这个按钮就直接发，不会再问你一次。发的是：你选的这一段加上前面几秒前导（默认 3 秒，最早到时间线开头；比如选 10–15 秒，实际发 7–15 秒）的画面（视频里不带声音）和单独一段声音，以及和这段送检范围有重叠的字幕文字、剪辑时间点、你存的好坏例子；开着「只发这 N 秒」时，后面三样不发，但画面和声音仍带这几秒前导。画面里看得到的观众昵称和弹幕，原样在内。一次最多 16 MB。发到 openrouter.ai，由它交给 Google AI Studio；请求里要求对方不拿这段内容训练，但对方到底做不做，我们没法核实。不想用：在设置里关掉这个开关，或者把密钥删掉。「先看要发的内容」那一页还在，但不是必经的一步。
 - **AI 助手（只有桌面版有）**：开关默认开，但你没存密钥就不会发。每次发送前都有核对框，列出这次要发的全部内容：你写的、你引用的、一份只有数字的事实。不发录像、音频、截图、项目文件。不想用：关掉「使用 AI 助手」，或者在「助手 › AI 服务」里点「删除这个连接」。
 - **听写模型下载**：约 232 MB，从 hf-mirror.com，不行再 github.com；标点模型另 76 MB，只从 github.com 下。只有你点「下载」才会连，而且先弹框写清楚大小和网站。
 - **用浏览器打开的那种用法**（`node server/server.js` 然后用浏览器打开）：会用到 Google 字体、AI 去背景要下载的文件（cdn.jsdelivr.net）、还有你自己填网址的「+ URL」导入。每一处都先问你；桌面版没有这三种，而且会拒绝「+ URL」导入。
@@ -132,7 +133,7 @@ Your recordings are processed on your computer by default.
 
 MontClip does not send anything out unless you use one of these:
 
-- **Review check (“Check these N seconds”) - desktop app only.** Off by default, and nothing is sent without a saved key. One click sends it: there is no second question and no box first. What goes: this stretch's picture (the video carries no sound) and its sound as a separate WAV, the subtitle text overlapping this stretch, the cut points, and the good/bad examples you saved; with “Send only these N seconds” on, the last three are left out. Whatever is visible in the picture - viewer names, chat - goes along as it is. At most 16 MB per check. Where: openrouter.ai, which hands it to Google AI Studio. The request asks that this content not be used for training; we cannot verify that it is not. To stop: turn the setting off, or remove the key. The “see what would be sent” page exists, but it is not a step you must go through.
+- **Review check (“Check these N seconds”) - desktop app only.** Off by default, and nothing is sent without a saved key. One click sends it: there is no second question and no box first. What goes: the stretch you selected plus a few lead-in seconds before it (3 seconds by default, stopping at the start of the timeline - for example, selecting 10-15 s sends 7-15 s) as picture (the video carries no sound) and a separate WAV for sound, along with the subtitle text overlapping that sent range, the cut points, and the good/bad examples you saved; with “Send only these N seconds” on, the last three are left out, but the picture and sound still include the lead-in seconds. Whatever is visible in the picture - viewer names, chat - goes along as it is. At most 16 MB per check. Where: openrouter.ai, which hands it to Google AI Studio. The request asks that this content not be used for training; we cannot verify that it is not. To stop: turn the setting off, or remove the key. The “see what would be sent” page exists, but it is not a step you must go through.
 - **AI assistant - desktop app only.** The switch is on by default, but nothing is sent until you save a key for the service you pick (openrouter.ai, api.meta.ai, api.deepseek.com, api.openai.com). Every send shows a box listing all of it: what you typed, the parts you quoted, and a facts list that holds only numbers. No recordings, audio, screenshots or project files. To stop: turn off “use the AI assistant”, or remove the connection.
 - **Transcription model download.** About 232 MB, from hf-mirror.com, then github.com; the punctuation model, 76 MB more, comes from github.com only. Only when you click Download, and the box shows the size and the site first.
 - **Browser way only** (running `node server/server.js` and opening it in a browser): Google Fonts, the files AI background removal needs from cdn.jsdelivr.net, and “+ URL” import from an address you type. Each asks first. The desktop app does none of these three, and it refuses “+ URL” import.
