@@ -1,12 +1,13 @@
 'use strict';
 // JJ's public copy for README / docs home / docs/start (test/fixtures/montclip-public-copy-v2.md,
-// sha256 252a62fc…: v1 of 2026-11-02, sha256 3ec69dbf…, plus the README cover and diagrams of 2026-11-07, plus the README
+// sha256 9b9f4c17…: v1 of 2026-11-02, sha256 3ec69dbf…, plus the README cover and diagrams of 2026-11-07, plus the README
 // "Going online" section of #370, JJ's text in comment 6937767360, with one sentence on URL import added by Deja after #375 / #376, the punctuation
-// model's one source, and the start pages' line that points at that section). Parsed, not retyped, so the pages and the tests
+// model's one source, the start pages' line that points at that section, and the review check's lead-in seconds
+// (QQ's review 6166395656, Deja's wording in #370 comment 7373236342)). Parsed, not retyped, so the pages and the tests
 // read the same sentences. Placeholders are filled with the values Deja confirmed.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const FILE=path.join(__dirname,'fixtures','montclip-public-copy-v2.md');
-const SHA256='252a62fcf4c0d56c2f39bcb2664d43850ad2dce90363ee4150d4a572436de2f4';
+const SHA256='9b9f4c173c3e425be6028033641a1343d7c8b7f8f324cab265e60f88b5034e8c';
 const VALUES={'{repo}':'https://github.com/good-night-oppie/MontClip','{upstream}':'https://github.com/ronak-create/FableCut','{upstream-docs}':'https://github.com/ronak-create/FableCut'};
 const fill=s=>s.replace(/\{repo\}|\{upstream-docs\}|\{upstream\}/g,k=>VALUES[k]);
 function source(){return fs.readFileSync(FILE,'utf8').replace(/\r\n/g,'\n');}
