@@ -36,16 +36,18 @@ function runSearch({ subMode = 'local', kind = 'auto', host = '127.0.0.1' } = {}
     autoState: () => st, autoRecordings: () => project.media, autoRender: (step) => { st.step = step; }, autoSubMode: () => subMode, autoDanmaku: () => [],
     // the transcript and the transcription are the page's own functions too (QQ on #389): only what they draw is stubbed
     location: { hostname: host }, Map, MediaLib: { audioTrackOf: () => 0 }, transcriptCache: new Map(), transcriptGen: 0, MontClipTranscribe: { validate: (d) => d },
-    transcribeAvailable: () => true, trState: { busy: null }, renderTranscript() { }, paintTranscribeBusy() { }, loadAsrStatus() { }, transcribeSettings: () => ({}),
+    transcribeAvailable: () => true, trState: { busy: null }, renderTranscript() { }, paintTranscribeBusy() { }, paintAsrStatus() { }, transcribeSettings: () => ({}),
+    asrState: { status: null, asking: null },   // the status asked after a transcription is the page's own loadAsrStatus too
     autoApplyKept: async (clips) => clips,
     fetch: async (url, init) => { asked.push({ url: String(url), method: (init && init.method) || 'GET', redirect: init && init.redirect });
+      if (String(url) === '/api/asr/status') return { ok: true, json: async () => ({ engine: { ready: true }, vad: { ready: true }, asr: { ready: true } }) };
       if (String(url).startsWith('/api/asr/transcribe')) { transcribed = true; return { ok: true, json: async () => ({}) }; }
       if (String(url).startsWith('/api/transcript?')) return { ok: true, json: async () => ({ transcript: transcribed ? { words: [['好', 1, 1.2]] } : null }) };
       if (String(url).startsWith('/api/signals/loudness')) return { ok: true, json: async () => loudness };
       if (String(url).startsWith('/api/songs?')) return { ok: true, json: async () => ({ state: 'done', songs: [], done: 1, total: 1 }) };
       return { ok: true, json: async () => ({}) }; } };
   vm.createContext(box);
-  vm.runInContext(['loadTranscript', 'transcribeFile', 'transcribeSrcs', 'autoRunsHere', 'autoRun'].map(fnSrc).join('\n'), box);
+  vm.runInContext(['loadTranscript', 'loadAsrStatus', 'transcribeFile', 'transcribeSrcs', 'autoRunsHere', 'autoRun'].map(fnSrc).join('\n'), box);
   return { st, asked, project, before, toasts, here: () => vm.runInContext('autoRunsHere(autoState())', box), go: () => vm.runInContext('autoRun()', box) };
 }
 
@@ -140,9 +142,12 @@ test('3 LOCK: while the line is shown, a search sends 0 requests off this comput
   a.ok(s.asked.length >= 3, 'it did ask the editor\'s own server: ' + s.asked.length);
   const off = s.asked.filter((q) => !A.ownPath(q.url));
   a.deepEqual(off, [], 'requests to anything but the editor\'s own server: 0');
-  for (const q of s.asked) a.match(q.url, /^\/api\/(signals\/loudness\?src=|songs(\?src=|\/cancel|$)|transcript\?src=|asr\/transcribe$)/, q.url);
+  for (const q of s.asked) a.match(q.url, /^\/api\/(signals\/loudness\?src=|songs(\?src=|\/cancel|$)|transcript\?src=|asr\/transcribe$|asr\/status$)/, q.url);
   // the subtitle branch really ran, through the same guard: the transcript was read, the recording transcribed, read again
   a.equal(s.asked.filter((q) => q.url.startsWith('/api/transcript?')).length, 2); a.equal(s.asked.filter((q) => q.url === '/api/asr/transcribe' && q.method === 'POST').length, 1);
+  // and the status the transcription asks for when it ends (QQ on #389): the real request, through the same guard
+  a.equal(s.asked.filter((q) => q.url === '/api/asr/status').length, 1); a.match(fnSrc('transcribeSrcs'), /loadAsrStatus\(opts\.via \|\| null\);/);
+  a.equal((['loadTranscript', 'loadAsrStatus', 'transcribeFile', 'transcribeSrcs'].map(fnSrc).join('\n').match(/(?<![A-Za-z_.])fetch\(/g) || []).length, 3, 'in the four functions the page\'s own fetch is only the fallback when no caller brings one');
   for (const q of s.asked) a.equal(q.redirect, 'error', 'a redirect is never followed: ' + q.url);
   a.equal(JSON.stringify(s.project), s.before, 'and the project is as it was: nothing changes before she picks');
   // the guard itself: with the line shown, a request to another origin is refused before anything is asked
