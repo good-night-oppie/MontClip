@@ -28,7 +28,7 @@ test('that is where the packaged app keeps its exports', () => {
   a.ok(main.indexOf('app.setName("MontClip")') < main.indexOf('app.getPath("userData")'));
   a.match(fs.readFileSync(path.join(ROOT, 'desktop', 'package-win.cjs'), 'utf8'), /productName: 'MontClip'/);
   // the server's data folder is userData\workspace, and its exports are DATA_DIR\exports
-  a.match(main, /FABLECUT_DATA_DIR: path\.join\(app\.getPath\("userData"\), "workspace"\)/);
+  a.match(main, /MONTCLIP_DATA_DIR: path\.join\(app\.getPath\("userData"\), "workspace"\)/);
   a.match(fs.readFileSync(path.join(ROOT, 'server/paths.js'), 'utf8'), /const EXPORTS_DIR = path\.join\(DATA_DIR, "exports"\);/);
 });
 
@@ -50,7 +50,7 @@ test('with MontClip closed, deleting the exports folder\'s files (or the folder)
   const before = JSON.parse(fs.readFileSync(path.join(dir, 'project.json'), 'utf8'));
   // the tester deletes what is in exports — and even the folder — then starts MontClip again
   fs.rmSync(exportsDir, { recursive: true, force: true });
-  const again = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1' });
+  const again = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
   const r = await rawGet(again.port, '/api/project');
   a.equal(r.status, 200);
   const after = JSON.parse(r.body);

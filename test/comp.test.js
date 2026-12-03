@@ -118,7 +118,7 @@ test("agent: addComp, inComp, precompose, updateComp, removeComp and the compact
   const dir = makeDataDir(t, project());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   const doc = () => readProject(dir);
   const comp = (id) => doc().comps.find((c) => c.id === id);
 
@@ -167,7 +167,7 @@ test("agent: addComp, inComp, precompose, updateComp, removeComp and the compact
   }
   assert.equal(doc().master, undefined, "the master chain was left alone");
 
-  const compact = await mcp.callTool("fablecut_get_project", { compact: true });
+  const compact = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(compact.text, /c_b V3 2s\+3s comp\(badge\)/);
   assert.match(compact.text, /COMPS \(2\)/);
   assert.match(compact.text, /badge "Badge" 400x400 3s, 3 clips/);
@@ -176,22 +176,22 @@ test("agent: addComp, inComp, precompose, updateComp, removeComp and the compact
   // a whole document with a comp loop is refused
   const bad = doc();
   bad.comps.find((c) => c.id === "badge").clips.push({ id: "x", kind: "comp", compId: "intro", track: "V1", start: 0, duration: 1 });
-  r = await mcp.callTool("fablecut_set_project", { project: bad, force: true });
+  r = await mcp.callTool("montclip_set_project", { project: bad, force: true });
   assert.match(r.text, /missing or would contain itself/);
   // clips inside comps get the same checks as timeline clips, and comps are saved normalized
   const ghost = doc();
   ghost.comps.find((c) => c.id === "badge").clips.push({ id: "g", kind: "video", mediaId: "m_nope", track: "V1", start: 0, duration: 1 });
-  r = await mcp.callTool("fablecut_set_project", { project: ghost, force: true });
+  r = await mcp.callTool("montclip_set_project", { project: ghost, force: true });
   assert.match(r.text, /comp badge: clip g references unknown mediaId m_nope/);
   const loose = doc();
   loose.comps.push({ id: " extra ", duration: 2.123456, clips: [] });
-  r = await mcp.callTool("fablecut_set_project", { project: loose, force: true });
+  r = await mcp.callTool("montclip_set_project", { project: loose, force: true });
   assert.equal(r.isError, false, r.text);
   assert.deepEqual((({ id, name, width, height, duration }) => ({ id, name, width, height, duration }))(comp("extra")),
     { id: "extra", name: "extra", width: 1280, height: 720, duration: 2.1235 });
   const twin = doc();
   twin.comps.push({ id: " extra", duration: 1, clips: [] });
-  r = await mcp.callTool("fablecut_set_project", { project: twin, force: true });
+  r = await mcp.callTool("montclip_set_project", { project: twin, force: true });
   assert.match(r.text, /two comps have the id extra/);
   // media still used inside a comp can't be removed
   r = await patch({ op: "inComp", comp: "badge", ops: [{ op: "addClip", clip: { id: "bv", kind: "video", mediaId: "m_a", track: "V1", start: 0, in: 0, duration: 1 } }] });

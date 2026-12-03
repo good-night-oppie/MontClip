@@ -1,8 +1,8 @@
 /* What worked in the europa trial and must keep working (JJ, 2026-11-05: 「保持住」). Each is locked here through the
    tool an agent calls, with made-up material — no recording, no voice:
      · a hard-linked import of a big file is instant and makes no second copy (8.2 GB replay: instant; upload: 6.7 min);
-     · fablecut_songs says "possibly singing", never more sure than that (likely / estimated, never "sure");
-     · fablecut_beats finds the tempo and the first beat (the trial's song: 112.3 BPM, first beat 0.343 s). */
+     · montclip_songs says "possibly singing", never more sure than that (likely / estimated, never "sure");
+     · montclip_beats finds the tempo and the first beat (the trial's song: 112.3 BPM, first beat 0.343 s). */
 "use strict";
 const test = require("node:test"), a = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path"), os = require("node:os");
 const FF = require("../server/ffmpeg-path");
@@ -22,10 +22,10 @@ test("a 200 MB file imported with link:true: the same file (no second copy on di
   const block = Buffer.alloc(1 << 20, 0x5a);            // 200 MB of filler: not a recording, so its length is unknown
   for (let i = 0; i < 200; i++) fs.writeSync(fd, block);
   fs.closeSync(fd);
-  const mcp = startMcp(t, data, { FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, data, { MONTCLIP_NO_AUTOSTART: "1" });
   await init(mcp);
   const t0 = Date.now();
-  const r = await mcp.callTool("fablecut_import_media", { path: big, link: true });
+  const r = await mcp.callTool("montclip_import_media", { path: big, link: true });
   const took = Date.now() - t0;
   a.equal(r.isError, false, r.text);
   a.ok(took < 10_000, `took ${took} ms — a copy of 200 MB would be slower; a link is instant`);
@@ -36,7 +36,7 @@ test("a 200 MB file imported with link:true: the same file (no second copy on di
   a.equal(readProject(data).media.at(-1).src, "/media/replay.mkv");
 });
 
-test("fablecut_songs on made-up singing between talk: finds them, and says no more than 'possibly' (likely / estimated)", { skip }, async (t) => {
+test("montclip_songs on made-up singing between talk: finds them, and says no more than 'possibly' (likely / estimated)", { skip }, async (t) => {
   // the plan test/song-scan.test.js uses: songs 60–200 s and 280–430 s
   const PLAN = [["talk", 60], ["song", 140], ["talk", 80], ["song", 150], ["talk", 50]];
   const proj = seedProject({ media: [{ id: "m_r", name: "rec.wav", kind: "audio", src: "/media/rec.wav", duration: 480 }],
@@ -44,9 +44,9 @@ test("fablecut_songs on made-up singing between talk: finds them, and says no mo
   const data = makeDataDir(t, proj);
   fs.mkdirSync(path.join(data, "media"), { recursive: true });
   fs.writeFileSync(path.join(data, "media", "rec.wav"), songWav(PLAN));
-  const mcp = startMcp(t, data, { FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, data, { MONTCLIP_NO_AUTOSTART: "1" });
   await init(mcp);
-  const r = await mcp.callTool("fablecut_songs", {});
+  const r = await mcp.callTool("montclip_songs", {});
   a.equal(r.isError, false, r.text);
   a.match(r.text, /2 songs/);
   a.doesNotMatch(r.text, /\b(sure|certain|definitely|confirmed)\b|确定|肯定|准/i, "never more sure than the scan is");
@@ -57,9 +57,9 @@ test("fablecut_songs on made-up singing between talk: finds them, and says no mo
   a.ok(near(e.songs[0].from, 60) && near(e.songs[0].to, 200), JSON.stringify(e.songs[0]));
   a.ok(near(e.songs[1].from, 280) && near(e.songs[1].to, 430), JSON.stringify(e.songs[1]));
   // what the agent is told the tool does: possibly singing
-  const tool = require("../server/mcp-tools").find((x) => x.name === "fablecut_songs");
+  const tool = require("../server/mcp-tools").find((x) => x.name === "montclip_songs");
   a.match(tool.description, /possibly|may be|likely/i);
-  a.match(require("../capabilities").get("fablecut_songs").summary["zh-CN"], /可能在唱歌/);
+  a.match(require("../capabilities").get("montclip_songs").summary["zh-CN"], /可能在唱歌/);
 });
 
 /** A kick drum at `bpm` from `at` seconds: a 60 Hz thump decaying over ~0.1 s, as 16-bit mono WAV. */
@@ -77,16 +77,16 @@ function kicks({ bpm, at, secs, sr = 22050 }) {
   return Buffer.concat([h, pcm]);
 }
 
-test("fablecut_beats on a made-up kick track at the trial song's tempo: 112.3 BPM, the first beat at 0.343 s", { skip }, async (t) => {
+test("montclip_beats on a made-up kick track at the trial song's tempo: 112.3 BPM, the first beat at 0.343 s", { skip }, async (t) => {
   const BPM = 112.3, AT = 0.343, SECS = 40;
   const proj = seedProject({ media: [{ id: "m_k", name: "kick.wav", kind: "audio", src: "/media/kick.wav", duration: SECS }],
     clips: [{ id: "c_k", mediaId: "m_k", kind: "audio", track: "A1", start: 0, in: 0, duration: SECS }] });
   const data = makeDataDir(t, proj);
   fs.mkdirSync(path.join(data, "media"), { recursive: true });
   fs.writeFileSync(path.join(data, "media", "kick.wav"), kicks({ bpm: BPM, at: AT, secs: SECS }));
-  const mcp = startMcp(t, data, { FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, data, { MONTCLIP_NO_AUTOSTART: "1" });
   await init(mcp);
-  const r = await mcp.callTool("fablecut_beats", { clipId: "c_k" });
+  const r = await mcp.callTool("montclip_beats", { clipId: "c_k" });
   a.equal(r.isError, false, r.text);
   const bpm = Number((/([\d.]+) BPM/.exec(r.text) || [])[1]);
   a.ok(Math.abs(bpm - BPM) <= 0.5, "tempo " + bpm + " BPM: " + r.text.split("\n")[0]);

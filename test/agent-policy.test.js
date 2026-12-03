@@ -45,7 +45,7 @@ test('Yolo: everything in the table runs, without asking',()=>{
 });
 
 test('the blacklist and names the table does not have are refused in every mode, Yolo too',()=>{
- for(const mode of P.MODES)for(const c of [...Cap.BLOCKED,'set_mode','fablecut_nonexistent','',null]){
+ for(const mode of P.MODES)for(const c of [...Cap.BLOCKED,'set_mode','montclip_nonexistent','',null]){
   const x=d(mode,c);a.equal(x.action,'refuse');a.equal(x.code,'BLOCKED');
  }
  // the AI cannot change the mode, the lists or the network switch: none of them is a capability
@@ -96,9 +96,9 @@ test('targets are normalized by the host: https origins only, no path, no creden
 test('the approval box and the plan list show the capability’s plain sentence, never its internal name',()=>{
  for(const c of Cap.list())for(const l of ['zh-CN','en']){
   const x=P.decide({...base,mode:'manual',capability:c.name,language:l});
-  a.equal(x.label,Cap.label(c.name,l));a.ok(!x.label.includes(c.name));a.ok(!/fablecut_/.test(x.label));
+  a.equal(x.label,Cap.label(c.name,l));a.ok(!x.label.includes(c.name));a.ok(!/montclip_/.test(x.label));
  }
- a.ok(!/fablecut_|set_mode/.test(d('manual','set_mode',{language:'zh-CN'}).label));
+ a.ok(!/montclip_|set_mode/.test(d('manual','set_mode',{language:'zh-CN'}).label));
 });
 
 test('decide reads only its own keys: words in the AI’s reply never count as an approval',()=>{

@@ -40,7 +40,7 @@ function wavChunks(buf) {
   return null;
 }
 
-/** Where fablecut_audio_track {listen} writes a few seconds of one track: <dir>/<id>-track<n>-<s>s.wav. The media id
+/** Where montclip_audio_track {listen} writes a few seconds of one track: <dir>/<id>-track<n>-<s>s.wav. The media id
     comes from the project, which anyone can edit, so only [A-Za-z0-9_-] of it is kept (an id with nothing left is
     refused) and the resolved path must be inside `dir` (QQ on #177: "../", an absolute path or a backslash in an id
     must never write outside analysis/listen). → the absolute path; throws otherwise. */

@@ -96,7 +96,7 @@ const post = (base, p, body) => fetch(base + p, { method: "POST", headers: { "Co
 
 test("the server, no editor open: merges the lengths onto the project on disk and writes it once", async (t) => {
   const data = makeDataDir(t, { ...seedProject({ media: [{ id: "m1", kind: "video", name: "a.mkv", src: "/media/a.mkv" }], clips: [] }), revision: 5 });
-  const srv = await startServer(t, data, { FABLECUT_NO_FS_WATCH: "1" });
+  const srv = await startServer(t, data, { MONTCLIP_NO_FS_WATCH: "1" });
   const r = await post(srv.base, "/api/media-backfill", { updates: [{ id: "m1", src: "/media/a.mkv", duration: 3.6, durationFrom: "packets" }] });
   a.equal(r.status, 200, JSON.stringify(r.body));
   a.equal(r.body.via, "server");
@@ -117,15 +117,15 @@ test("end to end: the agent reads a missing length while the editor has an unsav
   proj.media = [{ id: "m1", kind: "video", name: "rec.mkv", src: "/media/rec.mkv", size: 1 }];
   proj.clips = [{ id: "c1", mediaId: "m1", kind: "video", track: "V1", start: 0, in: 0, duration: 2, props: {} }];
   fs.writeFileSync(path.join(data, "project.json"), JSON.stringify(proj));
-  const srv = await startServer(t, data, { FABLECUT_NO_FS_WATCH: "1" });
+  const srv = await startServer(t, data, { MONTCLIP_NO_FS_WATCH: "1" });
   // the editor: has the project at revision 5 and has just moved c1 to 4 s, not saved yet
   const editor = listen(srv.base);
   t.after(editor.close);
   const mine = readProject(data);
   mine.clips[0].start = 4;
-  const mcp = startMcp(t, data, { FABLECUT_NO_AUTOSTART: "1", FABLECUT_PORT: String(srv.port) });
+  const mcp = startMcp(t, data, { MONTCLIP_NO_AUTOSTART: "1", MONTCLIP_PORT: String(srv.port) });
   await mcp.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } });
-  const r = await mcp.callTool("fablecut_get_project", { compact: true });
+  const r = await mcp.callTool("montclip_get_project", { compact: true });
   a.equal(r.isError, false, r.text);
   const ev = await editor.next("media-backfill");
   a.equal(readProject(data).revision, 5, "the agent did not write the file over the editor");
@@ -153,8 +153,8 @@ test("a server refusal never falls back to writing over the editor", { skip }, a
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const before = fs.readFileSync(path.join(data, "project.json"), "utf8");
-  const mcp = startMcp(t, data, { FABLECUT_NO_AUTOSTART: "1", FABLECUT_PORT: String(server.address().port) });
-  await mcp.callTool("fablecut_get_project", { compact: true });
+  const mcp = startMcp(t, data, { MONTCLIP_NO_AUTOSTART: "1", MONTCLIP_PORT: String(server.address().port) });
+  await mcp.callTool("montclip_get_project", { compact: true });
   a.equal(calls, 1);
   a.equal(fs.readFileSync(path.join(data, "project.json"), "utf8"), before);
 });

@@ -40,7 +40,7 @@ test('the reply: only {type, aspect}, only 9:16, 1:1 or 4:5; anything else is re
 });
 
 test('sensitive, with the reason written; asked every time in every mode, Yolo and 自动 too, never 「都批准」',()=>{
- a.equal(Cap.riskOf('reframe'),'sensitive');a.equal(Cap.riskOf('fablecut_reframe'),'sensitive');
+ a.equal(Cap.riskOf('reframe'),'sensitive');a.equal(Cap.riskOf('montclip_reframe'),'sensitive');
  a.match(read('capabilities.js'),/sensitive, not undoable \(Deja, 2026-11-05\): with an aspect it makes a new sequence and opens it — it switches what is\n\s*\/\/ open/);
  a.ok(Cap.confirmEveryTime('reframe'));a.ok(!Cap.confirmEveryTime('keep_ranges'));
  for(const mode of ['manual','auto','yolo'])for(const approved of [false,true]){
@@ -102,7 +102,7 @@ test('synthetic video (a block moving left to right): the 9:16 copy keeps the wh
  let r=spawnSync(FF.path('ffmpeg'),['-v','error','-y','-f','lavfi','-i',`color=c=0x202020:s=${W}x${H}:d=${D}:r=30`,'-f','lavfi','-i',`color=c=0xffcc00:s=${B}x${B}:d=${D}:r=30`,
   '-filter_complex',`[0][1]overlay=x='20+(${W-B-40})*t/${D}':y=${(H-B)/2}`,'-pix_fmt','yuv420p','-c:v','mpeg4','-q:v','3',file],{encoding:'utf8'});
  a.equal(r.status,0,r.stderr);
- // frames as the editor and fablecut_reframe sample them (reframe.js sampleTimes: SAMPLE_FPS a second, then the clip's last
+ // frames as the editor and montclip_reframe sample them (reframe.js sampleTimes: SAMPLE_FPS a second, then the clip's last
  // frame, read once more at duration − 1 frame — as mcp-server.js sampleFrames does, SAMPLE_W wide)
  const w=R.SAMPLE_W,h=Math.max(8,Math.round(w*H/W/2)*2),fb=w*h*3,times=R.sampleTimes(D,{frame:1/30});
  a.equal(times.length,31);a.equal(times[29],5.8);a.equal(times[30],5.966,'the last frame of the clip');
@@ -128,7 +128,7 @@ test('synthetic video (a block moving left to right): the 9:16 copy keeps the wh
  }
 });
 
-test('the editor and fablecut_reframe both read the clip\'s last frame (reframe.js sampleTimes, one fix for both)',()=>{
+test('the editor and montclip_reframe both read the clip\'s last frame (reframe.js sampleTimes, one fix for both)',()=>{
  a.deepEqual(R.sampleTimes(6,{frame:1/30}).slice(-2),[5.8,5.966]);
  a.deepEqual(R.sampleTimes(6.2,{frame:1/30}).slice(-2),[6,6.166],'a clip not a whole number of samples long');
  a.deepEqual(R.sampleTimes(5.8+1/30,{frame:1/30}).slice(-2),[5.6,5.8],'the last regular sample is the last frame: not read twice');

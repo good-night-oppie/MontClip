@@ -16,12 +16,12 @@ name = f"montclip-demo-{dur}s"
 src = pathlib.Path(os.environ.get("MONTCLIP_SRC", str(here.parent.parent))).resolve()
 
 with Session(work, src, "final") as mc:
-    o = mc.call([{"name": "fablecut_import_media", "arguments": {"path": str(motion)}}], "f1")
+    o = mc.call([{"name": "montclip_import_media", "arguments": {"path": str(motion)}}], "f1")
     M = json.loads(re.search(r"Imported → (\{.*?\})\n", o).group(1))["id"]
     ops = [{"op": "setProject", "set": {"name": f"MontClip {dur}-second demo", "width": 1280, "height": 720, "fps": 60, "background": "#090D16"}},
            {"op": "addClip", "clip": {"id": "main", "kind": "video", "track": "V1", "start": 0, "in": 0, "duration": dur, "mediaId": M, "props": {"fit": "contain"}}}]
-    calls = [{"name": "fablecut_patch_project", "arguments": {"ops": ops}}, {"name": "fablecut_get_project", "arguments": {"compact": True}}]
-    calls += [{"name": "fablecut_frame", "arguments": {"time": t, "where": "headless"}, "saveImage": str(work / f"chk{t:02d}.jpg")} for t in ((2, 7, 14, 21) if dur == 22 else (2, 7, 12, 14))]
+    calls = [{"name": "montclip_patch_project", "arguments": {"ops": ops}}, {"name": "montclip_get_project", "arguments": {"compact": True}}]
+    calls += [{"name": "montclip_frame", "arguments": {"time": t, "where": "headless"}, "saveImage": str(work / f"chk{t:02d}.jpg")} for t in ((2, 7, 14, 21) if dur == 22 else (2, 7, 12, 14))]
     mc.call(calls, "f2")
-    mc.call([{"name": "fablecut_export", "arguments": {"range": "entire", "preset": "custom", "where": "headless", "timeout": 1200,
+    mc.call([{"name": "montclip_export", "arguments": {"range": "entire", "preset": "custom", "where": "headless", "timeout": 1200,
               "delivery": {"width": 1280, "height": 720, "fps": 60, "container": "mp4", "video": {"codec": "h264"}, "audio": {"codec": "none"}, "filename": name}}}], "f3")

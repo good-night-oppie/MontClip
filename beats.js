@@ -1,7 +1,7 @@
 /* MontClip beats — the music's beat, and cuts that land on it. Zero
    dependencies; loaded by the editor as a plain script (global
    `MontClipBeats`) and required by the MCP server and analyze.js, so the
-   Inspector's Beats section, `fablecut_beats` and the reference analyzer hear
+   Inspector's Beats section, `montclip_beats` and the reference analyzer hear
    the same beats.
 
    analyze: mono samples at SR → onset envelope → beats (onsets), BPM, a
@@ -321,7 +321,7 @@
     return { plan, short, skipped };
   }
 
-  /* ── On a project: what fablecut_beats (and Studio's relay) does with an analysis ── */
+  /* ── On a project: what montclip_beats (and Studio's relay) does with an analysis ── */
 
   const DEFAULT_VIDEO = ["V3", "V2", "V1"];
   const fmt = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}`;

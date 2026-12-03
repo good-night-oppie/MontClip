@@ -71,7 +71,7 @@ BrowserWindow.prototype.loadURL=async function(...args){
   // VV on #84 (Deja, 2026-11-04; v7.2): its first line is what the step changes (MontClipPlan.stepDetail), the plain
   // sentence under it
   assert.equal(b1.first,'保留 0:00–1:55','the first line: what it changes');assert.equal(b1.detail,'保留 0:00–1:55');
-  assert.ok(!/keep_ranges|fablecut_/.test(b1.text),'never the internal name');
+  assert.ok(!/keep_ranges|montclip_/.test(b1.text),'never the internal name');
   assert.deepEqual(b1.choices,[['once','只批准这次'],['session','这个聊天中都批准'],['deny','不同意']]);
   assert.equal(b1.cardFocus,'approval','the card itself has the focus (QQ/DD on #120: never an approve button)');
   assert.equal(b1.focus,null,'no approve button is focused');

@@ -134,7 +134,7 @@ test('REST: with track 1 picked in the project, loudness and songs read track 1 
  const proj=seedProject({media:[{id:'m_r',name:'r.mkv',kind:'video',src:'/media/r.mkv',duration:LEN,audioChannels:1,audioTrack:1,
   audioTracks:[{channels:1,title:'Game'},{channels:1,title:'Mic'},{channels:1,title:'BGM'}]}]});
  const dir=makeDataDir(t,proj);fs.mkdirSync(path.join(dir,'media'),{recursive:true});synth(path.join(dir,'media','r.mkv'));
- const {base}=await startServer(t,dir,{FABLECUT_NO_FS_WATCH:'1'});
+ const {base}=await startServer(t,dir,{MONTCLIP_NO_FS_WATCH:'1'});
  const L=await (await fetch(base+'/api/signals/loudness?src=/media/r.mkv')).json();a.equal(L.track,1);a.ok(isMic(L.values),'loudness: the project\'s track');
  const L0=await (await fetch(base+'/api/signals/loudness?src=/media/r.mkv&track=0')).json();a.equal(L0.track,0);a.ok(!isMic(L0.values));
  a.equal((await fetch(base+'/api/signals/loudness?src=/media/r.mkv&track=x')).status,400);
@@ -149,20 +149,20 @@ test('REST: with track 1 picked in the project, loudness and songs read track 1 
  a.ok(await level('from=30&to=31&track=1')<-60,'track=1 named: the microphone, quiet at 30 s');
  a.ok(await level('from=90&to=91&track=1')>-40,'and on at 90 s');
 });
-test('MCP fablecut_audio_track: lists the tracks, cuts a few seconds of each to listen to, picks one in one revision',{skip},async(t)=>{
+test('MCP montclip_audio_track: lists the tracks, cuts a few seconds of each to listen to, picks one in one revision',{skip},async(t)=>{
  const proj=seedProject({media:[{id:'m_r',name:'r.mkv',kind:'video',src:'/media/r.mkv',duration:LEN}],clips:[]});
  const dir=makeDataDir(t,proj);fs.mkdirSync(path.join(dir,'media'),{recursive:true});synth(path.join(dir,'media','r.mkv'));
- const mcp=startMcp(t,dir,{FABLECUT_NO_AUTOSTART:'1'});
+ const mcp=startMcp(t,dir,{MONTCLIP_NO_AUTOSTART:'1'});
  await mcp.request('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'t',version:'1'}});
- const l=await mcp.callTool('fablecut_audio_track',{mediaId:'m_r'});
+ const l=await mcp.callTool('montclip_audio_track',{mediaId:'m_r'});
  a.equal(l.isError,false,l.text);a.match(l.text,/3 audio tracks/);a.match(l.text,/1: 1 ch "Mic"/);a.match(l.text,/0: 1 ch "Game".*← read now/);
- const h=await mcp.callTool('fablecut_audio_track',{mediaId:'m_r',listen:90});
+ const h=await mcp.callTool('montclip_audio_track',{mediaId:'m_r',listen:90});
  a.equal(h.isError,false,h.text);const files=[...h.text.matchAll(/\d: (\S+\.wav)/g)].map(m=>m[1]);a.equal(files.length,3);a.ok(files.every(f=>fs.existsSync(f)));
- const set=await mcp.callTool('fablecut_audio_track',{mediaId:'m_r',track:1});
+ const set=await mcp.callTool('montclip_audio_track',{mediaId:'m_r',track:1});
  a.equal(set.isError,false,set.text);
  const doc=readProject(dir);a.equal(doc.media[0].audioTrack,1);a.equal(doc.media[0].audioTracks.length,3);a.equal(doc.revision,2);
- const bad=await mcp.callTool('fablecut_audio_track',{mediaId:'m_r',track:5});a.equal(bad.isError,true);
- const Cap=require('../capabilities');a.equal(Cap.riskOf('fablecut_audio_track'),'undoable');
+ const bad=await mcp.callTool('montclip_audio_track',{mediaId:'m_r',track:5});a.equal(bad.isError,true);
+ const Cap=require('../capabilities');a.equal(Cap.riskOf('montclip_audio_track'),'undoable');
 });
 test('one audio track: nothing to choose, and every reader reads it as before',{skip},async(t)=>{
  const d=tmp(t),file=synth(path.join(d,'one.mp4'),{tracks:1});
@@ -216,7 +216,7 @@ test('JJ定稿 wording (2026-11-05), word for word in both languages; menu and b
  a.equal(am.zh,'选音轨…');a.equal(am.en,'Choose audio track…');
  a.equal(zh('at-stop'),'■ 停止');a.equal(en('at-stop'),'■ Stop');
  a.equal(zh('at-undone',{n:1}),'已改回第 1 轨。');a.equal(en('at-undone',{n:1}),'Back to track 1.');
- a.equal(require('../capabilities').get('fablecut_audio_track').summary['zh-CN'],'分轨录像里，选哪条音轨是主播的声音');
+ a.equal(require('../capabilities').get('montclip_audio_track').summary['zh-CN'],'分轨录像里，选哪条音轨是主播的声音');
  const src=fs.readFileSync(path.join(__dirname,'..','ui-preferences.js'),'utf8');
  a.ok(!/Media info…”|〔素材信息…〕|Redo subtitles from this track”|〔按这条轨重做字幕〕|〔去选〕|〔选音轨…〕|“Choose”|“Choose audio track…”/.test(src),'menu and button names are never written into these sentences by hand');
 });
@@ -253,7 +253,7 @@ function synthMp4(file,extra=[]){
 const audioCount=(file)=>String(spawnSync(FF.path('ffprobe'),['-v','error','-select_streams','a','-show_entries','stream=index','-of','csv=p=0',file]).stdout).trim().split(/\s+/).filter(Boolean).length;
 test('importing an MP4 keeps every audio track: upload, and the desktop import (the same upload with a ticket) — main dropped all but one (VV on #177)',{skip},async(t)=>{
  const d=tmp(t),src=synthMp4(path.join(d,'obs.mp4'));a.equal(audioCount(src),3);
- const dir=makeDataDir(t);const {port,base}=await startServer(t,dir,{FABLECUT_NO_FS_WATCH:'1'});
+ const dir=makeDataDir(t);const {port,base}=await startServer(t,dir,{MONTCLIP_NO_FS_WATCH:'1'});
  const http=require('node:http'),body=fs.readFileSync(src);
  for(const q of ['name=obs.mp4','name=obs2.mp4&ticket=t_tracks1']){
   const r=await new Promise((resolve,reject)=>{const req=http.request({host:'127.0.0.1',port,path:'/api/upload?'+q,method:'POST',headers:{'Content-Length':body.length}},
@@ -289,7 +289,7 @@ test('VV on #177: a badge, a notice that stays with 〔去选〕, 「选音轨�
  for(const k of ['at-badge','at-badge-busy','at-go','at-menu','at-stop','at-undone','at-dismiss']){const zh=V.t('zh-CN','own.'+k,{n:3,k:1});a.ok(zh&&!zh.startsWith('own.'),k);a.ok(!/我/.test(zh),k);}
  a.equal(V.t('zh-CN','own.at-badge',{n:3,k:2}),'3 条音轨 · 用第 2 条');
 });
-test('fablecut_audio_track {listen}: a media id with ../, an absolute path or a backslash never writes outside analysis/listen (QQ on #177)',()=>{
+test('montclip_audio_track {listen}: a media id with ../, an absolute path or a backslash never writes outside analysis/listen (QQ on #177)',()=>{
  const dir=path.join(os.tmpdir(),'montclip-listen-x','listen'),root=path.resolve(dir);
  for(const id of ['../../evil','..\\..\\evil','C:\\Windows\\evil','/etc/evil','a/../../b','m_ok-1','..','.\\x',path.resolve('/tmp/abs')]){
   let out=null;try{out=AW.listenPath(dir,id,1,30);}catch(e){a.equal(e.code,'BAD_MEDIA_ID',id);continue;}
@@ -305,13 +305,13 @@ test('fablecut_audio_track {listen}: a media id with ../, an absolute path or a 
  // the editor's 试听 goes through /api/audio-window, which writes to a fresh temp folder with a fixed name
  a.match(fs.readFileSync(path.join(__dirname,'..','server/server.js'),'utf8'),/fs\.mkdtempSync\(path\.join\(os\.tmpdir\(\), "montclip-aw-"\)\), out = path\.join\(tmpDir, "window\.wav"\)/);
 });
-test('MCP fablecut_audio_track {listen} with a hostile media id writes inside analysis/listen only',{skip},async(t)=>{
+test('MCP montclip_audio_track {listen} with a hostile media id writes inside analysis/listen only',{skip},async(t)=>{
  const id='..\\..\\..\\pwn';
  const proj=seedProject({media:[{id,name:'r.mkv',kind:'video',src:'/media/r.mkv',duration:LEN}],clips:[]});
  const dir=makeDataDir(t,proj);fs.mkdirSync(path.join(dir,'media'),{recursive:true});synth(path.join(dir,'media','r.mkv'));
- const mcp=startMcp(t,dir,{FABLECUT_NO_AUTOSTART:'1'});
+ const mcp=startMcp(t,dir,{MONTCLIP_NO_AUTOSTART:'1'});
  await mcp.request('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'t',version:'1'}});
- const h=await mcp.callTool('fablecut_audio_track',{mediaId:id,listen:90});
+ const h=await mcp.callTool('montclip_audio_track',{mediaId:id,listen:90});
  a.equal(h.isError,false,h.text);
  const files=[...h.text.matchAll(/\d: (\S+\.wav)/g)].map(m=>m[1]);a.equal(files.length,3);
  const listen=fs.realpathSync(path.join(dir,'analysis','listen'));

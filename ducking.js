@@ -1,7 +1,7 @@
 /* MontClip auto-duck — find where the voice is and turn that into `duck`
    keyframes (dB) on the music. Zero dependencies; loaded by the editor as a
    plain script (global `MontClipDucking`) and required by the MCP server, so
-   the inspector's Auto-duck and `fablecut_auto_duck` write identical keys.
+   the inspector's Auto-duck and `montclip_auto_duck` write identical keys.
 
    Pipeline: rmsEnvelope (per voice clip) → activeRegions (timeline seconds,
    above a threshold) → mergeRegions (all voices, short gaps bridged) →

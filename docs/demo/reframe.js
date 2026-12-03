@@ -1,7 +1,7 @@
 /* MontClip reframe — follow the subject when a shot is shown on a canvas of
    another shape (a 16:9 edit made 9:16, 1:1 or 4:5). Zero dependencies; loaded
    by the editor as a plain script (global `MontClipReframe`) and required by
-   the MCP server, so the editor, fablecut_reframe and Studio frame the same.
+   the MCP server, so the editor, montclip_reframe and Studio frame the same.
 
    subjectTrack: small RGB frames sampled through a clip → where the subject is
    in each (motion against the shot's own movement, detail and colour, with a

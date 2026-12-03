@@ -79,7 +79,7 @@ test("stored tracks: validation, lookup between samples, re-basing on trims, sim
 
 const { makeDataDir, readProject, seedProject, startMcp } = require("./helpers");
 
-test("agents: tracks are validated on updateClip, summarized in the compact view, removed with removeTrack; fablecut_track checks its input", async (t) => {
+test("agents: tracks are validated on updateClip, summarized in the compact view, removed with removeTrack; montclip_track checks its input", async (t) => {
   const dir = makeDataDir(t, seedProject({
     media: [{ id: "m_a", name: "a.mp4", kind: "video", src: "/media/a.mp4", duration: 10 }],
     clips: [
@@ -89,11 +89,11 @@ test("agents: tracks are validated on updateClip, summarized in the compact view
   }));
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   const samples = Array.from({ length: 40 }, (_, i) => [i / 30, 0.3 + i * 0.005, 0.5, 1, 0, 0.97]);
   let r = await patch({ op: "updateClip", id: "c_a", set: { props: { tracks: [{ name: "Logo", samples }, { name: "Dot", samples: [[0, 0.5, 0.5]] }] } } });
   assert.equal(r.isError, false, r.text);
-  const compact = await mcp.callTool("fablecut_get_project", { compact: true });
+  const compact = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(compact.text, /\[tracks: "Logo" point 0\.00–1\.30 s \(40 samples\), "Dot" point 0\.00–0\.00 s \(1 samples\)\]/);
   assert.doesNotMatch(compact.text, /0\.305/, "samples never reach the compact view");
   r = await patch({ op: "updateClip", id: "c_a", set: { props: { tracks: [{ name: "Bad", samples: [["x"]] }] } } });
@@ -106,12 +106,12 @@ test("agents: tracks are validated on updateClip, summarized in the compact view
   r = await patch({ op: "removeTrack", id: "c_a", track: "Nope" });
   assert.match(r.text, /has no track "Nope" \(it has "Logo"/);
 
-  r = await mcp.callTool("fablecut_track", { clip: "c_txt", point: { x: 0.5, y: 0.5 } });
+  r = await mcp.callTool("montclip_track", { clip: "c_txt", point: { x: 0.5, y: 0.5 } });
   assert.match(r.text, /text clip — tracking follows a video clip's picture/);
-  r = await mcp.callTool("fablecut_track", { clip: "c_a", point: { x: "a" } });
+  r = await mcp.callTool("montclip_track", { clip: "c_a", point: { x: "a" } });
   assert.match(r.text, /point needs numbers x, y/);
-  r = await mcp.callTool("fablecut_track", { clip: "c_a", region: { x: 0.5, y: 0.5 } });
+  r = await mcp.callTool("montclip_track", { clip: "c_a", region: { x: 0.5, y: 0.5 } });
   assert.match(r.text, /region needs numbers x, y, w, h/);
-  r = await mcp.callTool("fablecut_track", { clip: "c_a", apply: {} });
+  r = await mcp.callTool("montclip_track", { clip: "c_a", apply: {} });
   assert.match(r.text, /apply must be \{mask/);
 });

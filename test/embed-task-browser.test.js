@@ -29,7 +29,7 @@ test("A/B in a real browser: two task editors on one engine and port, B's comman
   const dir = makeDataDir(t, seedProject({ media: [], clips: [{ id: "c_t", kind: "text", mediaId: null, track: "V1", start: 0, duration: 8, props: { text: "synthetic" } }] }));
   const engine = spawn(process.execPath, [path.join(ROOT, "server/server.js")], {
     cwd: ROOT, stdio: "ignore",
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", FABLECUT_DATA_DIR: dir, FABLECUT_NO_FS_WATCH: "1",
+    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_FS_WATCH: "1",
       MONTCLIP_DESKTOP: "", MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: token },
   });
   const engineGone = new Promise((r) => engine.on("exit", r));

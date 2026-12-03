@@ -38,7 +38,7 @@ const READY = (until) => `new Promise((res) => { const t0 = Date.now(); const go
 
 test("an export page opens players only for the clips near the playhead, and frees them when they are over (#320)", { skip, timeout: 180000 }, async (t) => {
   const dir = makeDataDir(t, project());
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   await withPage({ browser, url: base + "/?exportJob=x_none", width: 1000, height: 700, settleMs: 1500, init: INIT }, async ({ evaluate }) => {
     await evaluate(READY(20000));
     await new Promise((r) => setTimeout(r, 1500));
@@ -54,7 +54,7 @@ test("an export page opens players only for the clips near the playhead, and fre
 
 test("the editor still keeps a player for every clip, so a scrub is instant (#320: only the export page changed)", { skip, timeout: 180000 }, async (t) => {
   const dir = makeDataDir(t, project());
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   await withPage({ browser, url: base + "/", width: 1000, height: 700, settleMs: 1500, init: INIT }, async ({ evaluate }) => {
     await evaluate(READY(20000));
     await new Promise((r) => setTimeout(r, 1500));

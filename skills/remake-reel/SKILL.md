@@ -12,7 +12,7 @@ new footage is yours.
 ## Get the blueprint
 
 ```
-fablecut_analyze_reference {path:"C:\\…\\ref.mp4"}
+montclip_analyze_reference {path:"C:\\…\\ref.mp4"}
 ```
 
 Needs ffmpeg on PATH. It returns shot boundaries (`cuts`, `shots[]` with a
@@ -38,20 +38,20 @@ as cuts, raise it.
    a whip transition on the way in.
 5. Pace to taste: shots under ~0.6 s read as beat-flashes. `avgShotLen` tells
    you the reference's overall rhythm.
-6. With the user's own music instead of the reference's, `fablecut_beats
+6. With the user's own music instead of the reference's, `montclip_beats
    {clipId}` finds its tempo, beat and drop; `snap:true` rolls the cuts onto
    the beat, `retime:{every:2}` re-cuts V1 so each shot lasts 2 beats.
-7. Posting it vertically: `fablecut_reframe {aspect:"9:16"}` makes a copy whose
+7. Posting it vertically: `montclip_reframe {aspect:"9:16"}` makes a copy whose
    shots follow their subject.
 
-No reference, just long footage? `fablecut_highlights {duration:30}` picks its
+No reference, just long footage? `montclip_highlights {duration:30}` picks its
 best moments (movement, sound, a clear picture) into a new sequence; then
-steps 6 and 7. Look at the picks with `fablecut_frame {time}` and swap any
+steps 6 and 7. Look at the picks with `montclip_frame {time}` and swap any
 that miss.
 
 Full recipe, including the exact keyframe shapes for speed ramps and impact
-layers: `fablecut_docs {section:"Remake a reference video"}` and
-`fablecut_docs {section:"Recipes"}`.
+layers: `montclip_docs {section:"Remake a reference video"}` and
+`montclip_docs {section:"Recipes"}`.
 
 ## Be honest about what this does
 

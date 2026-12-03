@@ -1,6 +1,6 @@
 /* Recordings cut off mid-way (europa trial, P3, 2026-11-05; Deja). A screen recorder stopped before it closed the file
    leaves a WebM whose header, streams and tags say nothing about its length, and whose last bytes are missing:
-   import said "duration unknown (no ffprobe)" although ffprobe was there, and fablecut_frame then said every moment was
+   import said "duration unknown (no ffprobe)" although ffprobe was there, and montclip_frame then said every moment was
    "past the end of the clip (0s)". The files are made here, with MontClip's own ffmpeg, no people in them:
      cut.webm      VP8 written live (the input comes through a pipe, so no muxer knows the length), the last 40 % cut off
      cut.mkv       MPEG-4 + AAC, the same way
@@ -64,7 +64,7 @@ for (const name of ["cut.webm", "cut.mkv"]) {
   });
 }
 
-test("cut.webm: fablecut_frame shows a moment inside it, and a moment past it says the real end, not 0 s", { skip }, async () => {
+test("cut.webm: montclip_frame shows a moment inside it, and a moment past it says the real end, not 0 s", { skip }, async () => {
   const { frame } = require("../server/analyze");
   const info = await MediaProbe.probeFile(made("cut.webm"));
   const r = await frame(made("cut.webm"), { t: 1, width: 160, stats: false });
@@ -100,10 +100,10 @@ test("cut-frag.mp4 (fragmented): the fragments before the cut play, and that is 
 test("MCP import: the cut WebM gets its length; the cut MP4 says ffprobe couldn't read it and can't be placed", { skip }, async (t) => {
   const data = makeDataDir(t, seedProject({ media: [], clips: [] }));
   fs.mkdirSync(path.join(data, "media"), { recursive: true });
-  const mcp = startMcp(t, data, { FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, data, { MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } });
 
-  const w = await mcp.callTool("fablecut_import_media", { path: made("cut.webm"), link: true });
+  const w = await mcp.callTool("montclip_import_media", { path: made("cut.webm"), link: true });
   a.equal(w.isError, false, w.text);
   a.doesNotMatch(w.text, /no ffprobe/);
   a.match(w.text, /last packet/i, "says the length came from the packets: " + w.text);
@@ -111,7 +111,7 @@ test("MCP import: the cut WebM gets its length; the cut MP4 says ffprobe couldn'
   between(webm.duration, "MCP stored");
   a.equal(webm.durationUnknown, undefined);
 
-  const m = await mcp.callTool("fablecut_import_media", { path: made("cut.mp4") });
+  const m = await mcp.callTool("montclip_import_media", { path: made("cut.mp4") });
   a.equal(m.isError, false, m.text);
   a.doesNotMatch(m.text, /no ffprobe/);
   a.match(m.text, /ffprobe could not read/i, m.text);
@@ -125,13 +125,13 @@ test("MCP import: the cut WebM gets its length; the cut MP4 says ffprobe couldn'
     { op: "overwrite", mediaId: mp4.id, at: 0, duration: 2 },
     { op: "addClip", clip: { mediaId: mp4.id, kind: "video", track: "V1", start: 0, in: 0, duration: 2 } },
   ]) {
-    const r = await mcp.callTool("fablecut_patch_project", { ops: [op] });
+    const r = await mcp.callTool("montclip_patch_project", { ops: [op] });
     a.equal(r.isError, true, op.op + " was refused: " + r.text);
     a.match(r.text, /length/i, r.text);
   }
   a.equal(readProject(data).clips.length, 0, "nothing reached the timeline");
   // the WebM, now with its length, places as any file does
-  const ok = await mcp.callTool("fablecut_patch_project", { ops: [{ op: "insert", mediaId: webm.id, at: 0 }] });
+  const ok = await mcp.callTool("montclip_patch_project", { ops: [{ op: "insert", mediaId: webm.id, at: 0 }] });
   a.equal(ok.isError, false, ok.text);
 });
 
@@ -171,11 +171,11 @@ test("no editor open: an entry with no length gets it from ffprobe when the agen
   ];
   proj.revision = 5;
   fs.writeFileSync(path.join(data, "project.json"), JSON.stringify(proj));
-  const srv = await startServer(t, data, { FABLECUT_NO_FS_WATCH: "1" });
-  const mcp = startMcp(t, data, { FABLECUT_PORT: String(srv.port), FABLECUT_NO_AUTOSTART: "1" });
+  const srv = await startServer(t, data, { MONTCLIP_NO_FS_WATCH: "1" });
+  const mcp = startMcp(t, data, { MONTCLIP_PORT: String(srv.port), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } });
 
-  const view = await mcp.callTool("fablecut_get_project", { compact: true });
+  const view = await mcp.callTool("montclip_get_project", { compact: true });
   a.equal(view.isError, false, view.text);
   const after = readProject(data);
   between(after.media[0].duration, "the WebM's entry");
@@ -183,10 +183,10 @@ test("no editor open: an entry with no length gets it from ffprobe when the agen
   a.equal(after.media[1].durationUnknown, true, "the MP4 nothing can read is marked");
   a.ok(after.revision > 5, "written back as an edit");
   // and a patch on it is told why, without an editor anywhere
-  const r = await mcp.callTool("fablecut_patch_project", { ops: [{ op: "insert", mediaId: "m_mp4", at: 0, duration: 1 }] });
+  const r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "insert", mediaId: "m_mp4", at: 0, duration: 1 }] });
   a.equal(r.isError, true);
   a.match(r.text, /no length MontClip could read/, r.text);
-  const ok = await mcp.callTool("fablecut_patch_project", { ops: [{ op: "insert", mediaId: "m_webm", at: 0 }] });
+  const ok = await mcp.callTool("montclip_patch_project", { ops: [{ op: "insert", mediaId: "m_webm", at: 0 }] });
   a.equal(ok.isError, false, ok.text);
 });
 

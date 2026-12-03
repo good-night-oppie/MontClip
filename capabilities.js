@@ -34,38 +34,38 @@
   const SPEC = {
     keep_ranges: ["undoable", "按时间保留几段录像，拼成一条或各成一条切片", "Keep parts of the recording by time, joined or as separate clips"],
     keep_sentences: ["undoable", "只保留选中的几句字幕对应的片段", "Keep only the parts with the chosen subtitle sentences"],
-    fablecut_status: ["read", "看编辑器是否在运行、项目概况", "See whether the editor runs and what the project holds"],
-    fablecut_docs: ["read", "读使用说明", "Read the manual"],
-    fablecut_get_project: ["read", "读当前项目", "Read the open project"],
-    fablecut_patch_project: ["undoable", "按步骤修改当前项目", "Change the open project step by step"],
-    fablecut_set_project: ["undoable", "整份替换当前项目（先存一个版本）", "Replace the open project as a whole (a version is kept first)"],
-    fablecut_frame: ["read", "看某一时刻的画面", "Look at the picture at a moment"],
-    fablecut_analyze_reference: ["undoable", "分析参考视频的节奏，并把它的音乐加进素材", "Analyse a reference video's pace and add its music to the media"],
+    montclip_status: ["read", "看编辑器是否在运行、项目概况", "See whether the editor runs and what the project holds"],
+    montclip_docs: ["read", "读使用说明", "Read the manual"],
+    montclip_get_project: ["read", "读当前项目", "Read the open project"],
+    montclip_patch_project: ["undoable", "按步骤修改当前项目", "Change the open project step by step"],
+    montclip_set_project: ["undoable", "整份替换当前项目（先存一个版本）", "Replace the open project as a whole (a version is kept first)"],
+    montclip_frame: ["read", "看某一时刻的画面", "Look at the picture at a moment"],
+    montclip_analyze_reference: ["undoable", "分析参考视频的节奏，并把它的音乐加进素材", "Analyse a reference video's pace and add its music to the media"],
     // undoable for a file on this computer; a web address is blocked (riskOf reads the arguments, Deja on #83)
-    fablecut_import_media: ["undoable", "从这台电脑导入素材文件", "Import a media file from this computer"],
-    fablecut_encode_profiles: ["read", "查看导出设置", "List the export settings"],
-    fablecut_normalize_audio: ["undoable", "把几段的音量调得一样大", "Make several clips equally loud"],
-    fablecut_auto_duck: ["undoable", "有人说话时自动压低音乐", "Lower the music while someone speaks"],
-    fablecut_silence: ["undoable", "找出并剪掉说话里的停顿", "Find and cut the pauses in speech"],
-    fablecut_beats: ["undoable", "找出音乐的节拍，按拍子剪", "Find the music's beat and cut on it"],
+    montclip_import_media: ["undoable", "从这台电脑导入素材文件", "Import a media file from this computer"],
+    montclip_encode_profiles: ["read", "查看导出设置", "List the export settings"],
+    montclip_normalize_audio: ["undoable", "把几段的音量调得一样大", "Make several clips equally loud"],
+    montclip_auto_duck: ["undoable", "有人说话时自动压低音乐", "Lower the music while someone speaks"],
+    montclip_silence: ["undoable", "找出并剪掉说话里的停顿", "Find and cut the pauses in speech"],
+    montclip_beats: ["undoable", "找出音乐的节拍，按拍子剪", "Find the music's beat and cut on it"],
     // sensitive, not undoable (Deja, 2026-11-05): with an aspect it makes a new sequence and opens it — it switches what is
     // open, which this table counts as sensitive (see the top), and the sequence's own Undo cannot take that back
-    fablecut_reframe: ["sensitive", "做一份竖屏或方形的版本，画面跟着人走", "Make a vertical or square version where the picture follows the person"],
+    montclip_reframe: ["sensitive", "做一份竖屏或方形的版本，画面跟着人走", "Make a vertical or square version where the picture follows the person"],
     reframe: ["sensitive", "做一份竖屏或方形的新序列，画面跟着人走，并切换过去", "Make a vertical or square copy of the sequence that follows the person, and switch to it"],
-    fablecut_highlights: ["undoable", "从长录像里挑精彩片段，剪成一个新序列", "Cut the best moments of long footage into a new sequence"],
-    fablecut_danmaku: ["undoable", "给一场录像导入录播姬或 B 站的弹幕文件，也可以移除已经导入的弹幕", "Import BililiveRecorder or Bilibili danmaku for a recording, or remove them"],
-    fablecut_audio_track: ["undoable", "分轨录像里，选哪条音轨是主播的声音", "In a multi-track recording, pick the audio track that is the streamer's voice"],
-    fablecut_songs: ["undoable","找出录像里可能在唱歌的段落，标出估的地方", "Find the parts of a recording that are possibly singing, marking the guessed spots"],
-    fablecut_transcribe: ["undoable", "把说话听写成带时间的文字，可按文字剪", "Turn speech into timed words; cut by text"],
-    fablecut_captions: ["sensitive", "加字幕、导入字幕，或把字幕导出成文件", "Add or import captions, or export them as a file"],
-    fablecut_denoise: ["undoable", "降低片段的背景噪音", "Reduce background noise on clips"],
-    fablecut_repair_media: ["undoable", "把没录完整或剪不了的视频修成可以剪的 MP4，原文件不动", "Repair or convert a video into an MP4 you can cut; the original stays as it is"],
-    fablecut_projects: ["sensitive", "新建、打开、归档或删除项目", "Create, open, archive or delete projects"],
-    fablecut_versions: ["sensitive", "保存、比较、恢复或删除项目版本", "Save, compare, restore or delete project versions"],
-    fablecut_proxy: ["undoable", "做或删掉预览用的小文件，让预览更流畅", "Make or delete small preview files so the preview plays smoothly"],
-    fablecut_export: ["sensitive", "把时间线导出成视频文件", "Export the timeline to a video file"],
-    fablecut_review: ["external", "把一小段画面发给外部模型帮忙挑毛病", "Send a short clip to an outside model to look for problems"],
-    fablecut_scopes: ["read","测量画面的亮度和色彩", "Measure the picture's levels and colour"],
+    montclip_highlights: ["undoable", "从长录像里挑精彩片段，剪成一个新序列", "Cut the best moments of long footage into a new sequence"],
+    montclip_danmaku: ["undoable", "给一场录像导入录播姬或 B 站的弹幕文件，也可以移除已经导入的弹幕", "Import BililiveRecorder or Bilibili danmaku for a recording, or remove them"],
+    montclip_audio_track: ["undoable", "分轨录像里，选哪条音轨是主播的声音", "In a multi-track recording, pick the audio track that is the streamer's voice"],
+    montclip_songs: ["undoable","找出录像里可能在唱歌的段落，标出估的地方", "Find the parts of a recording that are possibly singing, marking the guessed spots"],
+    montclip_transcribe: ["undoable", "把说话听写成带时间的文字，可按文字剪", "Turn speech into timed words; cut by text"],
+    montclip_captions: ["sensitive", "加字幕、导入字幕，或把字幕导出成文件", "Add or import captions, or export them as a file"],
+    montclip_denoise: ["undoable", "降低片段的背景噪音", "Reduce background noise on clips"],
+    montclip_repair_media: ["undoable", "把没录完整或剪不了的视频修成可以剪的 MP4，原文件不动", "Repair or convert a video into an MP4 you can cut; the original stays as it is"],
+    montclip_projects: ["sensitive", "新建、打开、归档或删除项目", "Create, open, archive or delete projects"],
+    montclip_versions: ["sensitive", "保存、比较、恢复或删除项目版本", "Save, compare, restore or delete project versions"],
+    montclip_proxy: ["undoable", "做或删掉预览用的小文件，让预览更流畅", "Make or delete small preview files so the preview plays smoothly"],
+    montclip_export: ["sensitive", "把时间线导出成视频文件", "Export the timeline to a video file"],
+    montclip_review: ["external", "把一小段画面发给外部模型帮忙挑毛病", "Send a short clip to an outside model to look for problems"],
+    montclip_scopes: ["read","测量画面的亮度和色彩", "Measure the picture's levels and colour"],
     // the sends the host makes itself (not MCP tools); P4: each external capability carries its caps (LIMITS below)
     assistant_request: ["external", "把聊天消息发给 AI 服务", "Send the chat to the AI service"],
     song_lookup: ["external", "按歌词联网查歌名（只发两三句歌词）", "Look up the song's name online from two or three lyric lines"],
@@ -75,9 +75,9 @@
     add_segment: ["undoable", "用 IN–OUT 补一张候选卡，带上类型", "Add a candidate card from IN–OUT, with its kind"],
     // lyrics onto a new caption track (JJ, 2026-11-05): the proposal only reads; applying is one undo step, and the
     // editor asks the streamer on its own card first, whatever the mode (docs/decisions/2026-11-05-lyrics-align-agent-tool.md)
-    fablecut_lyrics: ["read", "按贴进来的歌词，对出每一行唱在哪里（只出方案，不改项目）", "Line up pasted lyrics with the singing (a proposal only; the project is not changed)"],
-    fablecut_lyrics_apply: ["undoable", "把对好的歌词放到一条新的字幕轨上", "Put the lined-up lyrics on a new caption track"],
-    fablecut_track: ["undoable", "跟着画面里的人或物体动，让马赛克、贴纸也跟着它走", "Follow a person or thing in the picture, so a mosaic or sticker moves with it"],
+    montclip_lyrics: ["read", "按贴进来的歌词，对出每一行唱在哪里（只出方案，不改项目）", "Line up pasted lyrics with the singing (a proposal only; the project is not changed)"],
+    montclip_lyrics_apply: ["undoable", "把对好的歌词放到一条新的字幕轨上", "Put the lined-up lyrics on a new caption track"],
+    montclip_track: ["undoable", "跟着画面里的人或物体动，让马赛克、贴纸也跟着它走", "Follow a person or thing in the picture, so a mosaic or sticker moves with it"],
   };
   // External caps (Deja, 2026-11-03, on #83): per capability, fixed here with the risk levels, in bytes. perSend is one send
   // (for audio: one part); perScope is everything sent in one scope — a chat, or a project while it is open. Over either cap
@@ -86,7 +86,7 @@
   const AUDIO = { kind: "audio", perSend: 26214400, perScope: 2147483648, scope: "project-open" };
   // #321: one compact clip of a stretch (at most 3.2 MB, server/video-bridge.js MAX_SAMPLE_BYTES) per check; 100 MB per open project (my proposal — QQ's to set)
   const VIDEO = { kind: "video", perSend: 3355443, perScope: 104857600, scope: "project-open" };
-  const LIMITS = { assistant_request: TEXT, song_lookup: TEXT, cloud_transcribe: AUDIO, fablecut_review: VIDEO };
+  const LIMITS = { assistant_request: TEXT, song_lookup: TEXT, cloud_transcribe: AUDIO, montclip_review: VIDEO };
   const HOST = ["assistant_request", "song_lookup", "cloud_transcribe"];
   // What the facts block of an assistant_request may carry about the sound (JJ via Deja, 2026-11-05; QQ's five on #169):
   // numbers only, never the sound, a file name or a path. singingParts — parts that may be singing ({clipId, from, to},
@@ -119,12 +119,12 @@
     table.set(name, freeze({ name, source: entry.source, risk, summary: { "zh-CN": zh, en }, schema: entry.schema, limits: risk === "external" ? { ...LIMITS[name] } : null }));
   }
   const get = (name) => (typeof name === "string" && table.has(name) ? table.get(name) : null);
-  /* A capability whose risk depends on what it is asked to do (Deja, 2026-11-03, on #83): fablecut_import_media downloads
+  /* A capability whose risk depends on what it is asked to do (Deja, 2026-11-03, on #83): montclip_import_media downloads
      when its path is a web address (any "scheme://"), or reads a network share (\\server or //server) — not among the
      network exceptions the owner approved, so blocked in every mode — and imports a file from this computer otherwise.
      Arguments it cannot read are blocked. */
   const BY_ARGS = {
-    fablecut_import_media(args) {
+    montclip_import_media(args) {
       if (!args || typeof args !== "object" || Array.isArray(args) || "url" in args) return "blocked";
       const p = args.path;
       if (typeof p !== "string" || !p.trim()) return "blocked";

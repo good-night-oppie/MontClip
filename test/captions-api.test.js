@@ -1,4 +1,4 @@
-/* fablecut_captions: caption clips from a file's transcript (saved over the
+/* montclip_captions: caption clips from a file's transcript (saved over the
    REST API here, as the editor saves it after running Whisper), subtitle files
    out and in, removing, and the refusals. No browser or model needed: the
    transcript is already there, so no transcription job runs. */
@@ -22,9 +22,9 @@ const boot = async (t) => {
   }));
   fs.mkdirSync(path.join(dir, "media"), { recursive: true });
   fs.writeFileSync(path.join(dir, "media", "vo.wav"), Buffer.alloc(4096));
-  const srv = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   await post(srv.base, "/api/transcript?src=/media/vo.wav", { model: "base", language: "en", duration: 6, words: WORDS });
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(srv.port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(srv.port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
   return { dir, ...srv, mcp };
 };
@@ -33,32 +33,32 @@ const caps = (dir) => readProject(dir).clips.filter((c) => c.props && c.props.ca
 test("sentence selection checks revision, joins nonadjacent ranges and exports a separate mapping", async (t) => {
   const { dir, mcp } = await boot(t);
   const srt = "1\n00:00:01,000 --> 00:00:02,000\n第一句\n\n2\n00:00:03,000 --> 00:00:04,000\n不要这一句\n\n3\n00:00:05,000 --> 00:00:06,000\nKeep me\n";
-  assert.equal((await mcp.callTool("fablecut_captions", { import: srt })).isError, false);
+  assert.equal((await mcp.callTool("montclip_captions", { import: srt })).isError, false);
   const before = readProject(dir), selected = caps(dir).sort((a, b) => a.start - b.start);
   const ids = [selected[0].id, selected[2].id];
-  const stale = await mcp.callTool("fablecut_captions", { keepIds: ids, baseRevision: before.revision - 1 });
+  const stale = await mcp.callTool("montclip_captions", { keepIds: ids, baseRevision: before.revision - 1 });
   assert.equal(stale.isError, true); assert.match(stale.text, /CONFLICT/);
   assert.deepEqual(readProject(dir), before);
-  const kept = await mcp.callTool("fablecut_captions", { keepIds: ids, baseRevision: before.revision });
+  const kept = await mcp.callTool("montclip_captions", { keepIds: ids, baseRevision: before.revision });
   assert.equal(kept.isError, false, kept.text);
   assert.equal(readProject(dir).revision, before.revision + 1);
   assert.deepEqual(caps(dir).map((c) => [c.start, c.duration, c.props.text]), [[0, 1, "第一句"], [1, 1, "Keep me"]]);
-  const mapped = await mcp.callTool("fablecut_captions", { export: "mapping" });
+  const mapped = await mcp.callTool("montclip_captions", { export: "mapping" });
   assert.equal(mapped.isError, false, mapped.text);
   const map = JSON.parse(fs.readFileSync(path.join(dir, "exports/Test Project.mapping.json"), "utf8"));
   assert.deepEqual(map.segments.map((s) => s.source), [{ start: 1, end: 2 }, { start: 5, end: 6 }]);
-  assert.equal((await mcp.callTool("fablecut_captions", { export: "srt" })).isError, false);
+  assert.equal((await mcp.callTool("montclip_captions", { export: "srt" })).isError, false);
   assert.match(fs.readFileSync(path.join(dir, "exports/Test Project.srt"), "utf8"), /00:00:00,000 --> 00:00:01,000/);
   assert.equal(fs.statSync(path.join(dir, "media/vo.wav")).size, 4096);
 });
 
 test("captions from the transcript, on a new lane above the title, timed word by word", async (t) => {
   const { dir, mcp } = await boot(t);
-  const none = await mcp.callTool("fablecut_captions", { export: "srt" });
+  const none = await mcp.callTool("montclip_captions", { export: "srt" });
   assert.equal(none.isError, true);
   assert.match(none.text, /no captions on the timeline/);
 
-  const r = await mcp.callTool("fablecut_captions", { style: "highlight" });
+  const r = await mcp.callTool("montclip_captions", { style: "highlight" });
   assert.equal(r.isError, false, r.text);
   assert.match(r.text, /Added 3 captions \(Highlight, \d+ px\) on V4 \(a new lane\)/);
   const doc = readProject(dir);
@@ -72,24 +72,24 @@ test("captions from the transcript, on a new lane above the title, timed word by
   for (let k = 1; k < cs.length; k++) assert.ok(cs[k].start >= cs[k - 1].start + cs[k - 1].duration - 1e-9, "never overlapping");
 
   // again: replaces them on the same lane
-  const again = await mcp.callTool("fablecut_captions", { style: "pop" });
+  const again = await mcp.callTool("montclip_captions", { style: "pop" });
   assert.match(again.text, /on V4, .*replacing 3/);
   assert.ok(caps(dir).every((c) => c.props.captionStyle === "pop" && c.track === "V4"));
   assert.ok(caps(dir).every((c) => c.props.text.split(/\s+/).length <= 3), "pop: at most three words");
 
-  const srt = await mcp.callTool("fablecut_captions", { export: "srt" });
+  const srt = await mcp.callTool("montclip_captions", { export: "srt" });
   assert.equal(srt.isError, false, srt.text);
   const file = path.join(dir, "exports", "Test Project.srt");
   assert.ok(srt.text.includes(file));
   assert.match(fs.readFileSync(file, "utf8"), /^1\n00:00:00,500 --> /);
-  const vtt = await mcp.callTool("fablecut_captions", { export: "vtt" });
+  const vtt = await mcp.callTool("montclip_captions", { export: "vtt" });
   assert.match(fs.readFileSync(path.join(dir, "exports", "Test Project.vtt"), "utf8"), /^WEBVTT\n\n00:00:00\.500 --> /);
   assert.ok(vtt.text.includes(".vtt"));
 
   // import a file instead of the transcript
   const sub = path.join(dir, "sub.srt");
   fs.writeFileSync(sub, "1\n00:00:01,000 --> 00:00:02,500\nHello there\n\n2\n00:00:03,000 --> 00:00:04,000\nBye\n");
-  const imp = await mcp.callTool("fablecut_captions", { import: sub, style: "subtitle" });
+  const imp = await mcp.callTool("montclip_captions", { import: sub, style: "subtitle" });
   assert.equal(imp.isError, false, imp.text);
   assert.match(imp.text, /Read 2 captions from the SubRip file/);
   const ic = caps(dir).sort((a, b) => a.start - b.start);
@@ -97,7 +97,7 @@ test("captions from the transcript, on a new lane above the title, timed word by
   assert.equal(ic[0].props.wordTimes, undefined, "SRT has sentence timestamps, not word alignment");
   assert.equal(ic[0].props.textAnim, "none");
 
-  const rm = await mcp.callTool("fablecut_captions", { remove: true });
+  const rm = await mcp.callTool("montclip_captions", { remove: true });
   assert.match(rm.text, /Removed 2 captions/);
   assert.equal(caps(dir).length, 0);
   assert.equal(readProject(dir).clips.find((c) => c.id === "c_t").props.text, "TITLE", "other text clips stay");
@@ -105,26 +105,26 @@ test("captions from the transcript, on a new lane above the title, timed word by
 
 test("refusals: a bad style, a locked caption, a missing file", async (t) => {
   const { dir, mcp } = await boot(t);
-  const bad = await mcp.callTool("fablecut_captions", { style: "comic" });
+  const bad = await mcp.callTool("montclip_captions", { style: "comic" });
   assert.equal(bad.isError, true);
   assert.match(bad.text, /style must be subtitle, karaoke, highlight, pop/);
-  assert.match((await mcp.callTool("fablecut_captions", { import: path.join(dir, "nope.srt") })).text, /no such subtitle file/);
-  assert.match((await mcp.callTool("fablecut_captions", { import: "not a subtitle" })).text, /no such subtitle file|no subtitles found/);
+  assert.match((await mcp.callTool("montclip_captions", { import: path.join(dir, "nope.srt") })).text, /no such subtitle file/);
+  assert.match((await mcp.callTool("montclip_captions", { import: "not a subtitle" })).text, /no such subtitle file|no subtitles found/);
 
-  await mcp.callTool("fablecut_captions", {});
+  await mcp.callTool("montclip_captions", {});
   const doc = readProject(dir);
   doc.clips.find((c) => c.props && c.props.caption).locked = true;
   doc.revision++;
   writeProject(dir, doc);
   const before = readProject(dir).revision;
-  const locked = await mcp.callTool("fablecut_captions", { style: "karaoke" });
+  const locked = await mcp.callTool("montclip_captions", { style: "karaoke" });
   assert.equal(locked.isError, true);
   assert.match(locked.text, /locked — nothing changed/);
   assert.equal(readProject(dir).revision, before, "nothing saved");
-  const keep = await mcp.callTool("fablecut_captions", { style: "karaoke", replace: false, track: "V5" });
+  const keep = await mcp.callTool("montclip_captions", { style: "karaoke", replace: false, track: "V5" });
   assert.equal(keep.isError, false, keep.text);
   assert.ok(caps(dir).some((c) => c.track === "V5") && caps(dir).some((c) => c.locked), "both sets now");
-  assert.match((await mcp.callTool("fablecut_captions", { remove: true })).text, /locked — nothing removed/);
+  assert.match((await mcp.callTool("montclip_captions", { remove: true })).text, /locked — nothing removed/);
 
   // the user asks: force replaces them even on a locked lane, and export leaves out a disabled one
   const d2 = readProject(dir);
@@ -132,10 +132,10 @@ test("refusals: a bad style, a locked caption, a missing file", async (t) => {
   d2.disabledTracks = ["V5"];
   d2.revision++;
   writeProject(dir, d2);
-  const forced = await mcp.callTool("fablecut_captions", { style: "subtitle", force: true });
+  const forced = await mcp.callTool("montclip_captions", { style: "subtitle", force: true });
   assert.equal(forced.isError, false, forced.text);
   assert.ok(caps(dir).every((c) => c.props.captionStyle === "subtitle" && c.track === "V4"), "replaced on the locked lane");
-  const out = await mcp.callTool("fablecut_captions", { export: "srt" });
+  const out = await mcp.callTool("montclip_captions", { export: "srt" });
   assert.equal(out.isError, false, out.text);
   const file = out.text.match(/to (.+\.srt) /)[1];
   assert.equal((fs.readFileSync(file, "utf8").match(/-->/g) || []).length, 3, "only the captions that show");

@@ -15,7 +15,7 @@ Firefox and Safari can't open folders on your disk, so there Studio keeps projec
 - **New project** starts an empty one; add clips with the editor's Import button or drop them onto the bin. They are copied into the browser's storage.
 - **Import a folder** copies a folder of clips, or a FableCut project folder with its `project.json`, into a new project.
 - Exports download to your computer instead of landing in `exports/`.
-- **Download** on a project's card saves the whole project as a `.zip`: clips, `project.json` and versions. Unzip it and the folder opens in Studio on a Chromium browser, or locally with `FABLECUT_DATA_DIR=<folder> node server.js`.
+- **Download** on a project's card saves the whole project as a `.zip`: clips, `project.json` and versions. Unzip it and the folder opens in Studio on a Chromium browser, or locally with `MONTCLIP_DATA_DIR=<folder> node server.js`.
 - **Delete** (click twice) removes a project and its clips from the browser. The home page shows how much of the browser's storage the projects use.
 
 The files are still never uploaded, and agents connect the same way. Browser storage holds a copy of each clip, and the browser may clear it when the disk runs low, so download projects you want to keep. Chrome, Edge, Brave and Arc open real folders and need none of this.
@@ -31,7 +31,7 @@ A Studio project is a plain folder with the same layout as a local FableCut data
 | `exports/` | Your renders |
 | `history/` | Saved versions of the project |
 
-Clips already in the folder are used where they are, and new files you drop into it show up in the media bin. The same folder opens in the local editor too: `FABLECUT_DATA_DIR=<folder> node server.js`.
+Clips already in the folder are used where they are, and new files you drop into it show up in the media bin. The same folder opens in the local editor too: `MONTCLIP_DATA_DIR=<folder> node server.js`.
 
 ### Connect an agent
 
@@ -51,7 +51,7 @@ The link stays the same for every project in that browser. Anyone who has it can
 
 ### What passes through the server
 
-The connection link points at a small relay on studio.fablecut.space. It forwards the agent's tool calls to your tab and the results back to the agent and doesn't store either. Your clip files never go through it. What does: the edit commands, the project text the agent reads, and the frames or scope readings the agent asks for with `fablecut_frame` and `fablecut_scopes`.
+The connection link points at a small relay on studio.fablecut.space. It forwards the agent's tool calls to your tab and the results back to the agent and doesn't store either. Your clip files never go through it. What does: the edit commands, the project text the agent reads, and the frames or scope readings the agent asks for with `montclip_frame` and `montclip_scopes`.
 
 For usage numbers, the relay logs each call: which tool, whether it worked and how long it took, plus your country and a one-way hash of your IP address. The page also reports a few things you do in it, by name only: a project opened (a folder, browser storage or the demo), media imported, an export finished, an agent setup or a starter prompt copied, and, once per browser session, where the visit came from: a channel such as reddit, taken from a `?ref=` tag on the link or, without one, from the site that linked to Studio. It never logs the arguments, results, file or project names, or frames.
 

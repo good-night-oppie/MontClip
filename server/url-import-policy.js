@@ -1,5 +1,5 @@
 /* #375 (#370 fact list row 6; QQ: a consistency fix, not a new way out): "import from a URL" is refused wherever the
-   desktop app is the engine — the same one judgment for the server's /api/import-url and MCP's fablecut_import_media.
+   desktop app is the engine — the same one judgment for the server's /api/import-url and MCP's montclip_import_media.
    The desktop app is the engine when this process runs as it (MONTCLIP_DESKTOP=1), or when the data folder's writer lock
    is held by a live desktop engine (writer-lock.js: shell "desktop") — an MCP process pointed at the desktop app's data
    folder. Nothing is sent before this answers: it reads an environment variable and one local file.

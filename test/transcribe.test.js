@@ -1,6 +1,6 @@
 /* transcribe.js — words → the timeline, finding
    a phrase, and the spans and extract ops the Transcript tab and
-   fablecut_transcribe cut with. */
+   montclip_transcribe cut with. */
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");

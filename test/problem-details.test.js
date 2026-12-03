@@ -142,7 +142,7 @@ test("the server looks each file's size up, and says the version", { timeout: 60
   const dir = makeDataDir(t, seedProject({ media: [], clips: [] }));
   fs.mkdirSync(path.join(dir, "media"), { recursive: true });
   fs.writeFileSync(path.join(dir, "media", "小梨生日会.mp4"), Buffer.alloc(1_234_567));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const res = await fetch(base + "/api/problem-details", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text: "这次没有做完。", code: "FLV_PROBE_FAILED", log: `probe ${path.join(dir, "media", "小梨生日会.mp4")} and D:\\gone\\x.mkv failed`, language: "zh-CN" }) });
   const { text } = await res.json();
@@ -297,7 +297,7 @@ test("the server: a file named by an absolute path outside its folders has no si
   t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
   fs.writeFileSync(path.join(outside, "secret-recording.mp4"), Buffer.alloc(3_000_000));
   const dir = makeDataDir(t, seedProject({ media: [], clips: [] }));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const res = await fetch(base + "/api/problem-details", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text: "这次没有做完。", code: "E", log: `probe ${path.join(outside, "secret-recording.mp4")} and C:\\Windows\\win.ini and /etc/passwd failed`, language: "zh-CN" }) });
   const { text } = await res.json();
@@ -327,7 +327,7 @@ test("the server: ../ names get no size, even when the file they point at exists
   const dir = makeDataDir(t, seedProject({ media: [], clips: [] }));
   fs.mkdirSync(path.join(dir, "media"), { recursive: true });
   fs.writeFileSync(path.join(dir, "beside.mp4"), Buffer.alloc(2_000_000));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const res = await fetch(base + "/api/problem-details", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text: "这次没有做完。", code: "E", log: `probe ../beside.mp4 and ..\beside.mp4 and media/../beside.mp4 and ${path.join(dir, "beside.mp4")} failed`, language: "zh-CN" }) });
   const { text } = await res.json();

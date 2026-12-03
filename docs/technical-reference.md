@@ -43,5 +43,5 @@ Picture-only `updateClip` replacements retain matching recorded audio links
 across save/reopen. Roll edits keep the original sound continuous across the
 cut, or refuse atomically when source handles or continuity cannot be preserved.
 Explicitly unlinked audio stays independent; mixed-source links already lost in
-older files are not guessed from overlap. See the [timeline edit contract](../CLAUDE.md#timeline-edit-ops-fablecut_patch_project)
+older files are not guessed from overlap. See the [timeline edit contract](../CLAUDE.md#timeline-edit-ops-montclip_patch_project)
 and [#285 validation evidence](validation/issue285/README.md).

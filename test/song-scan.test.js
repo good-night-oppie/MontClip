@@ -50,7 +50,7 @@ test('the cache belongs to the file version: a replaced file is read again',{ski
 });
 test('REST: POST /api/songs starts or resumes the scan, GET answers the songs; files outside media/ are refused',{skip},async(t)=>{
  const dir=makeDataDir(t);fs.mkdirSync(path.join(dir,'media'),{recursive:true});fs.writeFileSync(path.join(dir,'media','直播 合成.wav'),wav(PLAN));
- const {base}=await startServer(t,dir,{FABLECUT_NO_FS_WATCH:'1'});
+ const {base}=await startServer(t,dir,{MONTCLIP_NO_FS_WATCH:'1'});
  const src='/media/直播 合成.wav';
  const post=await fetch(base+'/api/songs',{method:'POST',body:JSON.stringify({src})});a.equal(post.status,202);
  let r;for(let i=0;i<600;i++){r=await (await fetch(base+'/api/songs?src='+encodeURIComponent(src))).json();if(r.state==='done'||r.state==='failed')break;await new Promise(z=>setTimeout(z,100));}
@@ -60,12 +60,12 @@ test('REST: POST /api/songs starts or resumes the scan, GET answers the songs; f
  a.equal((await fetch(base+'/api/songs',{method:'POST',body:JSON.stringify({src:'/etc/passwd'})})).status,404);
  a.equal((await fetch(base+'/api/songs',{method:'POST',body:'{'})).status,400);
 });
-test('MCP fablecut_songs: scans the recordings on the timeline and keeps the songs in the project, one revision',{skip},async(t)=>{
+test('MCP montclip_songs: scans the recordings on the timeline and keeps the songs in the project, one revision',{skip},async(t)=>{
  const proj=seedProject({media:[{id:'m_r',name:'录像.wav',kind:'audio',src:'/media/rec.wav',duration:480}],clips:[{id:'c_r',mediaId:'m_r',kind:'audio',track:'A1',start:0,in:0,duration:480}]});
  const dir=makeDataDir(t,proj);fs.mkdirSync(path.join(dir,'media'),{recursive:true});fs.writeFileSync(path.join(dir,'media','rec.wav'),wav(PLAN));
- const mcp=startMcp(t,dir,{FABLECUT_NO_AUTOSTART:'1'});
+ const mcp=startMcp(t,dir,{MONTCLIP_NO_AUTOSTART:'1'});
  await mcp.request('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'t',version:'1'}});
- const r=await mcp.callTool('fablecut_songs',{});
+ const r=await mcp.callTool('montclip_songs',{});
  a.equal(r.isError,false,r.text);a.match(r.text,/2 songs/);
  const doc=readProject(dir);a.equal(doc.revision,2);
  const e=doc.songs.m_r;a.equal(e.v,1);a.equal(e.complete,true);near(e.songs,SONGS);
@@ -87,9 +87,9 @@ test('the editor keeps project.songs when it loads a project and when it saves (
  a.ok(load&&/\n    songs: /.test(load[0]),'applyProject keeps songs (it copies only the fields it knows)');
  const html=read('index.html');a.ok(html.indexOf('songs.js')>0&&html.indexOf('songs.js')<html.indexOf('app/app.js'));
 });
-test('the capability table has fablecut_songs: it changes the project and can be undone',()=>{
- const Cap=require('../capabilities');a.equal(Cap.riskOf('fablecut_songs'),'undoable');
- a.ok(Cap.get('fablecut_songs').summary['zh-CN'].includes('歌'));
+test('the capability table has montclip_songs: it changes the project and can be undone',()=>{
+ const Cap=require('../capabilities');a.equal(Cap.riskOf('montclip_songs'),'undoable');
+ a.ok(Cap.get('montclip_songs').summary['zh-CN'].includes('歌'));
 });
 test('the golden-set evaluation prints numbers only: no titles, no labels, no file names',()=>{
  const d=fs.mkdtempSync(path.join(os.tmpdir(),'montclip-golden-'));

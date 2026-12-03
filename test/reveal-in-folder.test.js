@@ -19,9 +19,9 @@ test('the preload exposes only a show(src) string channel — no path comes back
 test('main resolves only a name under exports/, media/ or library/ of this data dir, inside the root', () => {
   const main = read('desktop/main.js');
   a.match(main, /const \{ app, BrowserWindow, dialog, session, utilityProcess, ipcMain, safeStorage, Notification, shell \} = require\("electron"\);/);
-  a.match(main, /p\.startsWith\("\/exports\/"\) \? \[path\.join\(env\.FABLECUT_DATA_DIR, "exports"\), p\.slice\(9\)\]/);
-  a.match(main, /p\.startsWith\("\/media\/"\) \? \[path\.join\(env\.FABLECUT_DATA_DIR, "media"\), p\.slice\(7\)\]/);
-  a.match(main, /p\.startsWith\("\/library\/"\) \? \[path\.join\(env\.FABLECUT_DATA_DIR, "library"\), p\.slice\(9\)\]/);
+  a.match(main, /p\.startsWith\("\/exports\/"\) \? \[path\.join\(env\.MONTCLIP_DATA_DIR, "exports"\), p\.slice\(9\)\]/);
+  a.match(main, /p\.startsWith\("\/media\/"\) \? \[path\.join\(env\.MONTCLIP_DATA_DIR, "media"\), p\.slice\(7\)\]/);
+  a.match(main, /p\.startsWith\("\/library\/"\) \? \[path\.join\(env\.MONTCLIP_DATA_DIR, "library"\), p\.slice\(9\)\]/);
   a.match(main, /if \(!file\.startsWith\(path\.normalize\(root \+ path\.sep\)\)\) return null;/, 'a ".." name cannot leave the folder');
   a.match(main, /fs\.statSync\(realFile\)\.isFile\(\) \? realFile : null/, 'a missing file answers NOT_FOUND, not an Explorer error');
   a.match(main, /if \(!settingsAllowed\(event, win, origin\)\) return \{ ok: false, code: "REVEAL_FORBIDDEN" \};/, 'only the editor page may ask');

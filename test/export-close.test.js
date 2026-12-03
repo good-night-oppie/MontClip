@@ -121,7 +121,7 @@ test("past the time limit it gives up, says which paths are left, and does not h
 async function desktopServer(t, dir) {
   const token = crypto.randomBytes(32).toString("hex");
   const child = fork(path.join(__dirname, "..", "server/server.js"), [], { env: { ...process.env, PORT: "0", HOST: "127.0.0.1",
-    MONTCLIP_DESKTOP: "1", MONTCLIP_SESSION_TOKEN: token, FABLECUT_DATA_DIR: dir, FABLECUT_NO_FS_WATCH: "1" }, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+    MONTCLIP_DESKTOP: "1", MONTCLIP_SESSION_TOKEN: token, MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_FS_WATCH: "1" }, stdio: ["ignore", "ignore", "pipe", "ipc"] });
   let exited = false; child.on("exit", () => { exited = true; });
   t.after(() => { if (!exited) child.kill(); });
   const origin = await new Promise((res, rej) => {

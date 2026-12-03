@@ -4,8 +4,8 @@
    picked per channel (channel 0 → hard left) without asking how many channels the file has. The export was then
    L −21.1 dB, R −91 dB. Many streamers record with a mono microphone, or their recorder writes mono.
 
-   These run the real path: ffmpeg makes the source (a 440 Hz tone), fablecut_import_media registers it, the
-   patch op `insert` puts it on the timeline (a video brings one stem per channel), fablecut_export renders it in a
+   These run the real path: ffmpeg makes the source (a 440 Hz tone), montclip_import_media registers it, the
+   patch op `insert` puts it on the timeline (a video brings one stem per channel), montclip_export renders it in a
    headless browser with the editor's own Fast export, and ffmpeg measures each channel of the file it wrote.
    They skip when the bundled ffmpeg or a Chromium-family browser is missing. */
 "use strict";
@@ -19,7 +19,7 @@ const FF = require("../server/ffmpeg-path");
 const { findBrowser } = require("../server/export-jobs");
 
 const skip = !FF.available("ffmpeg") ? "bundled ffmpeg not installed (node desktop/fetch-ffmpeg.cjs)"
-  : !findBrowser() ? "no Chromium-family browser for the headless export (set FABLECUT_CHROME)" : false;
+  : !findBrowser() ? "no Chromium-family browser for the headless export (set MONTCLIP_CHROME)" : false;
 
 /** A 2 s VP8 + Opus WebM: `channels` 1 → a 440 Hz tone; 2 → 440 Hz on the left, silence on the right. */
 function makeSource(file, channels) {
@@ -43,24 +43,24 @@ async function importPlaceExport(t, channels, before) {
   const dir = makeDataDir(t, seedProject({ width: 320, height: 180, fps: 30, panSchema: 1, media: [], clips: [] }));
   const src = path.join(dir, `tone-${channels}ch.webm`);
   makeSource(src, channels);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(new URL(base).port), FABLECUT_NO_AUTOSTART: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(new URL(base).port), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
 
-  const imp = await mcp.callTool("fablecut_import_media", { path: src });
+  const imp = await mcp.callTool("montclip_import_media", { path: src });
   assert.equal(imp.isError, false, imp.text);
   const m = readProject(dir).media.find((x) => /tone-/.test(x.name));
   assert.ok(m, "the file is registered");
-  const ins = await mcp.callTool("fablecut_patch_project", { ops: [{ op: "insert", mediaId: m.id, at: 0 }] });
+  const ins = await mcp.callTool("montclip_patch_project", { ops: [{ op: "insert", mediaId: m.id, at: 0 }] });
   assert.equal(ins.isError, false, ins.text);
   const stems = readProject(dir).clips.filter((c) => c.kind === "audio" && c.mediaId === m.id);
   assert.equal(stems.length, channels, `one stem per channel: ${JSON.stringify(stems.map((s) => s.props))}`);
   if (before) {
-    const r = await mcp.callTool("fablecut_patch_project", { ops: before(stems) });
+    const r = await mcp.callTool("montclip_patch_project", { ops: before(stems) });
     assert.equal(r.isError, false, r.text);
   }
 
-  const out = await mcp.request("tools/call", { name: "fablecut_export", arguments: { where: "headless", preset: "archive" } }, { timeout: 240_000 });
+  const out = await mcp.request("tools/call", { name: "montclip_export", arguments: { where: "headless", preset: "archive" } }, { timeout: 240_000 });
   const text = (out.result.content.find((c) => c.type === "text") || {}).text || "";
   assert.ok(!out.result.isError, text);
   const rel = /exports[\\/][^\s"'`]+\.mkv/.exec(text);

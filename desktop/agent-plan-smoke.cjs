@@ -48,16 +48,16 @@ BrowserWindow.prototype.loadURL=async function(...args){
   const box=()=>read(`(()=>{const d=document.querySelector('[data-host-card="approval"]');if(!d)return null;const sec=d.querySelector('[data-host-card-second]'),first=d.querySelector('[data-host-card-first]').textContent;return{text:d.textContent,first,detail:sec?first:null,label:sec?sec.textContent:first,summary:d.querySelector('[data-host-card-more]')?.textContent||'',choices:[...d.querySelectorAll('[data-host-choice]')].map(b=>[b.dataset.hostChoice,b.textContent]),focus:document.activeElement?.dataset?.hostChoice||null,inStream:!!d.closest('.cindy-thread'),dialogs:document.querySelectorAll('dialog[open]').length,waiting:document.querySelector('[data-approval-waiting]')?.textContent||null};})()`);
   const until=async(f,ms=6000)=>{const end=Date.now()+ms;let v;while(!(v=await f())&&Date.now()<end)await wait(100);return v;};
   // 1. a plan of three steps shows as a list; delete the third
-  await turn({type:'plan',steps:[keep('v1',0,115),keep('range0_v1',0,110),{capability:'fablecut_export',args:{}}]});
+  await turn({type:'plan',steps:[keep('v1',0,115),keep('range0_v1',0,110),{capability:'montclip_export',args:{}}]});
   const v1=await view();report.list=v1&&v1.steps;
   if(!v1)report.debug=await read(`(()=>{try{return {log:document.querySelector('[role=log]').textContent.slice(-300),plan:typeof MontClipPlan,mode:agentPolicy.mode,opt:typeof window.montclipAgentPolicy,status:document.querySelector('.cindy-port [role=status]:last-of-type')?.textContent};}catch(e){return String(e)}})()`);
   assert.ok(v1,'the plan list is shown');
-  assert.deepEqual(v1.steps.map(s=>s.label),[Cap.label('keep_ranges','zh-CN'),Cap.label('keep_ranges','zh-CN'),Cap.label('fablecut_export','zh-CN')]);
+  assert.deepEqual(v1.steps.map(s=>s.label),[Cap.label('keep_ranges','zh-CN'),Cap.label('keep_ranges','zh-CN'),Cap.label('montclip_export','zh-CN')]);
   assert.deepEqual(v1.steps.map(s=>s.state),['待做','待做','待做']);
   // what each step changes, first (VV on #84 53f641d): the two keep steps differ; the export says nothing more
   assert.deepEqual(v1.steps.map(s=>s.detail),['保留 0:00–1:55','保留 0:00–1:50','']);
   assert.deepEqual(v1.steps.map(s=>s.mark),['○','○','○']);
-  assert.ok(!/keep_ranges|fablecut_|"type"/.test(v1.text),'no internal names, no JSON');
+  assert.ok(!/keep_ranges|montclip_|"type"/.test(v1.text),'no internal names, no JSON');
   await shot('plan-todo');
   assert.match(await read(`document.querySelector('[role=log] .cindy-message:last-child').textContent`),/已排好计划，共 3 步/);
   await read(`document.querySelectorAll('[data-plan] [data-step-remove]')[2].click();true`);await wait();
@@ -96,7 +96,7 @@ BrowserWindow.prototype.loadURL=async function(...args){
   await read(`document.querySelector('[data-plan-undo]').click();true`);await wait(300);assert.equal(await clips(),before);
   await read(`flushSave()`);await wait();
   // 5. a step the assistant can't do yet stops the plan, saying so
-  await turn({type:'plan',steps:[{capability:'fablecut_scopes',args:{}},keep('v1',0,115)]});
+  await turn({type:'plan',steps:[{capability:'montclip_scopes',args:{}},keep('v1',0,115)]});
   await read(`document.querySelector('[data-plan-start]').click();true`);
   const cant=await until(async()=>{const v=await view();return v&&v.steps[0].state==='没做成'?v:null;});
   assert.equal(cant.steps[0].reason,'助手现在还做不了这一步。');assert.equal(cant.steps[1].state,'待做');assert.equal(await clips(),before);

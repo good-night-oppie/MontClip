@@ -75,7 +75,7 @@ test('the pane shows no 〔查看剪辑建议〕 for an unchanged proposal and s
 // Deja (2026-11-05): with the assistant's own reframe (test/agent-reframe.test.js) the 「改竖屏」 sentence and the check that
 // showed it are gone together. The mechanism stays, with nothing in its list: no message gets a host sentence now.
 test('the assistant makes 9:16, 1:1 and 4:5 itself: those are not reported; a message that asks only for 16:9, 5:4 or 横屏 is',()=>{
- a.ok(Cap.get('fablecut_reframe'),'MCP has it');
+ a.ok(Cap.get('montclip_reframe'),'MCP has it');
  a.deepEqual([...L.ASSISTANT],['keep_sentences','keep_ranges','reframe']);
  a.deepEqual([...L.MADE],Object.keys(P.ASPECTS),'the shapes it makes are chat-proposal.js ASPECTS');
  for(const t of ['剪到 1 分钟以内，发快手和 B 站竖屏','改成竖版视频','做个 9:16 的','make it vertical','Reframe for Shorts','把 1:15 到 2:30 留下',

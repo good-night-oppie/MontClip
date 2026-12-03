@@ -21,7 +21,7 @@ test("exportRequestBody: top-level start / end become range {start, end}; the ot
   assert.deepEqual(exportRequestBody({}).opts, {});
   assert.deepEqual(exportRequestBody({ start: null, end: null, range: "in-out" }).opts, { range: "in-out" }, "null is not given");
   assert.deepEqual(exportRequestBody({ start: 3, end: 4, range: { start: 3, end: 4 } }).opts, { range: { start: 3, end: 4 } }, "the same span both ways is fine");
-  // every field the current callers send (MCP fablecut_export, the Cindy plugin's montclip/export-start, the smokes)
+  // every field the current callers send (MCP montclip_export, the Cindy plugin's montclip/export-start, the smokes)
   const all = { range: { start: 0, end: 1 }, preview: false, profile: "draft", preset: "youtube", delivery: {}, outputs: ["master"], where: "auto", project: "p_1", session: "task-1" };
   assert.deepEqual(exportRequestBody(all).opts, all);
 });
@@ -80,7 +80,7 @@ function fakeTab(t, base) {
 }
 const boot = async (t) => {
   const dir = makeDataDir(t, seedProject({ revision: 7 }));   // a 5 s timeline
-  const srv = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   const tab = fakeTab(t, srv.base);
   await tab.connected();
   return { dir, tab, ...srv };

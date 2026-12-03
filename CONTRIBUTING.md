@@ -69,14 +69,14 @@ does, so a feature is done when all of these agree. CI's **Release readiness** j
 
 **The code**
 - Preview and export go through the same compositor path; check both by hand.
-  For export, render a project that uses the feature (`fablecut_export
+  For export, render a project that uses the feature (`montclip_export
   {where:"headless"}`), pull a frame with ffmpeg and look at it: editing
   overlays and guides must not be in it.
 - The editor saves only the clip fields it knows (`projectJSON` in `app.js`).
   A new top-level clip field goes into that list, or the first save from the
   UI silently drops it. Check a save → reload round trip.
 - A new clip kind also needs: the media-free kinds in `mcp-server.js` (`addClip`
-  and `fablecut_set_project`), a timeline label and colour, its Inspector
+  and `montclip_set_project`), a timeline label and colour, its Inspector
   sections, and the Source monitor's "no source media" message.
 - A new shared module (UMD, like `color.js` or `mask.js`) is loaded in
   `index.html` in dependency order and added to the copy list in
@@ -92,7 +92,7 @@ does, so a feature is done when all of these agree. CI's **Release readiness** j
   through each new action; locked clips and tracks must refuse it.
 
 **Agent parity** (whatever a person can do in the editor, an agent can do too)
-- A new patch op is listed in the `fablecut_patch_project` description and in
+- A new patch op is listed in the `montclip_patch_project` description and in
   the unknown-op error, validated strictly (a bad op refuses the whole patch),
   and respects locks (`refuseLocked`, `force:true`).
 - A new MCP tool is added to `manifest.json` `tools` ★ and to the tool list at

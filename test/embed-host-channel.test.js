@@ -131,8 +131,8 @@ async function engine(t, { embedded = true } = {}) {
   let out = "";
   const child = spawn(process.execPath, [path.join(ROOT, "server/server.js")], {
     cwd: ROOT, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", FABLECUT_DATA_DIR: dir, FABLECUT_NO_FS_WATCH: "1",
-      FABLECUT_CHROME: path.join(dir, "no-such-browser"), MONTCLIP_DESKTOP: "",
+    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_FS_WATCH: "1",
+      MONTCLIP_CHROME: path.join(dir, "no-such-browser"), MONTCLIP_DESKTOP: "",
       ...(embedded ? { MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: token } : { MONTCLIP_HOST: "", MONTCLIP_EMBED_TOKEN: "" }) },
   });
   child.stdout.on("data", (c) => { out += c; });

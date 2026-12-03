@@ -148,12 +148,12 @@ test("compare: each sequence against itself, whichever was open", () => {
   assert.equal(diffDocs(b, JSON.parse(JSON.stringify(b))).same, true);
 });
 
-test("MCP: sequence ops through fablecut_patch_project, the status and the compact view", async (t) => {
+test("MCP: sequence ops through montclip_patch_project, the status and the compact view", async (t) => {
   const dir = makeDataDir(t);
-  const { port } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port), FABLECUT_NO_AUTOSTART: "1" });
+  const { port } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  let r = await mcp.callTool("fablecut_patch_project", { ops: [
+  let r = await mcp.callTool("montclip_patch_project", { ops: [
     { op: "addSequence", id: "reel", name: "Reel", from: "open", width: 1080, height: 1920 },
     { op: "inSequence", sequence: "reel", ops: [{ op: "updateClip", id: "c_a", set: { props: { scale: 1.8 } } }] },
   ] });
@@ -163,17 +163,17 @@ test("MCP: sequence ops through fablecut_patch_project, the status and the compa
   assert.equal(doc.clips[0].props, undefined, "Main's clip is untouched");
   assert.equal(doc.sequences[1].clips[0].props.scale, 1.8);
 
-  r = await mcp.callTool("fablecut_status", {});
+  r = await mcp.callTool("montclip_status", {});
   assert.match(r.text, /Sequences \(2; the numbers above are the open one's\): main "Main" \(open\).* · reel "Reel" 1080x1920@30, 1 clip\(s\)/);
-  r = await mcp.callTool("fablecut_get_project", { compact: true });
+  r = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(r.text, /SEQUENCES \(2\)/);
-  r = await mcp.callTool("fablecut_patch_project", { ops: [{ op: "openSequence", id: "reel" }] });
+  r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "openSequence", id: "reel" }] });
   assert.equal(readProject(dir).width, 1080);
   // a whole-document rewrite is checked across the sequences too
   const bad = readProject(dir);
   bad.sequences[0].clips = [{ id: "z", mediaId: "m_zz", kind: "video", track: "V1", start: 0, duration: 1 }];
-  await mcp.callTool("fablecut_get_project", {});
-  r = await mcp.callTool("fablecut_set_project", { project: { ...bad, revision: bad.revision + 1 } });
+  await mcp.callTool("montclip_get_project", {});
+  r = await mcp.callTool("montclip_set_project", { project: { ...bad, revision: bad.revision + 1 } });
   assert.equal(r.isError, true);
   assert.match(r.text, /sequence main: clip z references unknown mediaId m_zz/);
 });

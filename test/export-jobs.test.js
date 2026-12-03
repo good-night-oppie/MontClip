@@ -1,6 +1,6 @@
 /* Agent-requested exports: POST /api/export/request hands a job to an editor
    tab over SSE; the tab claims it, reports progress and the finished file;
-   fablecut_export waits for that and returns the path. The test plays the
+   montclip_export waits for that and returns the path. The test plays the
    editor tab itself (an SSE reader that claims and reports), so the protocol
    is covered without a browser — the headless launch path needs Chrome and is
    exercised by hand. */
@@ -55,7 +55,7 @@ const post = (base, p, body) => fetch(base + p, { method: "POST", body: body && 
 
 const boot = async (t, project = seedProject({ revision: 7 })) => {
   const dir = makeDataDir(t, project);
-  const srv = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   return { dir, ...srv };
 };
 
@@ -72,17 +72,17 @@ test("with no tab and no browser, auto explains how to get one", { skip }, async
   const { base } = await boot(t);
   const r = await post(base, "/api/export/request", {});
   assert.equal(r.status, 409);
-  assert.match(r.body.error, /FABLECUT_CHROME/);
+  assert.match(r.body.error, /MONTCLIP_CHROME/);
 });
 
-test("a tab claims the job once, reports progress, and fablecut_export returns the file", { skip }, async (t) => {
+test("a tab claims the job once, reports progress, and montclip_export returns the file", { skip }, async (t) => {
   const { dir, base, port } = await boot(t);
   const tab = fakeTab(t, base);
   await tab.connected();
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
 
-  const pending = mcp.callTool("fablecut_export", { range: "entire" });
+  const pending = mcp.callTool("montclip_export", { range: "entire" });
   const ticket = await tab.next();
   assert.equal(ticket.range, "entire");
   assert.equal(ticket.revision, 7, "the job carries the revision the tab must have loaded");
@@ -117,11 +117,11 @@ test("one export at a time; a cancel reaches the running tab", { skip }, async (
   assert.equal(second.status, 409);
   assert.match(second.body.error, /still running/);
 
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const status = await mcp.callTool("fablecut_export", { job: ticket.id });
+  const status = await mcp.callTool("montclip_export", { job: ticket.id });
   assert.match(status.text, /running/, "a status check answers without waiting");
-  const cancelled = await mcp.callTool("fablecut_export", { cancel: ticket.id });
+  const cancelled = await mcp.callTool("montclip_export", { cancel: ticket.id });
   assert.match(cancelled.text, /cancelled/);
   const reply = await post(base, "/api/export/job/report?id=" + ticket.id, { progress: 0.6 });
   assert.deepEqual(reply.body, { cancel: true }, "the tab learns on its next report and stops");

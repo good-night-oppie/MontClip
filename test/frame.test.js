@@ -1,4 +1,4 @@
-/* GET /api/frame + fablecut_frame — the "eyes" that go with the analyzer's ears.
+/* GET /api/frame + montclip_frame — the "eyes" that go with the analyzer's ears.
 
    Four layers are covered, each skipping only what it must:
      · argument validation and the src path guard — no ffmpeg needed, so these
@@ -25,7 +25,7 @@ const { makeDataDir, startServer, startMcp, rawGet } = require("./helpers");
    usually absent there — these self-skip. They are worth adding ffmpeg for:
    they are what proved the seek and the contact sheet land on the right
    moments, which a status-code-only test cannot see. */
-const NO_WATCH = { FABLECUT_NO_FS_WATCH: "1" };
+const NO_WATCH = { MONTCLIP_NO_FS_WATCH: "1" };
 
 const hasFfmpeg = () => {
   try { execFileSync(require("../server/ffmpeg-path").path("ffmpeg"), ["-version"], { stdio: "ignore" }); return true; }
@@ -250,14 +250,14 @@ test("frame extraction is cached, and the cache follows the file's mtime", { ski
     "touching the source must not serve the stale grab");
 });
 
-test("fablecut_frame returns an image the agent can look at", { skip: !hasFfmpeg() && "bundled ffmpeg not installed (node desktop/fetch-ffmpeg.cjs)" }, async (t) => {
+test("montclip_frame returns an image the agent can look at", { skip: !hasFfmpeg() && "bundled ffmpeg not installed (node desktop/fetch-ffmpeg.cjs)" }, async (t) => {
   const dir = makeDataDir(t);
   await fixture(dir, "clip.mp4");
   const { base } = await startServer(t, dir, NO_WATCH);
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(new URL(base).port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(new URL(base).port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
 
-  const one = await mcp.callTool("fablecut_frame", { path: "/media/clip.mp4", t: 2 });
+  const one = await mcp.callTool("montclip_frame", { path: "/media/clip.mp4", t: 2 });
   assert.equal(one.isError, false);
   assert.equal(one.content[0].type, "text", "text first: it carries the coordinates of the picture");
   assert.match(one.content[0].text, /clip\.mp4/);
@@ -269,27 +269,27 @@ test("fablecut_frame returns an image the agent can look at", { skip: !hasFfmpeg
   assert.ok(JPEG_SOI(buf), "the image block must carry real JPEG bytes");
   assert.ok(buf.length > 500, `a 160x90 frame decoded to ${buf.length} bytes — that is not a picture`);
 
-  const sheet = await mcp.callTool("fablecut_frame", { path: "/media/clip.mp4", frames: 4, cols: 2 });
+  const sheet = await mcp.callTool("montclip_frame", { path: "/media/clip.mp4", frames: 4, cols: 2 });
   assert.equal(sheet.isError, false);
   assert.match(sheet.content[0].text, /Contact sheet/);
   assert.ok(sheet.content.some((c) => c.type === "image"));
 
   // A missing file is an error result, not a crash, and the server survives it.
-  const bad = await mcp.callTool("fablecut_frame", { path: "/media/nope.mp4" });
+  const bad = await mcp.callTool("montclip_frame", { path: "/media/nope.mp4" });
   assert.equal(bad.isError, true);
   const pong = await mcp.request("ping", {});
   assert.deepEqual(pong.result, {});
 });
 
-test("fablecut_frame without a path is a timeline render, and says so", async (t) => {
+test("montclip_frame without a path is a timeline render, and says so", async (t) => {
   // No editor tab and no browser here: the request must fail with a readable
-  // reason rather than hanging or killing the server. FABLECUT_NO_AUTOSTART
+  // reason rather than hanging or killing the server. MONTCLIP_NO_AUTOSTART
   // stops ensureUIServer from spawning a detached server.js the harness cannot
-  // stop (FABLECUT_NO_FS_WATCH only quiets the watcher inside server.js).
+  // stop (MONTCLIP_NO_FS_WATCH only quiets the watcher inside server.js).
   const dir = makeDataDir(t);
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(await freePort()), FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(await freePort()), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const res = await mcp.callTool("fablecut_frame", { time: 1.5, where: "headless" });
+  const res = await mcp.callTool("montclip_frame", { time: 1.5, where: "headless" });
   assert.equal(res.isError, true, res.text);
   assert.match(res.text, /frame render failed|no reason|not running|timed out|never picked/);
   const pong = await mcp.request("ping", {});
@@ -395,14 +395,14 @@ test("GET /api/frame?text=1 gives a contact sheet a line per cell", { skip: !has
   assert.equal(jumps, 2, `both colour changes should register, got motions ${body.stats.cells.map((c) => c.motion)}`);
 });
 
-test("fablecut_frame {text:true} returns no image and says what it cannot tell you", { skip: !hasFfmpeg() && "bundled ffmpeg not installed (node desktop/fetch-ffmpeg.cjs)" }, async (t) => {
+test("montclip_frame {text:true} returns no image and says what it cannot tell you", { skip: !hasFfmpeg() && "bundled ffmpeg not installed (node desktop/fetch-ffmpeg.cjs)" }, async (t) => {
   const dir = makeDataDir(t);
   await fixture(dir, "clip.mp4");
   const { base } = await startServer(t, dir, NO_WATCH);
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(new URL(base).port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(new URL(base).port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
 
-  const one = await mcp.callTool("fablecut_frame", { path: "/media/clip.mp4", t: 2, text: true });
+  const one = await mcp.callTool("montclip_frame", { path: "/media/clip.mp4", t: 2, text: true });
   assert.equal(one.isError, false);
   assert.ok(!one.content.some((c) => c.type === "image"),
     "text mode must not also hand over an image a text-only client cannot read");
@@ -414,7 +414,7 @@ test("fablecut_frame {text:true} returns no image and says what it cannot tell y
   // Honesty: a measurement is not a caption, and the answer has to admit that.
   assert.match(text, /cannot tell you the subject|not a caption|never what is in it/i);
 
-  const sheet = await mcp.callTool("fablecut_frame", { path: "/media/clip.mp4", frames: 6, cols: 3, text: true });
+  const sheet = await mcp.callTool("montclip_frame", { path: "/media/clip.mp4", frames: 6, cols: 3, text: true });
   assert.equal(sheet.isError, false);
   assert.ok(!sheet.content.some((c) => c.type === "image"));
   const st = sheet.content.map((c) => c.text).join("\n");
@@ -423,7 +423,7 @@ test("fablecut_frame {text:true} returns no image and says what it cannot tell y
 
   // The description has to warn a non-vision model before it calls, not after.
   const { result } = await mcp.request("tools/list");
-  const desc = result.tools.find((x) => x.name === "fablecut_frame").description;
+  const desc = result.tools.find((x) => x.name === "montclip_frame").description;
   assert.match(desc, /VISION-CAPABLE/i, "the description must flag the vision requirement");
   assert.match(desc, /text:\s?true/i, "the description must point at the text mode");
   assert.match(desc, /analyze_reference/, "it must offer analyze_reference as the text-only route");

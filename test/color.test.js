@@ -1,6 +1,6 @@
 /* Color grading: the shared math in color.js (the shader mirrors it — the GPU
    path is checked against gradePixel in a browser by hand), the agent's
-   setGrade op, and the fablecut_scopes job protocol. The test plays the
+   setGrade op, and the montclip_scopes job protocol. The test plays the
    editor tab itself, like export-jobs.test.js. */
 "use strict";
 const test = require("node:test");
@@ -105,7 +105,7 @@ test("setGrade merges, resets with null, replaces, clears — and respects locks
   const dir = makeDataDir(t, graded());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   const grade = (id) => readProject(dir).clips.find((c) => c.id === id).props?.grade;
 
   let r = await patch({ op: "setGrade", ids: ["c_a", "c_adj"], grade: { exposure: 0.5, lift: [0, 0, 0.02, -0.01] } });
@@ -133,9 +133,9 @@ test("setGrade merges, resets with null, replaces, clears — and respects locks
   assert.deepEqual(grade("c_b"), { exposure: 1 });
 });
 
-test("fablecut_scopes hands a scopes job to the tab and reports its measurement", async (t) => {
+test("montclip_scopes hands a scopes job to the tab and reports its measurement", async (t) => {
   const dir = makeDataDir(t, seedProject({ revision: 3 }));
-  const { base, port } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const { base, port } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   const tickets = [];
   let wake = null, buf = "";
   let opened;
@@ -156,10 +156,10 @@ test("fablecut_scopes hands a scopes job to the tab and reports its measurement"
   t.after(() => sse.destroy());
   await open; // the server counts the tab once its stream is open
   await new Promise((r) => setTimeout(r, 100));
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
 
-  const pending = mcp.callTool("fablecut_scopes", { time: 2.5, where: "tab" });
+  const pending = mcp.callTool("montclip_scopes", { time: 2.5, where: "tab" });
   if (!tickets.length) {
     // a refused request resolves pending instead of sending a ticket — fail, don't hang
     const early = await Promise.race([new Promise((r) => { wake = () => r(null); }), pending]);
@@ -183,7 +183,7 @@ test("fablecut_scopes hands a scopes job to the tab and reports its measurement"
   assert.match(text, /c_a V1 video grade:exposure\+0\.5/);
 
   // matte: what one grade layer selects rides along on the ticket and comes back in the text
-  const pending2 = mcp.callTool("fablecut_scopes", { time: 1, where: "tab", matte: { clip: "c_a", layer: 0 } });
+  const pending2 = mcp.callTool("montclip_scopes", { time: 1, where: "tab", matte: { clip: "c_a", layer: 0 } });
   while (!tickets.length) await new Promise((r) => { wake = r; });
   const t2 = tickets.shift();
   assert.deepEqual(t2.matte, { clip: "c_a", layer: 0 });
@@ -238,7 +238,7 @@ test("setGrade sets curves per channel and hue curves, null removes one", async 
   const dir = makeDataDir(t, graded());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   const grade = (id) => readProject(dir).clips.find((c) => c.id === id).props?.grade;
 
   let r = await patch({ op: "setGrade", id: "c_a", grade: { curves: { y: [[0.25, 0.2], [0.75, 0.8]] }, hueSat: [[220, 1.4]] } });
@@ -317,7 +317,7 @@ test("setGradeLayer adds, merges, finds by name, removes — and setGrade replac
   const dir = makeDataDir(t, graded());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   const layers = (id) => readProject(dir).clips.find((c) => c.id === id).props?.grade?.layers;
 
   let r = await patch({ op: "setGradeLayer", id: "c_a", layer: "Skin", set: { qualifier: { hue: [25, 40, 20] }, saturation: 85 } });

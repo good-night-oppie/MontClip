@@ -61,7 +61,7 @@ test('JJ’s final words (5d360cd7); the help’s body has no internal names, th
  a.equal(zh('planDiscard'),'不要这个计划');a.equal(en('planDiscard'),'Drop this plan');
  a.equal(zh('formatPlan'),'想让 AI 一次做好几步，可以让它先排一个计划：它会列出每一步，你看一遍、删掉不要的，再点「开始」。每一步怎么做，还是看你选的模式。');/* JJ, 2026-11-04 */
  a.equal(zh('formatPlanTech'),'以下是给 AI 的格式说明，不用看。');
- for(const l of ['zh-CN','en']){const body=View.formatBody(l);a.ok(body.endsWith(View.text[l].officialPane_formatPlan),l);a.ok(!/keep_sentences|keep_ranges|fablecut_/.test(body),l+': no internal names in the body');}
+ for(const l of ['zh-CN','en']){const body=View.formatBody(l);a.ok(body.endsWith(View.text[l].officialPane_formatPlan),l);a.ok(!/keep_sentences|keep_ranges|montclip_/.test(body),l+': no internal names in the body');}
  const F=require('../agent-format');
  for(const line of F.PLAN_LINES)a.ok(F.FORMAT_NOTE.includes(line),'the small print is the note’s own lines');
  const pane=read('agent-ui/pane.tsx');

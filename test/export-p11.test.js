@@ -106,7 +106,7 @@ const post = (base, p, body) => fetch(base + p, { method: "POST", body: body == 
 for (const how of ["cancelled", "failed"]) {
   test(`a job ${how} halfway: its encode stops at once and the half-finished file goes`, { skip: !HAS_FFMPEG && "needs ffmpeg" }, async (t) => {
     const dir = makeDataDir(t, seedProject({ revision: 3 }));
-    const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+    const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
     const h264 = await (await fetch(base + "/api/export/h264")).json();
     if (!h264.encoder) return t.skip("no H.264 encoder on this machine");
     const tab = fakeTab(t, base);

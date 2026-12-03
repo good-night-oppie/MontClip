@@ -1,7 +1,7 @@
 /* MontClip loudness measurement — ITU-R BS.1770-4 integrated loudness (LUFS,
    EBU R128 gating) and sample peak. Zero dependencies. Loaded by the editor as
    a plain script (global `MontClipLoudness`) and required by the MCP server,
-   so Normalize in the UI and `fablecut_normalize_audio` measure identically.
+   so Normalize in the UI and `montclip_normalize_audio` measure identically.
 
    A clip is measured AFTER its channel routing (audioChannel / channelMode)
    and BEFORE gain, volume and pan: equal-power pan keeps BS.1770 loudness, so

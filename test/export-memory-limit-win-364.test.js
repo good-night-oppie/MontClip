@@ -17,8 +17,8 @@ const WIN = process.platform === "win32";
    process standing in for it. Everything else (the watcher's PowerShell) goes to the real spawn. */
 function freshJobs(t, makeBrowser) {
   const realSpawn = cp.spawn, browsers = [];
-  const was = process.env.FABLECUT_CHROME;
-  process.env.FABLECUT_CHROME = process.execPath;
+  const was = process.env.MONTCLIP_CHROME;
+  process.env.MONTCLIP_CHROME = process.execPath;
   cp.spawn = (exe, args, o) => {
     if (exe !== process.execPath || !Array.isArray(args) || !args.includes("--headless=new")) return realSpawn(exe, args, o);
     const p = makeBrowser();
@@ -28,7 +28,7 @@ function freshJobs(t, makeBrowser) {
   delete require.cache[jobsPath];
   const J = require("../server/export-jobs");
   cp.spawn = realSpawn;
-  t.after(() => { delete require.cache[jobsPath]; if (was === undefined) delete process.env.FABLECUT_CHROME; else process.env.FABLECUT_CHROME = was; });
+  t.after(() => { delete require.cache[jobsPath]; if (was === undefined) delete process.env.MONTCLIP_CHROME; else process.env.MONTCLIP_CHROME = was; });
   return { J, browsers };
 }
 function fakeBrowser() {

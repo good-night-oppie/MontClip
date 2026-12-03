@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 test("desktop queue never spawns a system browser for any job kind", () => {
   let spawned = 0;
-  const ctx = { module: { exports: {} }, process: { ...process, env: { ...process.env, FABLECUT_CHROME: process.execPath } },
+  const ctx = { module: { exports: {} }, process: { ...process, env: { ...process.env, MONTCLIP_CHROME: process.execPath } },
     setInterval, clearInterval, setTimeout, console,
     require: (id) => id === "child_process" || id === "node:child_process"
       ? { spawn: () => { spawned++; throw new Error("SYSTEM_BROWSER_SPAWNED"); } } : require(id) };

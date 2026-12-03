@@ -48,7 +48,7 @@ function acquire(dir, { shell = "server", port = null, pid = process.pid } = {})
       if (holder && holder.pid !== pid && alive(holder.pid)) {
         const where = holder.port ? ` on port ${holder.port}` : "";
         throw Object.assign(new Error(`Another MontClip (${holder.shell || "server"}, pid ${holder.pid}${where}) is already editing ${dir}. ` +
-          "Close it first, or give this one its own data folder (FABLECUT_DATA_DIR)."), { code: "DATA_DIR_IN_USE", holder });
+          "Close it first, or give this one its own data folder (MONTCLIP_DATA_DIR)."), { code: "DATA_DIR_IN_USE", holder });
       }
       try { fs.rmSync(file, { force: true }); } catch {}   // stale: its process is gone
     }

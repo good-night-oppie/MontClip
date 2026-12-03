@@ -30,7 +30,7 @@ test("public preparation errors sanitize unknown paths and distinguish confirmed
 test("FLV probe, unsupported layout and missing component return stable codes", async t => {
   if (!available()) { t.skip("ffmpeg/ffprobe unavailable"); return; }
   const dir = makeDataDir(t);
-  const {base} = await startServer(t, dir, {FABLECUT_NO_FS_WATCH:"1"});
+  const {base} = await startServer(t, dir, {MONTCLIP_NO_FS_WATCH:"1"});
   const upload = (root, bytes) => fetch(root + "/api/upload?name=test.flv", {method:"POST", body:bytes});
   const bad = await (await upload(base, Buffer.from("not a video"))).json();
   assert.equal(bad.code,"FLV_PROBE_FAILED"); assert.equal(bad.error,bad.code);
@@ -39,7 +39,7 @@ test("FLV probe, unsupported layout and missing component return stable codes", 
   const unsupported = await (await upload(base,fs.readFileSync(audio))).json();
   assert.equal(unsupported.code,"FLV_STREAMS_UNSUPPORTED"); assert.equal(unsupported.error,unsupported.code);
   // nothing anywhere: not the bundled build, not PATH (JJ P1 looks there), no saved choice
-  const noTools = await startServer(t, makeDataDir(t), {FABLECUT_NO_FS_WATCH:"1",MONTCLIP_FFMPEG:path.join(dir,"missing","ffmpeg.exe"),MONTCLIP_FFPROBE:path.join(dir,"missing","ffprobe.exe"),PATH:path.join(dir,"missing"),Path:path.join(dir,"missing"),MONTCLIP_EXTERNAL_FFMPEG_SETTINGS:path.join(dir,"missing","x.json")});
+  const noTools = await startServer(t, makeDataDir(t), {MONTCLIP_NO_FS_WATCH:"1",MONTCLIP_FFMPEG:path.join(dir,"missing","ffmpeg.exe"),MONTCLIP_FFPROBE:path.join(dir,"missing","ffprobe.exe"),PATH:path.join(dir,"missing"),Path:path.join(dir,"missing"),MONTCLIP_EXTERNAL_FFMPEG_SETTINGS:path.join(dir,"missing","x.json")});
   const missing = await (await upload(noTools.base,Buffer.from("no tool needed to expose missing tool"))).json();
   assert.equal(missing.code,"FLV_COMPONENT_MISSING"); assert.equal(missing.error,missing.code);
 });
@@ -53,7 +53,7 @@ test("FLV upload remuxes compatible streams without modifying the original", asy
   const original = path.join(dir, "中文 空格.flv");
   execFileSync(FF.path("ffmpeg"), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "0.5", "-pix_fmt", "nv12", "-c:v", encoders[0], "-b:v", "1M", "-c:a", "aac", original]);
   const before = hash(original);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   let res = await fetch(base + "/api/upload?name=" + encodeURIComponent("中文 空格.flv"), { method: "POST", body: fs.readFileSync(original) });
   let body = await res.json();
   if(body.code === "FLV_READABLE_CONSENT_REQUIRED") { assert.equal(res.status,409); res=await fetch(base+"/api/prepare-media",{method:"POST",body:JSON.stringify({src:body.originalSrc,acceptReadable:true})});body=await res.json(); }
@@ -74,7 +74,7 @@ test("legacy FLV requires explicit transcode consent and retains its source", as
   const dir = makeDataDir(t), original = path.join(dir, "legacy.flv");
   execFileSync(FF.path("ffmpeg"), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=30", "-t", "0.3", "-c:v", "flv", original]);
   const before = hash(original);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const response = await fetch(base + "/api/upload?name=legacy.flv", {method:"POST", body:fs.readFileSync(original)});
   let pending = await response.json();
   assert.equal(response.status, 409);
@@ -104,12 +104,12 @@ test("MCP FLV import shares the explicit conversion gate", async t => {
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
   const before = readProject(dir);
-  const denied = await mcp.callTool("fablecut_import_media", {path:original});
+  const denied = await mcp.callTool("montclip_import_media", {path:original});
   assert.equal(denied.isError, true);
   assert.deepEqual(readProject(dir), before);
   // a transcode probes the graphics-card encoders and decodes the whole source strictly (Rea's rule ⑥): with the whole
   // suite running in parallel that can pass the 15 s a plain tool call gets, so this one waits up to 60 s
-  const res = await mcp.request("tools/call", {name:"fablecut_import_media", arguments:{path:original, acceptReadable:true, allowTranscode:true}}, {timeout:60_000});
+  const res = await mcp.request("tools/call", {name:"montclip_import_media", arguments:{path:original, acceptReadable:true, allowTranscode:true}}, {timeout:60_000});
   const result = {isError:res.result.isError, text:((res.result.content || []).find(c => c.type === "text") || {}).text || ""};
   assert.ok(!result.isError, result.text);
   const entry = readProject(dir).media.at(-1);

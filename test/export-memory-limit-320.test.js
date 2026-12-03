@@ -58,13 +58,13 @@ test("the sentence: words in both languages, for the code the job ends with", ()
 });
 
 /* the queue, with a browser that is a script: it notes each start in a file and then waits */
-const WAS_CHROME = process.env.FABLECUT_CHROME;
-test.after(() => { if (WAS_CHROME === undefined) delete process.env.FABLECUT_CHROME; else process.env.FABLECUT_CHROME = WAS_CHROME; });
+const WAS_CHROME = process.env.MONTCLIP_CHROME;
+test.after(() => { if (WAS_CHROME === undefined) delete process.env.MONTCLIP_CHROME; else process.env.MONTCLIP_CHROME = WAS_CHROME; });
 const stand = (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "p320q-"));
   const log = path.join(dir, "starts.log"), exe = path.join(dir, "browser.sh");
   fs.writeFileSync(exe, `#!/bin/sh\necho x >> "${log}"\nexec sleep 30\n`, { mode: 0o755 });
-  process.env.FABLECUT_CHROME = exe;
+  process.env.MONTCLIP_CHROME = exe;
   t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
   return { starts: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0) };
 };
@@ -145,12 +145,12 @@ test("a browser that has already exited is not measured; one that is running is"
   const realSpawn = cp.spawn, jobsPath = require.resolve("../server/export-jobs");
   const procs = [];
   cp.spawn = () => { const p = new EventEmitter(); p.pid = 4242; p.exitCode = null; p.signalCode = null; p.kill = () => {}; p.once = p.once.bind(p); procs.push(p); return p; };
-  const was = process.env.FABLECUT_CHROME;
-  process.env.FABLECUT_CHROME = process.execPath;
+  const was = process.env.MONTCLIP_CHROME;
+  process.env.MONTCLIP_CHROME = process.execPath;
   delete require.cache[jobsPath];
   const Fresh = require("../server/export-jobs");
   cp.spawn = realSpawn;
-  t.after(() => { delete require.cache[jobsPath]; if (was === undefined) delete process.env.FABLECUT_CHROME; else process.env.FABLECUT_CHROME = was; });
+  t.after(() => { delete require.cache[jobsPath]; if (was === undefined) delete process.env.MONTCLIP_CHROME; else process.env.MONTCLIP_CHROME = was; });
   for (const [label, exited, signalled, wantAsked] of [["running", null, null, 1], ["exited with a code", 1, null, 0], ["killed by a signal", null, "SIGKILL", 0]]) {
     let now = 9_000_000, asked = 0;
     const jobs = Fresh.createExportJobs({ allowHeadless: true, editors: () => 0, url: () => "http://127.0.0.1:1", broadcast() {}, now: () => now, log() {},

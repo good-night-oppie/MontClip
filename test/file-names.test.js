@@ -150,7 +150,7 @@ test("every place that names an exported file uses it: export, captions, mapping
 
 test("the server exports 未命名项目 as 未命名项目.mp4 and serves it under its encoded name", async (t) => {
   const dir = makeDataDir(t);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const h264 = await (await fetch(base + "/api/export/h264")).json();
   if (!h264.encoder) return t.skip("no H.264 encoder on this machine: " + h264.reason);
   if (!h264.encoders.some((e) => !D.ENCODERS[e]?.min)) return t.skip("only a graphics-card encoder with a minimum frame size here");

@@ -34,7 +34,7 @@ async function start() {
   const pageSecret = crypto.randomBytes(32).toString("hex");   // who the editor page is, for /api/review/ (QQ, #328): the server gets it in its environment, only this window's requests carry it
   const mainSecret = crypto.randomBytes(32).toString("hex");   // #321: who may make the server send a review sample — this process only, after the streamer's click (never on any page request)
   const env = { ...process.env, PORT: "0", HOST: "127.0.0.1", MONTCLIP_DESKTOP: "1",
-    MONTCLIP_SESSION_TOKEN: token, MONTCLIP_REVIEW_PAGE_SECRET: pageSecret, MONTCLIP_REVIEW_MAIN_SECRET: mainSecret, FABLECUT_DATA_DIR: path.join(app.getPath("userData"), "workspace") };
+    MONTCLIP_SESSION_TOKEN: token, MONTCLIP_REVIEW_PAGE_SECRET: pageSecret, MONTCLIP_REVIEW_MAIN_SECRET: mainSecret, MONTCLIP_DATA_DIR: path.join(app.getPath("userData"), "workspace") };
   delete env.NODE_OPTIONS;
   delete env.NODE_PATH;
   // The server runs only the FFmpeg shipped in resources/ffmpeg once packaged
@@ -57,9 +57,9 @@ async function start() {
     process.env.MONTCLIP_FFMPEG_PACKAGED = "1";
     process.env.MONTCLIP_FFMPEG_DIR = env.MONTCLIP_FFMPEG_DIR;
   }
-  flvImports = require("./flv-import").createFlvImports({ mediaDir: path.join(env.FABLECUT_DATA_DIR, "media") });
+  flvImports = require("./flv-import").createFlvImports({ mediaDir: path.join(env.MONTCLIP_DATA_DIR, "media") });
   // another MontClip (the one in Cindy) editing this data folder: say so, instead of a service that "stopped"
-  const inUse = dataDirInUse(env.FABLECUT_DATA_DIR, require("../server/writer-lock").holder);
+  const inUse = dataDirInUse(env.MONTCLIP_DATA_DIR, require("../server/writer-lock").holder);
   if (inUse) throw inUse;
   worker = utilityProcess.fork(path.join(__dirname, "..", "server", "server.js"), [], { env, stdio: "pipe" });
   worker.once("exit", () => { workerExited = true; });
@@ -105,9 +105,9 @@ async function start() {
   // data dir, nothing else; the page never learns a path. (browser shell: no bridge — the buttons stay disabled / absent)
   const workspaceFile = (src) => {
     let p; try { p = decodeURIComponent(String(src || "").split("?")[0]); } catch { return null; }
-    const [root, rel] = p.startsWith("/exports/") ? [path.join(env.FABLECUT_DATA_DIR, "exports"), p.slice(9)]
-      : p.startsWith("/media/") ? [path.join(env.FABLECUT_DATA_DIR, "media"), p.slice(7)]
-      : p.startsWith("/library/") ? [path.join(env.FABLECUT_DATA_DIR, "library"), p.slice(9)] : [null, null];
+    const [root, rel] = p.startsWith("/exports/") ? [path.join(env.MONTCLIP_DATA_DIR, "exports"), p.slice(9)]
+      : p.startsWith("/media/") ? [path.join(env.MONTCLIP_DATA_DIR, "media"), p.slice(7)]
+      : p.startsWith("/library/") ? [path.join(env.MONTCLIP_DATA_DIR, "library"), p.slice(9)] : [null, null];
     // subfolders are normal (media/archive/a.mp4, library/svg/x.svg); the prefix check below stops ".." escaping
     if (!root || !rel) return null;
     const file = path.normalize(path.join(root, rel));
@@ -179,7 +179,7 @@ async function start() {
         !(url.startsWith("blob:" + origin + "/") || local(url) && new URL(url).pathname.startsWith("/exports/"))) { event.preventDefault(); return; }
     // A plain title and file name in the interface language; this session's export loses its copy once it is saved.
     // one download of an export at a time: a second of the same file while the first is open is cancelled
-    if (!require("./export-downloads").attach(item, { origin, exportsDir: path.join(env.FABLECUT_DATA_DIR, "exports"), language: languageOf(settings.get()), downloadsDir: app.getPath("downloads"),
+    if (!require("./export-downloads").attach(item, { origin, exportsDir: path.join(env.MONTCLIP_DATA_DIR, "exports"), language: languageOf(settings.get()), downloadsDir: app.getPath("downloads"),
       busy: exportDownloads, take: (n) => expectedExports.delete(n),
       onSaved: rememberSavedExport,
       claim: async (n) => { const r = await fetch(origin + "/api/export/claim?name=" + encodeURIComponent(n), { method: "POST", headers: { "X-MontClip-Session": token } }); return r.ok && (await r.json()).fresh === true; },
@@ -405,7 +405,7 @@ async function start() {
     if (st.status !== 200 || st.json.state !== "ready" || !w || st.json.sendToken !== v.token || w.hash !== v.hash) return { ok: false, code: "NOT_READY" };
     /* owner's decision 2026-11-15 (#321 6888246693): nothing is shown before a send; the streamer's own click on the check is the consent —
        a real input this window got in the 2 s before (takeReviewGesture), not a script's call.
-       A request the assistant makes goes only when the permission modes say run for fablecut_review to openrouter.ai (QQ, #347 review
+       A request the assistant makes goes only when the permission modes say run for montclip_review to openrouter.ai (QQ, #347 review
        5909445232): approve-all is the approval card's session choice, not the auto mode; in manual and auto an external step is asked until
        then, and a review send is never asked in a card, so it is NEEDS_CLICK.
        #326: the page's own `assistant` flag is not trusted. This process cannot tell from a page message that the assistant asked (the
@@ -414,7 +414,7 @@ async function start() {
     if (!takeReviewGesture()) return { ok: false, code: "NEEDS_CLICK" };
     if (v.assistant === true) {
       let d = null;
-      try { d = agentPolicy.decide({ sessionId: "review", capability: "fablecut_review", target: { kind: "origin", value: "https://" + require("../server/openrouter-review").HOST }, bytes: Number(w.videoBytes) || 0 }); } catch { }
+      try { d = agentPolicy.decide({ sessionId: "review", capability: "montclip_review", target: { kind: "origin", value: "https://" + require("../server/openrouter-review").HOST }, bytes: Number(w.videoBytes) || 0 }); } catch { }
       if (!d || d.ok !== true || d.action !== "run") return { ok: false, code: "NEEDS_CLICK" };
     }
     reviewSender.permit(id, Number(w.requests) === 2 ? 2 : 1, w.hash);
@@ -585,7 +585,7 @@ async function start() {
     if (process.argv.includes("--sessions-check")) await require("./agent-session-smoke").run(win);
     if (process.argv.includes("--workspace-check")) await require("./workspace-smoke").run(win);
     if (process.argv.includes("--view-check")) await require("./view-smoke").run(win);
-    if (process.argv.includes("--m0")) await require("./m0-smoke").run(win, origin, token, env.FABLECUT_DATA_DIR);
+    if (process.argv.includes("--m0")) await require("./m0-smoke").run(win, origin, token, env.MONTCLIP_DATA_DIR);
     const result = await win.webContents.executeJavaScript(`(async () => {
       const deadline = Date.now() + 15000;
       while ((typeof project === 'undefined' || !project || !project.clips) && Date.now() < deadline)

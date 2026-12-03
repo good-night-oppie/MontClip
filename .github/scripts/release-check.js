@@ -125,7 +125,7 @@ function mcpTools(dir) {
   return new Promise((resolve, reject) => {
     const data = fs.mkdtempSync(path.join(os.tmpdir(), "fablecut-check-"));
     const child = spawn(process.execPath, [path.join(dir, "server", "mcp-server.js")], {
-      cwd: dir, env: { ...process.env, FABLECUT_DATA_DIR: data, FABLECUT_NO_FS_WATCH: "1" }, stdio: ["pipe", "pipe", "pipe"],
+      cwd: dir, env: { ...process.env, MONTCLIP_DATA_DIR: data, MONTCLIP_NO_FS_WATCH: "1" }, stdio: ["pipe", "pipe", "pipe"],
     });
     let buf = "", err = "";
     const done = (fn, v) => { clearTimeout(timer); child.kill(); try { fs.rmSync(data, { recursive: true, force: true }); } catch { } fn(v); };

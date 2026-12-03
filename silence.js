@@ -1,7 +1,7 @@
 /* MontClip silence — find the quiet stretches between phrases and cut them
    out. Zero dependencies; loaded by the editor as a plain script (global
    `MontClipSilence`) and required by the MCP server, so the inspector's
-   Silence section and `fablecut_silence` find the same spans and cut them
+   Silence section and `montclip_silence` find the same spans and cut them
    with the same `extract` ops.
 
    Sound comes from ducking.js (rmsEnvelope → activeRegions → mergeRegions,

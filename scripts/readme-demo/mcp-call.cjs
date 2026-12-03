@@ -2,7 +2,7 @@
 // Runs MCP tools/call requests one after another against MontClip's mcp-server.js over stdio.
 // Fails closed: the first call that errors stops the run with a non-zero exit, and no later call is sent.
 //   exit 2 = a JSON-RPC error or a result with isError
-//   exit 3 = fablecut_export answered without its "Checks passed" line (MontClip reports a failed export as text)
+//   exit 3 = montclip_export answered without its "Checks passed" line (MontClip reports a failed export as text)
 //   exit 4 = the MCP server exited or closed its output before answering
 //   exit 5 = (gated runs) before a tool request, the server did not serve this run's proof
 //   exit 6 = (gated runs) before a tool request, the session had been marked as no longer trusted
@@ -53,7 +53,7 @@ const rpc = (method, params) => new Promise((r) => { const i = ++id; pend[i] = r
     console.log(content.map((x) => (x.type === 'text' ? x.text : `[${x.type} ${(x.data || '').length}b]`)).join('\n').slice(0, 2500));
     if (r.error) die(2, `${c.name}: JSON-RPC error ${JSON.stringify(r.error)}`);
     if (r.result && r.result.isError) die(2, `${c.name}: tool reported isError`);
-    if (c.name === 'fablecut_export' && !/^Checks passed:/m.test(text)) die(3, 'fablecut_export: no "Checks passed" line, so the export did not succeed');
+    if (c.name === 'montclip_export' && !/^Checks passed:/m.test(text)) die(3, 'montclip_export: no "Checks passed" line, so the export did not succeed');
     if (c.saveImage) {
       const im = content.find((x) => x.type === 'image');
       if (!im) die(2, `${c.name}: expected an image to save to ${c.saveImage}, got none`);

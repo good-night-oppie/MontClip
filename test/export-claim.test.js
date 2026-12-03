@@ -18,14 +18,14 @@ test("an older file in exports/, an unknown name or a path is not fresh", async 
   const dir = makeDataDir(t);
   fs.mkdirSync(path.join(dir, "exports"), { recursive: true });
   fs.writeFileSync(path.join(dir, "exports", "older.mp4"), "v");
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   for (const name of ["older.mp4", "nothing.mp4", "../project.json", ""]) assert.deepEqual(await claim(base, name), { fresh: false }, name);
   assert.equal((await fetch(base + "/api/export/claim?name=older.mp4")).status, 405, "POST only");
 });
 
 test("a file this session exported is fresh exactly once", async (t) => {
   const dir = makeDataDir(t);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const h264 = await (await fetch(base + "/api/export/h264")).json();
   if (!h264.encoder) return t.skip("no H.264 encoder on this machine: " + h264.reason);
   if (!h264.encoders.some((e) => !D.ENCODERS[e]?.min)) return t.skip("only a graphics-card encoder with a minimum frame size here");

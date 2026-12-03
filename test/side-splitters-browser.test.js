@@ -27,7 +27,7 @@ const LAYOUT = `(() => {
 
 test("the two side edges can be dragged, each on its own; the edge above the timeline as before (#270)", { skip, timeout: 180000 }, async (t) => {
   const dir = makeDataDir(t, seedProject({ media: [], clips: [{ id: "c_t", kind: "text", mediaId: null, track: "V1", start: 0, duration: 8, props: { text: "synthetic" } }] }));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   await withPage({ browser, url: base + "/", width: 1600, height: 900, settleMs: 1500 }, async ({ evaluate, send }) => {
     const layout = () => evaluate(LAYOUT);
     const mouse = (type, x, y, more = {}) => send("Input.dispatchMouseEvent", { type, x, y, ...more });
@@ -186,7 +186,7 @@ test("the two side edges can be dragged, each on its own; the edge above the tim
 
 test("narrow windows: no side edge where a panel is hidden (#270)", { skip, timeout: 120000 }, async (t) => {
   const dir = makeDataDir(t, seedProject({ media: [], clips: [] }));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   await withPage({ browser, url: base + "/", width: 1000, height: 800, settleMs: 1500 }, async ({ evaluate }) => {
     const shown = await evaluate(`["splitBinMonitor", "splitMonitorInspector"].map((id) => { const e = document.getElementById(id); return e ? e.getBoundingClientRect().width > 0 : null; })`);
     assert.deepEqual(shown, [false, false], "at 1000 px the media panel is hidden and the window sets the two columns: the edges are there but not shown");
@@ -197,7 +197,7 @@ test("narrow windows: no side edge where a panel is hidden (#270)", { skip, time
 // timeline grow by itself after an update; (2) the side edges tell a screen reader how far they go.
 test("after an update an older stored timeline height does not grow the timeline; the edges say their range (#270, #354)", { skip, timeout: 120000 }, async (t) => {
   const dir = makeDataDir(t, seedProject({ media: [], clips: [] }));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   await withPage({ browser, url: base + "/", width: 1600, height: 900, settleMs: 1500 }, async ({ evaluate, send }) => {
     const layout = () => evaluate(LAYOUT);
     const reload = async () => {
@@ -233,7 +233,7 @@ test("after an update an older stored timeline height does not grow the timeline
 // to stays stored, and the window growing back shows it again. Only her own drag changes it.
 test("a smaller window holds the panels to what fits but keeps the width she chose; growing back shows it again (#270, #354)", { skip, timeout: 150000 }, async (t) => {
   const dir = makeDataDir(t, seedProject({ media: [], clips: [] }));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   await withPage({ browser, url: base + "/", width: 1600, height: 900, settleMs: 1500 }, async ({ evaluate, send }) => {
     const layout = () => evaluate(LAYOUT);
     const mouse = (type, x, y, more = {}) => send("Input.dispatchMouseEvent", { type, x, y, ...more });
@@ -291,7 +291,7 @@ test("a smaller window holds the panels to what fits but keeps the width she cho
 // in a smaller window the shown width is not hers (spec v4, items 11–12). The edge above the timeline the same way.
 test("a click on an edge without moving it keeps the stored width; so does the window losing focus (#270, #354)", { skip, timeout: 150000 }, async (t) => {
   const dir = makeDataDir(t, seedProject({ media: [], clips: [] }));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   await withPage({ browser, url: base + "/", width: 1600, height: 900, settleMs: 1500 }, async ({ evaluate, send }) => {
     const layout = () => evaluate(LAYOUT);
     const mouse = (type, x, y, more = {}) => send("Input.dispatchMouseEvent", { type, x, y, ...more });
@@ -359,7 +359,7 @@ test("a click on an edge without moving it keeps the stored width; so does the w
 // JJ's spec v3 item 7, DD on #354 (4), PG: an edge that has the focus, or is being dragged, does not start playback on Space
 test("Space on a focused or dragged side edge does not start playback (#270, #354)", { skip, timeout: 120000 }, async (t) => {
   const dir = makeDataDir(t, seedProject({ media: [], clips: [{ id: "c_t", kind: "text", mediaId: null, track: "V1", start: 0, duration: 8, props: { text: "synthetic" } }] }));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   await withPage({ browser, url: base + "/", width: 1600, height: 900, settleMs: 1500 }, async ({ evaluate, send }) => {
     for (const until = Date.now() + 20000; Date.now() < until;) {
       if (await evaluate(`document.readyState === "complete" && document.querySelectorAll(".track-head").length > 0`)) break;

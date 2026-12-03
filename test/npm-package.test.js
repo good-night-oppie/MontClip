@@ -45,15 +45,15 @@ test("installed under node_modules, the data folder defaults to ~/FableCut", (t)
   fs.copyFileSync(path.join(ROOT, "server/paths.js"), path.join(app, "server/paths.js"));
   const home = path.join(tmp, "home");
   const env = { ...process.env, HOME: home, USERPROFILE: home };
-  delete env.FABLECUT_DATA_DIR;
+  delete env.MONTCLIP_DATA_DIR;
   const probe = "process.stdout.write(require(process.argv[1]).DATA_DIR)";
 
   const installed = run(["-e", probe, path.join(app, "server/paths.js")], { env });
   assert.equal(installed.stdout, path.join(home, "FableCut"));
 
   const overridden = run(["-e", probe, path.join(app, "server/paths.js")],
-    { env: { ...env, FABLECUT_DATA_DIR: path.join(tmp, "elsewhere") } });
-  assert.equal(overridden.stdout, path.join(tmp, "elsewhere"), "FABLECUT_DATA_DIR still wins");
+    { env: { ...env, MONTCLIP_DATA_DIR: path.join(tmp, "elsewhere") } });
+  assert.equal(overridden.stdout, path.join(tmp, "elsewhere"), "MONTCLIP_DATA_DIR still wins");
 
   const clone = run(["-e", probe, path.join(ROOT, "server/paths.js")], { env });
   assert.equal(clone.stdout, ROOT, "a clone keeps its data beside the code");

@@ -1,5 +1,5 @@
 /* #375 (#370 fact list row 6; PG 6937788935). (1) "Import from a URL" is refused wherever the desktop app is the engine —
-   the server's /api/import-url and MCP's fablecut_import_media answer NETWORK_DISABLED by the same judgment
+   the server's /api/import-url and MCP's montclip_import_media answer NETWORK_DISABLED by the same judgment
    (server/url-import-policy.js). (2) Embedded in Cindy, the assistant's URL import asks the streamer first on her editor
    window, 「下载」 / 「不要」: no answer, 「不要」 or no editor → nothing is downloaded, and a 「不要」 is never asked again.
    "Nothing is downloaded" is counted, not assumed: the URL points at a stand-in on 127.0.0.1 that counts every TCP
@@ -51,19 +51,19 @@ test("#375: the desktop app is the engine when this process is it, or when a liv
   assert.ok(/UrlImportPolicy\.urlImportRefusal\(/.test(route.slice(0, 400)), "the server route asks the same function first");
 });
 
-test("#375 (1): MCP fablecut_import_media on the desktop app's data folder → NETWORK_DISABLED, and no connection is made", async (t) => {
+test("#375 (1): MCP montclip_import_media on the desktop app's data folder → NETWORK_DISABLED, and no connection is made", async (t) => {
   const site = await standIn(t);
   const dir = makeDataDir(t);
   lock(dir, "desktop");
-  const mcp = startMcp(t, dir, { FABLECUT_TEST_IMPORT_ALLOW_PRIVATE: "1" });
+  const mcp = startMcp(t, dir, { MONTCLIP_TEST_IMPORT_ALLOW_PRIVATE: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const r = await mcp.callTool("fablecut_import_media", { path: site.url() });
+  const r = await mcp.callTool("montclip_import_media", { path: site.url() });
   assert.equal(r.isError, true);
   assert.match(r.text, /^(Error: )?NETWORK_DISABLED: /);
   assert.equal(site.hits(), 0, "nothing reached the site");
   // the same call on a plain server's folder does reach it (the stand-in closes it, so the import fails after connecting)
   lock(dir, "server");
-  const r2 = await mcp.callTool("fablecut_import_media", { path: site.url() });
+  const r2 = await mcp.callTool("montclip_import_media", { path: site.url() });
   assert.equal(r2.isError, true);
   assert.doesNotMatch(r2.text, /NETWORK_DISABLED/);
   assert.ok(site.hits() >= 1, "the control reached the site: " + site.hits());
@@ -76,9 +76,9 @@ async function engine(t) {
   const token = hex(), port = await freePort(), dir = makeDataDir(t);
   const child = spawn(process.execPath, [path.join(ROOT, "server/server.js")], {
     cwd: ROOT, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", FABLECUT_DATA_DIR: dir, FABLECUT_NO_FS_WATCH: "1",
-      FABLECUT_CHROME: path.join(dir, "no-such-browser"), MONTCLIP_DESKTOP: "", MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: token,
-      FABLECUT_TEST_IMPORT_ALLOW_PRIVATE: "1" },
+    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_FS_WATCH: "1",
+      MONTCLIP_CHROME: path.join(dir, "no-such-browser"), MONTCLIP_DESKTOP: "", MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: token,
+      MONTCLIP_TEST_IMPORT_ALLOW_PRIVATE: "1" },
   });
   child.stdout.resume(); child.stderr.resume();
   const exited = new Promise((r) => child.on("exit", r));
@@ -132,11 +132,11 @@ test("#375 (2): embedded in Cindy — no editor, 「不要」 → nothing downlo
   const site = await standIn(t);
   const e = await engine(t);
   // the Cindy plugin's worker: each call carries its task's session (QQ 5934907626: without one, no card at all)
-  const worker = startHostWorker(t, e.dir, { FABLECUT_PORT: String(e.port), MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: e.token, FABLECUT_TEST_IMPORT_ALLOW_PRIVATE: "1" });
+  const worker = startHostWorker(t, e.dir, { MONTCLIP_PORT: String(e.port), MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: e.token, MONTCLIP_TEST_IMPORT_ALLOW_PRIVATE: "1" });
   const mcp = { callTool: (name, args) => worker.callTool(name, args, "task-A") };
 
   // no editor window: the question cannot be shown, nothing goes
-  const none = await mcp.callTool("fablecut_import_media", { path: site.url("a.mp4") });
+  const none = await mcp.callTool("montclip_import_media", { path: site.url("a.mp4") });
   assert.equal(none.isError, true); assert.match(none.text, /EDITOR_NOT_READY/); assert.match(none.text, /nothing was downloaded/);
   assert.equal(site.hits(), 0);
 
@@ -147,26 +147,26 @@ test("#375 (2): embedded in Cindy — no editor, 「不要」 → nothing downlo
   await other.ready();
 
   // a call with no task (session) is refused before any card: no window is asked, nothing goes
-  const noTask = await worker.callTool("fablecut_import_media", { path: site.url("a.mp4") });
+  const noTask = await worker.callTool("montclip_import_media", { path: site.url("a.mp4") });
   assert.equal(noTask.isError, true); assert.match(noTask.text, /SESSION_REQUIRED/); assert.match(noTask.text, /nothing was downloaded/);
   assert.equal(page.seen.length + other.seen.length, 0, "no card anywhere");
   assert.equal(site.hits(), 0);
-  const no = await mcp.callTool("fablecut_import_media", { path: site.url("b.mp4") });
+  const no = await mcp.callTool("montclip_import_media", { path: site.url("b.mp4") });
   assert.equal(no.isError, true); assert.match(no.text, /^(Error: )?IMPORT_URL_DECLINED: /); assert.match(no.text, /127\.0\.0\.1/);
   assert.equal(site.hits(), 0, "「不要」: nothing reached the site");
   assert.equal(page.seen.length, 1);
   assert.deepEqual([page.seen[0].kind, page.seen[0].importUrl.host], ["importurl", "127.0.0.1"], "the card shows the site's name");
-  const again = await mcp.callTool("fablecut_import_media", { path: site.url("b.mp4") });
+  const again = await mcp.callTool("montclip_import_media", { path: site.url("b.mp4") });
   assert.match(again.text, /^(Error: )?IMPORT_URL_DECLINED: /);
   assert.equal(page.seen.length, 1, "a 「不要」 is not asked again (no retry)");
   assert.equal(site.hits(), 0);
 
   // 「下载」: the download starts (the stand-in closes it, so it fails after connecting); the yes holds for that URL
-  const yes = await mcp.callTool("fablecut_import_media", { path: site.url("c.mp4") });
+  const yes = await mcp.callTool("montclip_import_media", { path: site.url("c.mp4") });
   assert.doesNotMatch(yes.text, /IMPORT_URL_DECLINED|NETWORK_DISABLED/);
   assert.ok(site.hits() >= 1, "after 「下载」 the site was reached: " + site.hits());
   assert.equal(page.seen.length, 2);
-  await mcp.callTool("fablecut_import_media", { path: site.url("c.mp4") });
+  await mcp.callTool("montclip_import_media", { path: site.url("c.mp4") });
   assert.equal(page.seen.length, 2, "the same URL is not asked twice once she said yes");
   // a URL the streamer pastes herself (「+ URL」, the page's own request): no card, it goes as before
   const before = site.hits();

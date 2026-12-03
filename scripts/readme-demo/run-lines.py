@@ -4,7 +4,7 @@
 Usage: run-lines.py PASS1_DIR OUT_JS
 
 demo.html shows a few "terminal" lines in acts 2 and 4. They are not typed in by hand: this script reads
-m1.out.txt (import + contact sheet), m2.out.txt (fablecut_get_project), m3.json / m3.out.txt (fablecut_export)
+m1.out.txt (import + contact sheet), m2.out.txt (montclip_get_project), m3.json / m3.out.txt (montclip_export)
 from this run and writes `window.RUN = {...}` with the exact text MontClip returned. Only file names are kept,
 never directories, and the "Served at http://..." line is dropped. Exits non-zero if anything is missing or if
 a path, URL or address would get into the page. Refuses to overwrite OUT_JS.
@@ -34,7 +34,7 @@ moments = [s.strip() for s in sheet.group(2).split(",")]
 frame_at = need(r"Frame at ([\d.]+s) of ", m1, "frame at t").group(1)
 
 # m2: the compact project view, verbatim lines.
-proj = need(r"## fablecut_get_project ok\n(\"[^\n]*\")\s+(\d+x\d+@\d+)\s+(rev:\d+)", m2, "project header")
+proj = need(r"## montclip_get_project ok\n(\"[^\n]*\")\s+(\d+x\d+@\d+)\s+(rev:\d+)", m2, "project header")
 media_line = need(r"^  m_\w+ (video \"[^\"]+\" .*?)(?: uses:\d+)?$", m2, "media line", re.M).group(1)
 n_clips = need(r"^CLIPS \((\d+)\)", m2, "clip count", re.M).group(1)
 

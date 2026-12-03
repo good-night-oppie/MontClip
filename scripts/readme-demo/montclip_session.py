@@ -9,7 +9,7 @@ polling cannot prove a negative, so that case is a stated limit, not a guarantee
 subreaper, so descendants that double-fork stay in its process tree.
 
 - fresh_dir(): the work directory must not exist yet, or be an empty real directory (no symlink).
-- Session: starts `node server/server.js` (HOST=127.0.0.1) with its own FABLECUT_DATA_DIR, then before any request:
+- Session: starts `node server/server.js` (HOST=127.0.0.1) with its own MONTCLIP_DATA_DIR, then before any request:
   (1) the socket listening on the port must be one the server process holds (/proc inode check), and
   (2) the server must serve a random proof file written into this run's data directory (authentication of
       this run's service, not just "something answers 200"). The proof stays for the whole session and
@@ -162,8 +162,8 @@ class Session:
         self.port = str(_free_port())
         ext = self.work / "external-ffmpeg.json"
         ext.write_text(json.dumps({"version": 1, "path": os.environ.get("EXTERNAL_FFMPEG", "/usr/bin/ffmpeg")}))
-        self.env = {**os.environ, "FABLECUT_DATA_DIR": str(self.data), "FABLECUT_PORT": self.port, "PORT": self.port,
-                    "HOST": "127.0.0.1", "FABLECUT_NO_AUTOSTART": "1", "MONTCLIP_SRC": str(self.src),
+        self.env = {**os.environ, "MONTCLIP_DATA_DIR": str(self.data), "MONTCLIP_PORT": self.port, "PORT": self.port,
+                    "HOST": "127.0.0.1", "MONTCLIP_NO_AUTOSTART": "1", "MONTCLIP_SRC": str(self.src),
                     "MONTCLIP_EXTERNAL_FFMPEG_SETTINGS": str(ext)}
         self.log = self.work / "server.log"
         self.srv = subprocess.Popen(["node", "server/server.js"], cwd=self.src, env=self.env,
@@ -289,10 +289,10 @@ class Session:
 
     # ---- our own editor tab ------------------------------------------------------------------------------
     def open_editor(self, chrome=None, timeout=90):
-        exe = chrome or os.environ.get("FABLECUT_CHROME") or next(
+        exe = chrome or os.environ.get("MONTCLIP_CHROME") or next(
             (c for c in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser") if os.path.exists(c)), None)
         if not exe:
-            raise SystemExit(f"{self.label}: no Chrome/Chromium found to open our own editor tab (set FABLECUT_CHROME)")
+            raise SystemExit(f"{self.label}: no Chrome/Chromium found to open our own editor tab (set MONTCLIP_CHROME)")
         self.assert_owned()
         profile = self.work / "editor-profile"
         profile.mkdir()

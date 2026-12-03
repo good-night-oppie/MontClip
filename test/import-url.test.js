@@ -1,5 +1,5 @@
 /* import-url.js: SSRF guards and the download-to-disk path used by
-   /api/import-url and fablecut_import_media. Happy-path download uses a local
+   /api/import-url and montclip_import_media. Happy-path download uses a local
    HTTP server with allowLoopback (127.0.0.1 only) — production callers never
    pass that flag. */
 "use strict";

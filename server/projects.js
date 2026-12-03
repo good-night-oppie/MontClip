@@ -97,7 +97,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     try { const id = readJSON(INDEX).active; return exists(id) ? id : null; } catch { return null; }
   }
   const mustExist = (id) => {
-    if (!exists(id)) throw new Error(`no project ${JSON.stringify(id)} (fablecut_projects {action:"list"} lists them)`);
+    if (!exists(id)) throw new Error(`no project ${JSON.stringify(id)} (montclip_projects {action:"list"} lists them)`);
   };
   /* The document of a project: ./project.json for the open one. */
   const readDoc = (id) => (id === activeId() ? readRoot() : readJSON(docFile(id)));

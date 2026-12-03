@@ -26,7 +26,7 @@ python examples/auto-captions/auto_captions.py \
   --output captions.json
 ```
 
-The output contains a `clips` array. Add those clips to an existing `project.json` with the MCP `fablecut_patch_project` tool, or merge them into the project document before using `PUT /api/project`.
+The output contains a `clips` array. Add those clips to an existing `project.json` with the MCP `montclip_patch_project` tool, or merge them into the project document before using `PUT /api/project`.
 
 ```json
 {"ops":[{"op":"addClip","clip":{"kind":"text","track":"V3","start":0,"duration":1.2,"props":{"text":"Welcome to MontClip","textAnim":"karaoke","wordRate":0.2}}}]}

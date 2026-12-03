@@ -1,7 +1,7 @@
 'use strict';
 /* MC-14 / MC-15 / MC-11 (JJ's Dev Spec, 2026-11-07, sha256 94d1468e…): a timeline that used multi-GB recordings exported with
    that clip's sound silent (−91 dB), and the export check said "Checks passed −13.6 LUFS". Exports that used a large FLAC
-   (fablecut_denoise) crashed the export page and the shared engine restarted. A 16 s caption read the whole 2 h file.
+   (montclip_denoise) crashed the export page and the shared engine restarted. A 16 s caption read the whole 2 h file.
    What must hold (JJ: 「结果必须正确」):
      1. the mix reads only the part of each file a clip plays — never the whole file in the page;
      2. a sound that can't be read is never silence: the export stops, says which clip (第 N 段), and leaves no file;
@@ -184,7 +184,7 @@ test('reading only the used span: 16 s of a 2-hour file decodes about 16 s (byte
   fs.mkdirSync(path.join(dir, 'media'), { recursive: true });
   const long = path.join(dir, 'media', 'two-hours.mka');
   execFileSync(FF.path('ffmpeg'), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=440:r=8000:d=7200', '-c:a', 'flac', long]);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1' });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
   const r = await fetch(base + '/api/audio-window?src=/media/two-hours.mka&from=3600&to=3616');
   a.equal(r.status, 200);
   const bytes = (await r.arrayBuffer()).byteLength, want = 16 * 48000 * 4;   // 16 s, mono, f32
@@ -216,9 +216,9 @@ test('MC-11: captions for 16 s of a 2-hour file read that part only (ffmpeg -ss 
 
 test('MC-15: an export page that crashes ends its own job with a reason; the engine stays, the queue takes the next one', async (t) => {
   const { createExportJobs } = require('../server/export-jobs');
-  const saved = process.env.FABLECUT_CHROME;
-  process.env.FABLECUT_CHROME = process.execPath;   // "a browser" that exits at once: node refuses Chrome's flags
-  t.after(() => { if (saved == null) delete process.env.FABLECUT_CHROME; else process.env.FABLECUT_CHROME = saved; });
+  const saved = process.env.MONTCLIP_CHROME;
+  process.env.MONTCLIP_CHROME = process.execPath;   // "a browser" that exits at once: node refuses Chrome's flags
+  t.after(() => { if (saved == null) delete process.env.MONTCLIP_CHROME; else process.env.MONTCLIP_CHROME = saved; });
   const jobs = createExportJobs({ url: (id) => 'http://127.0.0.1:1/?exportJob=' + id, broadcast() {}, editors: () => 0 });
   const pid = process.pid;
   const j = jobs.request({ kind: 'export', where: 'headless' });
@@ -238,9 +238,9 @@ test('MC-15: an export page that crashes ends its own job with a reason; the eng
    sessions (server.js cleanupExport → export-cleanup.js stopSessions), which kills ffmpeg and deletes the .part. */
 test('MC-15: a crashed export page\'s half-written file is deleted (onEnd → cleanupExport → stopSessions removes the .part)', async (t) => {
   const { createExportJobs } = require('../server/export-jobs'), { stopSessions } = require('../server/export-cleanup');
-  const saved = process.env.FABLECUT_CHROME;
-  process.env.FABLECUT_CHROME = process.execPath;
-  t.after(() => { if (saved == null) delete process.env.FABLECUT_CHROME; else process.env.FABLECUT_CHROME = saved; });
+  const saved = process.env.MONTCLIP_CHROME;
+  process.env.MONTCLIP_CHROME = process.execPath;
+  t.after(() => { if (saved == null) delete process.env.MONTCLIP_CHROME; else process.env.MONTCLIP_CHROME = saved; });
   const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'mc15-')), part = path.join(dir, 'clip.part.mp4');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(part, Buffer.alloc(4096));

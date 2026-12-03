@@ -52,10 +52,10 @@ test('production REST upload and reprepare preserve gap code and original; never
  }
 });
 test('production MCP copied original remains but a big break cannot register media without the yes',async()=>{
- const source=fs.readFileSync(path.join(root,'server/mcp-server.js'),'utf8'),start=source.indexOf('    case "fablecut_import_media": {'),end=source.indexOf('\n    case ',start+10);
+ const source=fs.readFileSync(path.join(root,'server/mcp-server.js'),'utf8'),start=source.indexOf('    case "montclip_import_media": {'),end=source.indexOf('\n    case ',start+10);
  const w=world(),original=path.resolve('source.flv');w.files.set(original,Buffer.from('original'));
  const context={...w,MediaLib:require('../media-lib'),args:{path:original},fs:w.fakeFs,path,MEDIA_DIR:path.resolve('media'),KIND_BY_EXT:{'.flv':'video'},Delivery:require('../delivery'),uid:()=> 'id',ffprobeDuration:()=>1,probeFile:async()=>({}),infoForEntry:()=>({}),lastReadRevision:0,readProject:()=>({media:[],revision:0}),writeProject(){w.calls.register++;}};
- vm.createContext(context);await assert.rejects(vm.runInContext('(async()=>{switch("fablecut_import_media"){'+source.slice(start,end)+'}})()',context),{code:'FLV_TIMELINE_GAP'});
+ vm.createContext(context);await assert.rejects(vm.runInContext('(async()=>{switch("montclip_import_media"){'+source.slice(start,end)+'}})()',context),{code:'FLV_TIMELINE_GAP'});
  assert.equal(w.calls.copies,1);assert.equal(w.calls.register,0);assert.equal(w.calls.encode,0);assert.equal(w.files.get(original).toString(),'original');assert.equal(w.files.size,2);
 });
 test('production URL receiver rejects a .flv filename before storing the response',async()=>{

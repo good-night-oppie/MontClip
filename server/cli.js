@@ -6,7 +6,7 @@
      fablecut mcp      run the MCP server on stdio (what agents launch)
 
    Installed from npm, the user's work lives in ~/FableCut (see paths.js), so
-   an update never touches it. FABLECUT_DATA_DIR still overrides.
+   an update never touches it. MONTCLIP_DATA_DIR still overrides.
    ═══════════════════════════════════════════════════════════════════════════ */
 "use strict";
 

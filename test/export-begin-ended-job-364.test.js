@@ -69,7 +69,7 @@ test("a job that ends while begin prechecks: begin answers 409 and its own .part
     const dir = makeDataDir(t);
     const files = seed(dir, "owner-ended");
     // the "browser" is node itself: it refuses Chrome's switches and exits at once, so the job ends as a crashed page
-    const base = await launch(t, dir, token, { MONTCLIP_TEST_BEGIN_DELAY_MS: "1500", FABLECUT_CHROME: process.execPath });
+    const base = await launch(t, dir, token, { MONTCLIP_TEST_BEGIN_DELAY_MS: "1500", MONTCLIP_CHROME: process.execPath });
     const job = await post(base, token, "/api/export/request", { where: "headless" });
     assert.equal(job.status, 200, JSON.stringify(job.body));
     const pending = begin(base, token, "owner-ended", job.body.id);   // its precheck is held 1.5 s

@@ -19,8 +19,8 @@ async function launch(t, env, ready) {
   const port = await freePort();
   const child = spawn(process.execPath, [path.join(ROOT, "server/server.js")], {
     cwd: ROOT, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", FABLECUT_DATA_DIR: makeDataDir(t),
-      FABLECUT_NO_FS_WATCH: "1", NODE_DEBUG: "", MONTCLIP_DESKTOP: "", MONTCLIP_HOST: "", MONTCLIP_EMBED_TOKEN: "", ...env },
+    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", MONTCLIP_DATA_DIR: makeDataDir(t),
+      MONTCLIP_NO_FS_WATCH: "1", NODE_DEBUG: "", MONTCLIP_DESKTOP: "", MONTCLIP_HOST: "", MONTCLIP_EMBED_TOKEN: "", ...env },
   });
   let log = "", exit = null;
   child.stdout.on("data", (c) => { log += c; });
@@ -219,7 +219,7 @@ test("embed helpers: constant-time comparison never throws, cookie parsing takes
 
 test("not embedded: ?token=, cookies and session headers change nothing (desktop / web behaviour as before)", async (t) => {
   for (const env of [{}, { MONTCLIP_HOST: "web", MONTCLIP_EMBED_TOKEN: hex() }, { MONTCLIP_EMBED_TOKEN: hex() }]) {
-    const srv = await startServer(t, makeDataDir(t), { FABLECUT_NO_FS_WATCH: "1", MONTCLIP_DESKTOP: "", MONTCLIP_HOST: "", ...env });
+    const srv = await startServer(t, makeDataDir(t), { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_DESKTOP: "", MONTCLIP_HOST: "", ...env });
     const token = env.MONTCLIP_EMBED_TOKEN || hex();
     assert.equal((await fetch(srv.base + "/api/project")).status, 200);
     const page = await fetch(srv.base + `/?token=${token}`, { redirect: "manual" });
@@ -239,12 +239,12 @@ test("mcp-server.js sends X-MontClip-Session to an embedded engine", async (t) =
       const m = require(${JSON.stringify(path.join(ROOT, "server/mcp-server.js"))});
       (async () => {
         const up = await m.ensureUIServer();
-        const v = await m.callTool("fablecut_versions", {});
+        const v = await m.callTool("montclip_versions", {});
         process.stdout.write(JSON.stringify({ up, v }));
       })().catch((e) => { process.stdout.write(JSON.stringify({ error: String(e && e.message || e) })); });`], {
       cwd: ROOT, stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, FABLECUT_PORT: String(s.port), HOST: "127.0.0.1", FABLECUT_DATA_DIR: makeDataDir(t),
-        FABLECUT_NO_AUTOSTART: "1", MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: s.token },
+      env: { ...process.env, MONTCLIP_PORT: String(s.port), HOST: "127.0.0.1", MONTCLIP_DATA_DIR: makeDataDir(t),
+        MONTCLIP_NO_AUTOSTART: "1", MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: s.token },
     });
     let out = "", err = "";
     child.stdout.on("data", (c) => { out += c; });

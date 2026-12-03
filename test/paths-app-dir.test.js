@@ -7,9 +7,9 @@ const ROOT = path.join(__dirname, "..");
 const P = require("../server/paths");
 
 test("the data folders stay in the repository root, not in server/", () => {
-  const env = process.env.FABLECUT_DATA_DIR;
+  const env = process.env.MONTCLIP_DATA_DIR;
   a.equal(P.APP_DIR, ROOT, "APP_DIR is the repository root");
-  if (!env) a.equal(P.DATA_DIR, ROOT, "without FABLECUT_DATA_DIR the clone keeps its data beside the code");
+  if (!env) a.equal(P.DATA_DIR, ROOT, "without MONTCLIP_DATA_DIR the clone keeps its data beside the code");
   for (const d of [P.MEDIA_DIR, P.EXPORTS_DIR, P.LIBRARY_DIR, P.ANALYSIS_DIR]) {
     a.equal(path.dirname(d) === ROOT || d.startsWith(ROOT + path.sep), true, d + " is under the repository root");
     a.equal(d.startsWith(path.join(ROOT, "server") + path.sep), false, d + " is not inside server/");

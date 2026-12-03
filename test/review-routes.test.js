@@ -19,7 +19,7 @@ const skip = HAS_FFMPEG ? false : "needs ffmpeg";
 const PAGE_SECRET = "a1b2c3d4".repeat(8);   // what the Electron main process hands the server at start and adds to the editor window's own requests
 const MAIN_SECRET = "e5f6a7b8".repeat(8);   // what only the main process itself sends, after the streamer's click
 const srvEnv = (more = {}) => ({ MONTCLIP_REVIEW_PAGE_SECRET: PAGE_SECRET, MONTCLIP_REVIEW_MAIN_SECRET: MAIN_SECRET,
-  FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: "no-such-browser", ...more });
+  MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: "no-such-browser", ...more });
 /* The editor page is the Electron window: the main process adds the page secret to its own requests to /api/review/ (it never travels over HTTP to anyone else,
    and a header like Origin proves nothing: a local process can write any header). */
 const PAGE = { "Sec-Fetch-Site": "same-origin", Origin: "http://localhost", "X-MontClip-Page": PAGE_SECRET };
@@ -194,7 +194,7 @@ test("the review answers only to this computer: a connection through the machine
   /* startServer pins HOST to 127.0.0.1, so this one is started by hand, listening on every address */
   const { spawn } = require("node:child_process");
   const port = 41000 + Math.floor(Math.random() * 2000);
-  const child = spawn(process.execPath, [path.join(__dirname, "..", "server", "server.js")], { env: { ...process.env, ...srvEnv(), PORT: String(port), HOST: "0.0.0.0", FABLECUT_DATA_DIR: dir }, stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, [path.join(__dirname, "..", "server", "server.js")], { env: { ...process.env, ...srvEnv(), PORT: String(port), HOST: "0.0.0.0", MONTCLIP_DATA_DIR: dir }, stdio: "ignore", windowsHide: true });
   t.after(() => { try { child.kill(); } catch { } });
   for (let i = 0; i < 60; i++) { try { if ((await fetch("http://127.0.0.1:" + port + "/api/export/ffmpeg")).status === 200) break; } catch { } await new Promise((r) => setTimeout(r, 250)); }
   /* fetch cannot set Host; http can */
@@ -209,9 +209,9 @@ test("the 60 s gate: an agent's full export of more than a minute is refused unt
   const dir = makeDataDir(t, seedProject({ revision: 2, media: [{ id: "m_a", name: "a.mp4", kind: "video", src: "/media/a.mp4", duration: 200 }],
     clips: [{ id: "c_a", mediaId: "m_a", kind: "video", track: "V1", start: 0, in: 0, duration: 90 }] }));
   const { port } = await startServer(t, dir, srvEnv());
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const run = async (args) => { try { const r = await mcp.callTool("fablecut_export", { wait: false, where: "tab", ...args }); return String(r && (r.text || JSON.stringify(r))); } catch (e) { return String(e.message || e); } };
+  const run = async (args) => { try { const r = await mcp.callTool("montclip_export", { wait: false, where: "tab", ...args }); return String(r && (r.text || JSON.stringify(r))); } catch (e) { return String(e.message || e); } };
   const refused = await run({});
   assert.match(refused, /has not passed a video check over its whole length/, refused);
   assert.match(await run({ range: "entire" }), /has not passed a video check/);
@@ -297,13 +297,13 @@ test("#369: a new server run draws a new key; the key of the run before counts f
   assert.equal((await call(base, "POST", "/api/review/prepare", { start: 1, end: 3, send: true }, { "X-MontClip-Mcp": old })).body.code, "CLICK_REQUIRED");
 });
 
-test("#369 (Deja): the right key is an agent — the real MCP client (mcp-server.js) reads it from the data folder and its fablecut_review check gets past the click check; with the key file gone it is read like the page", { skip, timeout: 120_000 }, async (t) => {
+test("#369 (Deja): the right key is an agent — the real MCP client (mcp-server.js) reads it from the data folder and its montclip_review check gets past the click check; with the key file gone it is read like the page", { skip, timeout: 120_000 }, async (t) => {
   const { startMcp } = require("./helpers");
   const dir = makeDataDir(t, seedProject({ revision: 3 }));
   const { port } = await startServer(t, dir, srvEnv());
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const run = async (args) => { try { const r = await mcp.callTool("fablecut_review", args); return String(r && (r.text || JSON.stringify(r))); } catch (e) { return String(e.message || e); } };
+  const run = async (args) => { try { const r = await mcp.callTool("montclip_review", args); return String(r && (r.text || JSON.stringify(r))); } catch (e) { return String(e.message || e); } };
   /* with the key: past the click check; the streamer's switch (off on a server with no desktop app) is what stops it */
   const withKey = await run({ action: "check", start: 1, end: 3 });
   assert.match(withKey, /REVIEW_SEND_OFF/, withKey); assert.doesNotMatch(withKey, /CLICK_REQUIRED/);

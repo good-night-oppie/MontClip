@@ -1,4 +1,4 @@
-/* Agent-requested exports (POST /api/export/request, MCP fablecut_export).
+/* Agent-requested exports (POST /api/export/request, MCP montclip_export).
 
    The compositor lives in the browser, so an export job is handed to an
    editor tab: an open one gets it over SSE, otherwise a headless Chrome /
@@ -67,10 +67,10 @@ function treeAnonBytes(pid, { platform = process.platform, proc = "/proc", fsx =
   return read ? sum : null;
 }
 
-/** A Chromium-family browser to run headless: FABLECUT_CHROME, else the usual
+/** A Chromium-family browser to run headless: MONTCLIP_CHROME, else the usual
  *  Chrome / Edge / Chromium install paths for this platform. Null if none. */
 function findBrowser(env = process.env) {
-  if (env.FABLECUT_CHROME) return fs.existsSync(env.FABLECUT_CHROME) ? env.FABLECUT_CHROME : null;
+  if (env.MONTCLIP_CHROME) return fs.existsSync(env.MONTCLIP_CHROME) ? env.MONTCLIP_CHROME : null;
   const candidates = [];
   if (process.platform === "win32") {
     const roots = [env.PROGRAMFILES, env["PROGRAMFILES(X86)"], env.LOCALAPPDATA].filter(Boolean);
@@ -191,7 +191,7 @@ function createExportJobs(opts) {
   /* #364, QQ on #365: on Windows a missing reading has many causes (PowerShell blocked, the watcher gone, CIM failing for
      a while — likeliest when memory runs short), and none of them may switch the limit off without a word. A watcher that
      could not start or ended while the browser runs is started again once; after that, or when no reading has come for
-     the watcher's STALE_MS, the job carries memUnknown (it shows in the job and in fablecut_export's answer) and the log
+     the watcher's STALE_MS, the job carries memUnknown (it shows in the job and in montclip_export's answer) and the log
      gets one line. The export goes on: an unknown size never stops one. */
   const UNKNOWN_WHY = { unavailable: "the memory watcher could not be started", exited: "the memory watcher stopped",
     gone: "the memory watcher stopped", stale: "no memory reading came in time" };
@@ -250,7 +250,7 @@ function createExportJobs(opts) {
     assertWhere("headless");
     const exe = findBrowser();
     if (!exe) throw Object.assign(new Error("no editor tab is open and no Chrome / Edge was found to export headless — " +
-      "open the editor in a browser, or set FABLECUT_CHROME to a Chromium-based browser"), { code: 409 });
+      "open the editor in a browser, or set MONTCLIP_CHROME to a Chromium-based browser"), { code: 409 });
     const kept = opts.keepProfile ? opts.keepProfile(j.kind) : null;
     if (kept) fs.mkdirSync(kept, { recursive: true });
     const profileDir = kept || fs.mkdtempSync(path.join(os.tmpdir(), "fablecut-export-"));
@@ -292,13 +292,13 @@ function createExportJobs(opts) {
   return {
     assertWhere,
     /** Queue an export. where: auto (open tab, else headless) · tab · headless.
-     *  kind "scopes" measures one still at `time` instead (fablecut_scopes);
-     *  kind "track" follows a region of a clip and saves it (fablecut_track);
-     *  kind "transcribe" turns files' speech into words and saves them (fablecut_transcribe);
+     *  kind "scopes" measures one still at `time` instead (montclip_scopes);
+     *  kind "track" follows a region of a clip and saves it (montclip_track);
+     *  kind "transcribe" turns files' speech into words and saves them (montclip_transcribe);
      *  kind "lyrics" asks the streamer on a card whether to put a lyrics proposal on a new caption track, and does it
-     *  when she agrees (fablecut_lyrics_apply) — always in an open tab: a headless page has no one to ask.
+     *  when she agrees (montclip_lyrics_apply) — always in an open tab: a headless page has no one to ask.
      *  A scopes job's `image` flag also returns that still as a JPEG data URL,
-     *  which is how fablecut_frame shows an agent the composed program picture. */
+     *  which is how montclip_frame shows an agent the composed program picture. */
     request({ project = null, session = null, kind = "export", range, preview = false, profile, delivery = null, deliveries = null, time, revision, where = "auto", matte = null, mask = null, track = null, transcribe = null, lyrics = null, importUrl = null, image = false }) {
       if (!["auto", "tab", "headless"].includes(where)) throw Object.assign(new Error("where must be auto, tab or headless"), { code: 400 });
       assertWhere(where);
@@ -318,7 +318,7 @@ function createExportJobs(opts) {
       const busy = [...jobs.values()].find((j) => !isEnded(j));
       // English for agents and logs, with the exact call that frees the queue; the page says JOB_BUSY in its own words
       if (busy) throw Object.assign(new Error(`${KIND_NAME[busy.kind] || "export"} ${busy.id} is still ${busy.status} — wait for it, or cancel it: ` +
-        `fablecut_export {cancel:"${busy.id}"} (POST /api/export/job/cancel?id=${busy.id})` +
+        `montclip_export {cancel:"${busy.id}"} (POST /api/export/job/cancel?id=${busy.id})` +
         (busy.via === "tab" ? `. A silent job whose editor is hidden or disconnected ends after ${TAB_SILENT_MS / 1000} s` : "")),
       { code: 409, errorCode: "JOB_BUSY", busy: { id: busy.id, kind: busy.kind, status: busy.status, via: busy.via, progress: busy.progress, since: busy.created } });
       const task = session ? { project: project || null, session } : null;

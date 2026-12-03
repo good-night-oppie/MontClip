@@ -1,7 +1,7 @@
 /* MontClip highlights — the best moments of long footage, cut into a short
    edit. Zero dependencies; loaded by the editor as a plain script (global
    `MontClipHighlights`) and required by the MCP server, so the editor,
-   fablecut_highlights and Studio pick the same moments.
+   montclip_highlights and Studio pick the same moments.
 
    picture: small RGB frames sampled through each source (PIC_FPS a second) →
    how much moves, how sharp it is, how dark. sound: the source's mono sound →

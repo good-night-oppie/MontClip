@@ -11,12 +11,12 @@ test('every MCP tool, both proposal shapes, the host’s three sends and the two
  // the sends the host makes itself, each with its caps (Deja, #83): the assistant, the song lookup, cloud transcription;
  // the card edits of 「自动出切片」 (the owner / Deja, 2026-11-03): host capabilities, undoable (test/segment-edits.test.js)
  a.deepEqual(names,[...TOOLS.map(t=>t.name),'keep_ranges','keep_sentences','reframe','assistant_request','song_lookup','cloud_transcribe','set_segment_kind','add_segment'].sort());
- a.equal(TOOLS.length,31);   // 25 in #74, plus #53's fablecut_danmaku, fablecut_repair_media (P3), fablecut_lyrics and fablecut_lyrics_apply (#164), fablecut_audio_track (#177), fablecut_review (#321)
+ a.equal(TOOLS.length,31);   // 25 in #74, plus #53's montclip_danmaku, montclip_repair_media (P3), montclip_lyrics and montclip_lyrics_apply (#164), montclip_audio_track (#177), montclip_review (#321)
 });
 test('the MCP server serves the same tool definitions it always had (moved to mcp-tools.js, unchanged)',()=>{
  const src=read('server/mcp-server.js');
  a.match(src,/const TOOLS = require\("\.\/mcp-tools"\);/);
- a.ok(!/name: "fablecut_status"/.test(src),'no second copy left in mcp-server.js');
+ a.ok(!/name: "montclip_status"/.test(src),'no second copy left in mcp-server.js');
  for(const t of TOOLS){a.equal(typeof t.description,'string');a.equal(t.inputSchema.type,'object');}
 });
 test('each capability: a schema, one of the four risk levels, a plain sentence in both languages',()=>{
@@ -30,14 +30,14 @@ test('each capability: a schema, one of the four risk levels, a plain sentence i
 });
 test('risk levels follow the draft: reading is read, edits are undoable, files written or deleted are sensitive, sending out is external',()=>{
  const r=n=>Cap.riskOf(n);
- for(const n of ['fablecut_status','fablecut_docs','fablecut_get_project','fablecut_frame','fablecut_scopes','fablecut_encode_profiles'])a.equal(r(n),'read',n);
- for(const n of ['keep_ranges','keep_sentences','fablecut_patch_project','fablecut_silence','fablecut_beats'])a.equal(r(n),'undoable',n);
+ for(const n of ['montclip_status','montclip_docs','montclip_get_project','montclip_frame','montclip_scopes','montclip_encode_profiles'])a.equal(r(n),'read',n);
+ for(const n of ['keep_ranges','keep_sentences','montclip_patch_project','montclip_silence','montclip_beats'])a.equal(r(n),'undoable',n);
  // reframe switches what is open (Deja, 2026-11-05): the assistant's reply and the MCP tool alike (test/agent-reframe.test.js)
- for(const n of ['fablecut_export','fablecut_projects','fablecut_versions','fablecut_captions','fablecut_reframe','reframe'])a.equal(r(n),'sensitive',n);
+ for(const n of ['montclip_export','montclip_projects','montclip_versions','montclip_captions','montclip_reframe','reframe'])a.equal(r(n),'sensitive',n);
  // Deja on #83: a download from a web address is blocked; a file on this computer is undoable (test/import-media-risk.test.js)
- a.equal(Cap.riskOf('fablecut_import_media',{path:'https://example.com/a.mp4'}),'blocked');
- a.equal(Cap.riskOf('fablecut_import_media',{path:'C:/a.mp4'}),'undoable');
- for(const n of ['assistant_request','song_lookup','cloud_transcribe','fablecut_review'])a.equal(r(n),'external',n);   // fablecut_review: #321, a clip leaves this computer
+ a.equal(Cap.riskOf('montclip_import_media',{path:'https://example.com/a.mp4'}),'blocked');
+ a.equal(Cap.riskOf('montclip_import_media',{path:'C:/a.mp4'}),'undoable');
+ for(const n of ['assistant_request','song_lookup','cloud_transcribe','montclip_review'])a.equal(r(n),'external',n);   // montclip_review: #321, a clip leaves this computer
 });
 test('unknown names are blocked; the table cannot be changed from outside',()=>{
  a.equal(Cap.riskOf('rm_rf'),'blocked');a.equal(Cap.riskOf('__proto__'),'blocked');a.equal(Cap.riskOf(''),'blocked');

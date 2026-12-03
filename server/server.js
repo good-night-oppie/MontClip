@@ -87,7 +87,7 @@ const { createHistory } = require("./history");
 const { createEmbed, sameSecret, TASK_ID_RE } = require("./embed");
 
 /* Static app files are served from the install dir; everything the user creates
-   lives under DATA_DIR. The two are the same unless FABLECUT_DATA_DIR is set. */
+   lives under DATA_DIR. The two are the same unless MONTCLIP_DATA_DIR is set. */
 const ROOT = APP_DIR;
 /** What the static route hands out (#281 AS.1): the editor page's own code (app/), its icons, the Cindy plugin's pages
  *  (cindy/, copied in by its build), and files at the root with a page file's extension (index.html, style.css, the
@@ -112,9 +112,9 @@ const serverOrigin = () => `http://127.0.0.1:${boundPort}`;
 /* Requests must come from the local machine (or an explicitly allowed host).
    The Host check stops DNS rebinding; the Origin check stops malicious web
    pages firing blind cross-origin writes at the API. Opt into LAN use with
-   HOST=0.0.0.0 and FABLECUT_ALLOWED_HOSTS=192.168.1.20,mybox.local */
+   HOST=0.0.0.0 and MONTCLIP_ALLOWED_HOSTS=192.168.1.20,mybox.local */
 const ALLOWED_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", HOST.toLowerCase()]);
-for (const h of (process.env.FABLECUT_ALLOWED_HOSTS || "").split(","))
+for (const h of (process.env.MONTCLIP_ALLOWED_HOSTS || "").split(","))
   if (h.trim()) ALLOWED_HOSTS.add(h.trim().toLowerCase());
 
 function hostAllowed(value) {
@@ -217,7 +217,7 @@ const McpKey = require("./mcp-key");
 const MCP_KEY = McpKey.issue(DATA_DIR);
 const projects = createProjects({ dataDir: DATA_DIR, projectFile: PROJECT_FILE, libraryDir: LIBRARY_DIR });
 const undoStacks = require("./undo-stacks").createUndoStacks({ dir: path.join(ANALYSIS_DIR, "undo") });
-const history = createHistory({ projects, autoMinutes: Number(process.env.FABLECUT_AUTO_VERSION_MIN) || 10 });
+const history = createHistory({ projects, autoMinutes: Number(process.env.MONTCLIP_AUTO_VERSION_MIN) || 10 });
 /* project.json that can't be read at startup (a crash mid-write by another tool, a
    bad hand edit): keep it aside and put back the newest good copy. */
 if (fs.existsSync(PROJECT_FILE)) {
@@ -274,7 +274,7 @@ async function proxyEncoder() {
 const proxies = createProxies({ dir: PROXIES_DIR, resolveSrc, probe: probeFile, ffmpeg: () => FF.path("ffmpeg"), broadcast: (ev, data) => broadcast(ev, data),
   encoder: proxyEncoder,
   noEncoder: () => X.noH264Reason({ mediaFoundation: hasMediaFoundation() }) });
-/* Word transcripts, one per version of a file (fablecut_transcribe, the Transcript tab). */
+/* Word transcripts, one per version of a file (montclip_transcribe, the Transcript tab). */
 const transcripts = createTranscripts({ dir: path.join(ANALYSIS_DIR, "transcripts"), resolveSrc });
 // P2 highlight signals: each file's loudness, read once by ffmpeg as a stream and cached per file version
 const signals = require("./signals").createSignals({ dir: path.join(ANALYSIS_DIR, "signals"), ffmpeg: () => FF.path("ffmpeg") });
@@ -326,7 +326,7 @@ function onProfilesChange() {
 }
 /* watch the directory, not the file — atomic tmp+rename writes would detach a
    direct file watcher on Windows */
-if (process.env.FABLECUT_NO_FS_WATCH !== "1") {
+if (process.env.MONTCLIP_NO_FS_WATCH !== "1") {
   try { fs.watch(DATA_DIR, (ev, f) => { if (f === "project.json") onFsChange(); }); } catch {}
   try {
     fs.watch(ROOT, (ev, f) => {
@@ -1557,7 +1557,7 @@ async function handleRequest(req, res) {
     } catch (e) { sendJSON(res, e.code === 404 ? 404 : 400, { error: String(e.message || e) }); }
     return;
   }
-  /* API: transcribe files (fablecut_transcribe) — a "transcribe" job on the
+  /* API: transcribe files (montclip_transcribe) — a "transcribe" job on the
      export-job queue; the tab that runs it saves each transcript. */
   if (p === "/api/transcribe/request" && req.method === "POST") {
     try {
@@ -1597,14 +1597,14 @@ async function handleRequest(req, res) {
     }
     return;
   }
-  /* API: put a lyrics proposal on a new caption track (fablecut_lyrics_apply) — a "lyrics" job on the export-job queue,
+  /* API: put a lyrics proposal on a new caption track (montclip_lyrics_apply) — a "lyrics" job on the export-job queue,
      open tabs only: the tab asks the streamer on a card and does it only when she agrees. */
   if (p === "/api/lyrics/request" && req.method === "POST") {
     try {
       const opts = JSON.parse((await readBody(req)).toString("utf8") || "{}");
       const pr = opts.proposal;
       if (!pr || typeof pr !== "object" || pr.ok !== true || pr.code !== "OK" || typeof pr.id !== "string" || !Array.isArray(pr.lines) || !pr.lines.length || pr.lines.length > 300 || typeof pr.sig !== "string" || !Array.isArray(pr.clipIds)) {
-        sendJSON(res, 400, { error: "proposal must be a fablecut_lyrics proposal whose code is OK" }); return;
+        sendJSON(res, 400, { error: "proposal must be a montclip_lyrics proposal whose code is OK" }); return;
       }
       if (JSON.stringify(pr).length > 2_000_000) { sendJSON(res, 413, { error: "proposal too large" }); return; }
       sendJSON(res, 200, exportJobs.request({ kind: "lyrics", where: "tab", lyrics: pr }));
@@ -1731,7 +1731,7 @@ async function handleRequest(req, res) {
      Body {url}. Rejects http/file/local/private targets. Does not register
      project media — the client / MCP tool does that, matching /api/upload. */
   if (p === "/api/import-url" && req.method === "POST") {
-    // #375: the same judgment as MCP's fablecut_import_media (url-import-policy.js)
+    // #375: the same judgment as MCP's montclip_import_media (url-import-policy.js)
     const refused = UrlImportPolicy.urlImportRefusal({ env: process.env, dataDir: DATA_DIR });
     if (refused) { sendJSON(res, refused.status, { code: refused.code, error: refused.error }); return; }
     try {
@@ -1745,7 +1745,7 @@ async function handleRequest(req, res) {
         signal: ac.signal,
         // test/rest-api.test.js: HTTP to 127.0.0.1 only (loopback fixture).
         // Does not disable SSRF for LAN / metadata / other private ranges.
-        allowLoopback: process.env.FABLECUT_TEST_IMPORT_ALLOW_PRIVATE === "1",
+        allowLoopback: process.env.MONTCLIP_TEST_IMPORT_ALLOW_PRIVATE === "1",
       });
       await faststart(target);
       sendJSON(res, 200, { ok: true, src: "/media/" + encodeURIComponent(name), name });
@@ -1949,7 +1949,7 @@ async function handleRequest(req, res) {
     }
     return;
   }
-  /* API: measure the graded program frame (fablecut_scopes) — a "scopes"
+  /* API: measure the graded program frame (montclip_scopes) — a "scopes"
      job on the export-job queue, polled with GET /api/export/job?id=. */
   if (p === "/api/scopes/request" && req.method === "POST") {
     try {
@@ -1974,7 +1974,7 @@ async function handleRequest(req, res) {
     }
     return;
   }
-  /* API: follow a region of a clip (fablecut_track) — a "track" job on the
+  /* API: follow a region of a clip (montclip_track) — a "track" job on the
      same queue; the tab that runs it saves the track into the project. */
   if (p === "/api/track/request" && req.method === "POST") {
     try {
@@ -2558,7 +2558,7 @@ async function handleRequest(req, res) {
      file) → {job, status, progress, phase}; GET /api/repair/job?id= → the same, with result {src, name, kind, duration,
      preparation, encoder?, …file details} once done, or error {code}; POST /api/repair/cancel?id= stops it. The new MP4
      is written into media/; the original is never touched. Swapping it into the project is the editor's job
-     (MediaLib.swapMedia, one undo step), as fablecut_repair_media does for agents. */
+     (MediaLib.swapMedia, one undo step), as montclip_repair_media does for agents. */
   if (p === "/api/repair" && req.method === "POST") {
     if (!HAS_FFMPEG) { sendJSON(res, 400, ffmpegMissingBody()); return; }
     let opts;
@@ -2770,7 +2770,7 @@ async function handleRequest(req, res) {
   serveFile(req, res, file);
 }
 
-/* Auto-save versions of the open project while it changes (every FABLECUT_AUTO_VERSION_MIN
+/* Auto-save versions of the open project while it changes (every MONTCLIP_AUTO_VERSION_MIN
    minutes at most, default 10), whoever edits it: the editor, an agent, a script. */
 setInterval(() => {
   try {

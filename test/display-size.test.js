@@ -110,19 +110,19 @@ test("no editor open: an entry with the stored size gets the display size when t
   proj.revision = 3;
   fs.writeFileSync(path.join(data, "project.json"), JSON.stringify(proj));
   // no editor: a port nothing listens on, so the backfill is refused and written directly (#152). Not startMcp's
-  // FABLECUT_PORT "0": http to port 0 goes to port 80, which a CI runner may answer (Windows CI: never written)
+  // MONTCLIP_PORT "0": http to port 0 goes to port 80, which a CI runner may answer (Windows CI: never written)
   const closedPort = await new Promise((r) => { const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
-  const mcp = startMcp(t, data, { FABLECUT_NO_AUTOSTART: "1", FABLECUT_PORT: String(closedPort) });
+  const mcp = startMcp(t, data, { MONTCLIP_NO_AUTOSTART: "1", MONTCLIP_PORT: String(closedPort) });
   await mcp.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } });
-  await mcp.callTool("fablecut_get_project", { compact: true });
+  await mcp.callTool("montclip_get_project", { compact: true });
   // #152: the call waits at most BACKFILL_WAIT_MS; a slower ffprobe (a cold CI runner) writes it in the background
   for (const t0 = Date.now(); readProject(data).media[0].storedWidth == null && Date.now() - t0 < 30_000;) await new Promise((r) => setTimeout(r, 100));
-  const view = await mcp.callTool("fablecut_get_project", { compact: true });
+  const view = await mcp.callTool("montclip_get_project", { compact: true });
   a.match(view.text, /239×192 \(stored as 108×192\)/, view.text);
   const after = readProject(data);
   a.deepEqual([after.media[0].width, after.media[0].height, after.media[0].storedWidth], [239, 192, 108]);
   a.deepEqual([after.media[1].width, after.media[1].storedWidth], [160, undefined], "square pixels: left as they were");
   const rev = after.revision;
-  await mcp.callTool("fablecut_get_project", { compact: true });
+  await mcp.callTool("montclip_get_project", { compact: true });
   a.equal(readProject(data).revision, rev, "put right once, not on every call");
 });

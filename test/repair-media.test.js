@@ -1,7 +1,7 @@
 /* 〔修复成可以剪的视频〕 (JJ, P3, 2026-11-05; Deja). A recording cut off mid-way, or any video MontClip can't cut as it
    is, becomes a new MP4 beside it: the original is never touched, the new file takes the entry's place in the project
    (one undo step in the editor), first a quick remux (-c copy), a re-encode only when that doesn't hold. Agents use
-   fablecut_repair_media {mediaId}: it answers at once with a job; the same call, {job}, says how far it got; {cancel}
+   montclip_repair_media {mediaId}: it answers at once with a job; the same call, {job}, says how far it got; {cancel}
    stops it. The files are made here, with MontClip's own ffmpeg, no people in them. */
 "use strict";
 const test = require("node:test"), a = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path"), os = require("node:os"), cp = require("node:child_process"), crypto = require("node:crypto");
@@ -176,7 +176,7 @@ async function mcpWith(t, files) {
   const data = makeDataDir(t, seedProject({ media: [], clips: [] }));
   fs.mkdirSync(path.join(data, "media"), { recursive: true });
   for (const [from, to] of files) fs.copyFileSync(made(from), path.join(data, "media", to));
-  const mcp = startMcp(t, data, { FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, data, { MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } });
   return { data, mcp };
 }
@@ -184,7 +184,7 @@ const jobOf = (text) => JSON.parse(text.slice(text.indexOf("{"))).job;
 async function until(mcp, job, ms = 60_000) {
   const end = Date.now() + ms;
   for (;;) {
-    const r = await mcp.callTool("fablecut_repair_media", { job });
+    const r = await mcp.callTool("montclip_repair_media", { job });
     const s = JSON.parse(r.text.slice(r.text.indexOf("{")));
     if (!["pending", "running"].includes(s.status)) return s;
     if (Date.now() > end) throw new Error("still running: " + r.text);
@@ -192,19 +192,19 @@ async function until(mcp, job, ms = 60_000) {
   }
 }
 
-test("fablecut_repair_media: a job at once; the same call again is the same job; done → a new mediaId in the old one's place", { skip }, async (t) => {
+test("montclip_repair_media: a job at once; the same call again is the same job; done → a new mediaId in the old one's place", { skip }, async (t) => {
   const { data, mcp } = await mcpWith(t, [["cut.mp4", "dead.mp4"]]);
   // the cut MP4 can't be repaired; the cut WebM can — import both the normal way
-  const w = await mcp.callTool("fablecut_import_media", { path: made("cut.webm") });
+  const w = await mcp.callTool("montclip_import_media", { path: made("cut.webm") });
   a.equal(w.isError, false, w.text);
   const old = readProject(data).media.at(-1);
   const t0 = Date.now();
-  const r = await mcp.callTool("fablecut_repair_media", { mediaId: old.id });
+  const r = await mcp.callTool("montclip_repair_media", { mediaId: old.id });
   a.equal(r.isError, false, r.text);
   a.ok(Date.now() - t0 < 5000, "answers at once");
   const job = jobOf(r.text);
   a.match(job, /^r_/);
-  const again = await mcp.callTool("fablecut_repair_media", { mediaId: old.id });
+  const again = await mcp.callTool("montclip_repair_media", { mediaId: old.id });
   a.equal(jobOf(again.text), job, "a second call joins the running job, nothing is started twice");
   const s = await until(mcp, job);
   a.equal(s.status, "done", JSON.stringify(s));
@@ -216,24 +216,24 @@ test("fablecut_repair_media: a job at once; the same call again is the same job;
   a.equal(neu.derivedFrom, old.id);
   a.match(neu.src, /\.mp4$/);
   a.ok(fs.existsSync(path.join(data, "media", decodeURIComponent(old.src.slice(7)))), "the original file is still there");
-  const ins = await mcp.callTool("fablecut_patch_project", { ops: [{ op: "insert", mediaId: neu.id, at: 0 }] });
+  const ins = await mcp.callTool("montclip_patch_project", { ops: [{ op: "insert", mediaId: neu.id, at: 0 }] });
   a.equal(ins.isError, false, ins.text);
 });
 
-test("fablecut_repair_media: one too damaged fails with JJ's reason; {cancel} stops one", { skip }, async (t) => {
+test("montclip_repair_media: one too damaged fails with JJ's reason; {cancel} stops one", { skip }, async (t) => {
   const { data, mcp } = await mcpWith(t, []);
-  const imp = await mcp.callTool("fablecut_import_media", { path: made("cut.mp4") });
+  const imp = await mcp.callTool("montclip_import_media", { path: made("cut.mp4") });
   a.equal(imp.isError, false);
   const dead = readProject(data).media.at(-1);
-  const s = await until(mcp, jobOf((await mcp.callTool("fablecut_repair_media", { mediaId: dead.id })).text));
+  const s = await until(mcp, jobOf((await mcp.callTool("montclip_repair_media", { mediaId: dead.id })).text));
   a.equal(s.status, "failed");
   a.equal(s.error.code, "REPAIR_FAILED");
   a.ok(readProject(data).media.some((m) => m.id === dead.id), "nothing replaced");
 
-  await mcp.callTool("fablecut_import_media", { path: made("long.webm") });
+  await mcp.callTool("montclip_import_media", { path: made("long.webm") });
   const longId = readProject(data).media.at(-1).id;
-  const job = jobOf((await mcp.callTool("fablecut_repair_media", { mediaId: longId })).text);
-  const c = await mcp.callTool("fablecut_repair_media", { cancel: job });
+  const job = jobOf((await mcp.callTool("montclip_repair_media", { mediaId: longId })).text);
+  const c = await mcp.callTool("montclip_repair_media", { cancel: job });
   a.equal(c.isError, false, c.text);
   const s2 = await until(mcp, job);
   a.equal(s2.status, "cancelled");
@@ -245,7 +245,7 @@ test("the editor's server: POST /api/repair → a job; it ends with the new file
   fs.mkdirSync(path.join(data, "media"), { recursive: true });
   fs.copyFileSync(made("cut.webm"), path.join(data, "media", "rec.webm"));
   const before = sha(path.join(data, "media", "rec.webm"));
-  const srv = await startServer(t, data, { FABLECUT_NO_FS_WATCH: "1" });
+  const srv = await startServer(t, data, { MONTCLIP_NO_FS_WATCH: "1" });
   const start = await fetch(srv.base + "/api/repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ src: "/media/rec.webm" }) });
   a.equal(start.status, 200);
   const { job: id } = await start.json();

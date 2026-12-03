@@ -1,7 +1,7 @@
 /* Clip masks: the shared math in mask.js (the editor rasterizes the same
    outlines on a canvas — checked in a browser by hand; matteAt is the CPU
    reference), the agent's setMask / removeMask / setMaskKeys ops, props.masks
-   validation on addClip / updateClip, and the mask part of fablecut_scopes. */
+   validation on addClip / updateClip, and the mask part of montclip_scopes. */
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -148,7 +148,7 @@ test("setMask adds, merges, finds by name, removes; setMaskKeys animates; locks 
   const dir = makeDataDir(t, masked());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   const masks = (id) => readProject(dir).clips.find((c) => c.id === id).props?.masks;
 
   let r = await patch({ op: "setMask", id: "c_a", set: { shape: "ellipse", w: 0.4, feather: 30 } },
@@ -197,13 +197,13 @@ test("setMask adds, merges, finds by name, removes; setMaskKeys animates; locks 
   assert.equal(masks("c_a")[0].w, 0.5, "defaults filled in");
   r = await patch({ op: "addClip", clip: { kind: "text", track: "V3", start: 0, duration: 1, props: { masks: [{ shape: "blob" }] } } });
   assert.match(r.text, /shape must be/);
-  const compact = await mcp.callTool("fablecut_get_project", { compact: true });
+  const compact = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(compact.text, /c_a V1 .*\[1 mask: rect\]/);
 });
 
-test("fablecut_scopes passes mask:{clip} on the ticket and reports the masks' coverage", async (t) => {
+test("montclip_scopes passes mask:{clip} on the ticket and reports the masks' coverage", async (t) => {
   const dir = makeDataDir(t, seedProject({ revision: 2 }));
-  const { base, port } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const { base, port } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   const tickets = [];
   let wake = null, buf = "", opened;
   const open = new Promise((r) => { opened = r; });
@@ -223,11 +223,11 @@ test("fablecut_scopes passes mask:{clip} on the ticket and reports the masks' co
   t.after(() => sse.destroy());
   await open;
   await new Promise((r) => setTimeout(r, 100));
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
   const post = (p, body) => fetch(base + p, { method: "POST", body: body && JSON.stringify(body) });
 
-  const pending = mcp.callTool("fablecut_scopes", { time: 1, where: "tab", mask: { clip: "c_a" } });
+  const pending = mcp.callTool("montclip_scopes", { time: 1, where: "tab", mask: { clip: "c_a" } });
   while (!tickets.length) await new Promise((r) => { wake = r; });
   const tk = tickets.shift();
   assert.deepEqual(tk.mask, { clip: "c_a" });
@@ -248,7 +248,7 @@ test("a split or head trim re-bases mask keys, so the animation plays on unchang
   const dir = makeDataDir(t, masked());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   let r = await patch({ op: "setMask", id: "c_a", set: { shape: "rect", keys: [{ t: 0, x: 0.2 }, { t: 4, x: 0.6, ease: "linear" }] } },
     { op: "split", at: 1, ids: ["c_a"] });
   assert.equal(r.isError, false, r.text);
@@ -283,7 +283,7 @@ test("setMatte sets and clears a track matte; blend, matte and matteTrack are va
   const dir = makeDataDir(t, masked());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   const props = (id) => readProject(dir).clips.find((c) => c.id === id).props || {};
 
   let r = await patch({ op: "setMatte", id: "c_a", matte: "luma" });

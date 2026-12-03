@@ -70,7 +70,7 @@ test("tools/list advertises well-formed tools", async (t) => {
   const { result } = await mcp.request("tools/list");
   assert.ok(Array.isArray(result.tools) && result.tools.length > 0);
   for (const tool of result.tools) {
-    assert.match(tool.name, /^fablecut_[a-z_]+$/, `odd tool name: ${tool.name}`);
+    assert.match(tool.name, /^montclip_[a-z_]+$/, `odd tool name: ${tool.name}`);
     assert.ok(tool.description && tool.description.length > 20, `${tool.name} needs a real description`);
     assert.equal(tool.inputSchema.type, "object", `${tool.name} inputSchema must be an object schema`);
     for (const req of tool.inputSchema.required || []) {
@@ -80,29 +80,29 @@ test("tools/list advertises well-formed tools", async (t) => {
   }
   // The documented surface must stay present; extra tools are allowed to appear.
   const names = result.tools.map((x) => x.name);
-  for (const expected of ["fablecut_status", "fablecut_docs", "fablecut_get_project",
-    "fablecut_set_project", "fablecut_patch_project", "fablecut_import_media",
-    "fablecut_analyze_reference", "fablecut_frame", "fablecut_encode_profiles"]) {
+  for (const expected of ["montclip_status", "montclip_docs", "montclip_get_project",
+    "montclip_set_project", "montclip_patch_project", "montclip_import_media",
+    "montclip_analyze_reference", "montclip_frame", "montclip_encode_profiles"]) {
     assert.ok(names.includes(expected), `missing documented tool ${expected}`);
   }
 });
 
 test("every tools/call answer is well-formed content blocks", async (t) => {
-  // fablecut_frame answers with an image alongside its text; the rest answer
+  // montclip_frame answers with an image alongside its text; the rest answer
   // with text only. Whatever a tool returns must reach the client as valid
   // content blocks, and at least one text block must lead so an agent can read
   // what it is looking at without decoding an image.
-  // FABLECUT_NO_AUTOSTART: the server-backed tools (export, scopes, frame)
+  // MONTCLIP_NO_AUTOSTART: the server-backed tools (export, scopes, frame)
   // must fail fast here instead of spawning a detached server.js no test can
   // stop. Their error answers are still text-led content blocks, which is what
   // this test checks.
   // and a port of its own with nothing on it: other test files' MCP servers may have auto-started an editor on
-  // the default 7777, and fablecut_export {} would then queue a real export there and wait far past the timeout
-  const mcp = startMcp(t, makeDataDir(t), { FABLECUT_NO_AUTOSTART: "1", FABLECUT_PORT: String(await freePort()) });
+  // the default 7777, and montclip_export {} would then queue a real export there and wait far past the timeout
+  const mcp = startMcp(t, makeDataDir(t), { MONTCLIP_NO_AUTOSTART: "1", MONTCLIP_PORT: String(await freePort()) });
   await mcp.request("initialize", { protocolVersion: LATEST });
   const { result } = await mcp.request("tools/list");
   for (const tool of result.tools) {
-    if (tool.name === "fablecut_status") continue; // spawns the editor server
+    if (tool.name === "montclip_status") continue; // spawns the editor server
     const res = await mcp.request("tools/call", { name: tool.name, arguments: {} });
     assert.ok(res.result, `${tool.name} returned no result`);
     const content = res.result.content;
@@ -122,7 +122,7 @@ test("every tools/call answer is well-formed content blocks", async (t) => {
 test("tools/call on an unknown tool is an error result, not a crash", async (t) => {
   const mcp = startMcp(t, makeDataDir(t));
   await mcp.request("initialize", { protocolVersion: LATEST });
-  const { text, isError } = await mcp.callTool("fablecut_does_not_exist", {});
+  const { text, isError } = await mcp.callTool("montclip_does_not_exist", {});
   assert.ok(isError, "unknown tool must be flagged isError");
   assert.match(text, /Unknown tool/i);
   await stillAlive(mcp);
