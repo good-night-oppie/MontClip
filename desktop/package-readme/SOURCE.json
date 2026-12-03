@@ -6,7 +6,7 @@
     "## 中文",
     "## English"
   ],
-  "amended": "2026-12-01 (#370): the 【联网】 / [Online] section (was [Internet] in English) is JJ's text from https://github.com/good-night-oppie/MontClip/issues/370#issuecomment-6937767360, part 三, word for word except the model line, which now says the punctuation model comes from github.com only (Deja, provisional); the AI assistant line under 【现在能做的】 / [What it can do] names the four services the app offers (Deja, provisional); everything else is v6 as taken",
+  "amended": "2026-12-01 (#370): the 【联网】 / [Online] section (was [Internet] in English) is JJ's text from https://github.com/good-night-oppie/MontClip/issues/370#issuecomment-6937767360, part 三, word for word except the model line, which now says the punctuation model comes from github.com only (Deja, provisional); the AI assistant line under 【现在能做的】 / [What it can do] names the four services the app offers (Deja, provisional); 2026-12-03: the review check line says the lead-in seconds that also go out (3 by default, stopping at the start of the timeline) and that \"only these N seconds\" still sends the lead-in picture and sound (Deja, provisional, #370 comment 7373236342; JJ may change it); everything else is v6 as taken",
   "left_out": "## 落地前要实施侧确认 (internal, not shipped)",
   "placeholders": {
     "{version}": "<UTC date>-<short commit>, filled by desktop/package-win.cjs",
