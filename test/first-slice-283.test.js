@@ -88,13 +88,17 @@ test('2 how long is left: estimating first, minutes rounded up, a number that do
   a.deepEqual(['find', 'export'].map((k) => zh('wait-act-' + k)), ['找片段', '导出']);
 });
 
-test('2 the waits that show it: import, the search, export; the top bar\'s button holds 「⬇ 37%」 only', () => {
+test('2 the waits that show it: import, the search, export (the progress window and the queue); a narrow top bar keeps 「⬇ 37%」', () => {
   a.match(fnSrc('importingRest'), /it\.eta\.update\(/); a.match(fnSrc('importingHtml'), /data-importing-rest/);
   a.match(fnSrc('autoRunHtml'), /data-as-wait role="status">\$\{escapeHtml\(autoWaitText\(r\)\)\}/);
   a.match(fnSrc('renderQueueProgress'), /st\.textContent = exportWaitText\(q, q\.progress\)/);
   const b = fnSrc('renderBgExport');
-  a.match(b, /b\.textContent = b\.dataset\.exportShort;/); a.match(b, /"⬇ " \+ Math\.round\(\(j\.progress \|\| 0\) \* 100\) \+ "%"/);
-  a.match(b, /b\.setAttribute\("aria-label", long\)/, 'the words stay its accessible name');
+  a.match(b, /b\.dataset\.exportShort = j\.hasProgress \? "⬇ " \+ Math\.round\(\(j\.progress \|\| 0\) \* 100\) \+ "%" : "⬇ …";/, 'the short form a narrow window shows');
+  a.match(b, /els\.exportTitle\.textContent = bgExportTitle\(j\);/); a.match(fnSrc('bgExportTitle'), /return exportWaitText\(j, pct \/ 100, !!j\.hasProgress\);/, 'the progress window has the wait line');
+  // the queue's buttons are buttons: written out as markup, not as text (escaped, 〔保存〕 showed as code and broke the row)
+  const q = fnSrc('renderQueue');
+  a.match(q, /<div class="xq-actions">\$\{\[/); a.ok(!/escapeHtml\(actions\)/.test(q)); a.match(q, /data-q-save="\$\{escapeHtml\(q\.id\)\}"/);
+  a.match(q, /exportSaveLine\(q\) \? `<span class="xq-save-line" data-q-save-line>\$\{escapeHtml\(exportSaveLine\(q\)\)\}<\/span>`/, '「导好了，点「保存」…」 sits in the row beside it');
 });
 
 test('3 before it starts: 「这一步在你的电脑上完成。」 is drawn by the judgment the search runs by', () => {
@@ -234,22 +238,25 @@ test('6 export: getting ready counts its seconds; done but not saved says to sav
   a.equal(zh('saved-home', { file: 'a.mp4' }), '已存进你的个人文件夹：a.mp4'); a.equal(zh('saved-plain', { file: 'a.mp4' }), '已存好：a.mp4');
   // the main process works out the name; C:\Users\<name> stands for any personal folder
   const o = (language) => ({ language, home: 'C:\\Users\\streamer', user: 'streamer', system: { desktop: 'C:\\Users\\streamer\\Desktop', downloads: 'C:\\Users\\streamer\\Downloads', videos: 'D:\\Media\\Videos' } });
-  const f = (p, language = 'zh-CN') => D.savedFolder(p, o(language));
+  const f = (p, language = 'zh-CN') => { const r = D.savedFolder(p, o(language)); return { kind: r.kind, label: r.label }; };
+  // the name it was saved under comes with it (she may rename it in the save window): a file name, never a path
+  a.deepEqual(D.savedFolder('E:\\直播\\切片\\我改的名字.mp4', o('zh-CN')), { kind: 'named', label: '切片', file: '我改的名字.mp4' });
+  a.equal(D.savedFolder('D:\\a.mp4', o('zh-CN')).file, 'a.mp4'); a.match(read('desktop/view-preload.js'), /file:String\([^)]*\)\.replace\(\/\[\\\\\/\]\/g,''\)\.slice\(0,255\)/);
   a.deepEqual(f('E:\\直播\\切片\\a.mp4'), { kind: 'named', label: '切片' }, 'the last folder only');
   a.deepEqual(f('C:\\Users\\streamer\\a.mp4'), { kind: 'home', label: '' }, 'her personal folder: its name is her user name, so none is given');
   a.deepEqual(f('c:\\users\\STREAMER\\desktop\\a.mp4'), { kind: 'named', label: '桌面' }); a.deepEqual(f('C:\\Users\\streamer\\Desktop\\a.mp4', 'en'), { kind: 'named', label: 'Desktop' });
   a.deepEqual(f('C:\\Users\\streamer\\Downloads\\a.mp4'), { kind: 'named', label: '下载' }); a.deepEqual(f('D:\\Media\\Videos\\a.mp4'), { kind: 'named', label: '视频' });
   a.deepEqual(f('D:\\a.mp4'), { kind: 'none', label: '' }, 'a drive\'s root'); a.deepEqual(f('F:\\backup\\Streamer\\a.mp4'), { kind: 'none', label: '' }, 'a folder named as the user');
-  a.deepEqual(f(''), { kind: 'none', label: '' }); a.deepEqual(D.savedFolder('/home/streamer/clips/a.mp4', { language: 'en', home: '/home/streamer', user: 'streamer' }), { kind: 'named', label: 'clips' });
+  a.deepEqual(f(''), { kind: 'none', label: '' }); a.deepEqual(D.savedFolder('/home/streamer/clips/a.mp4', { language: 'en', home: '/home/streamer', user: 'streamer' }), { kind: 'named', label: 'clips', file: 'a.mp4' });
   for (const p of ['E:\\直播\\切片\\a.mp4', 'C:\\Users\\streamer\\a.mp4', 'C:\\Users\\streamer\\Desktop\\a.mp4', 'F:\\backup\\Streamer\\a.mp4'])
     a.ok(!/streamer|[\\/:]/i.test(f(p).label), 'no path, no drive, no user name: ' + JSON.stringify(f(p)));
   // only that reaches the page, and only after the save completed
   const main = read('desktop/main.js'), pre = read('desktop/view-preload.js'), ed = read('desktop/export-downloads.js');
   a.match(main, /folderOf: \(saved\) => require\("\.\/export-downloads"\)\.savedFolder\(saved,/); a.match(main, /removed: v\.removed, folder: v\.folder \}\)/);
-  a.match(ed, /if \(saved && folderOf\)/, 'a cancel or a failed save names no folder'); a.match(pre, /folder:\{kind:[^}]*label:String\([^)]*\)\.slice\(0,80\)\}/);
+  a.match(ed, /if \(saved && folderOf\)/, 'a cancel or a failed save names no folder'); a.match(pre, /folder:\{kind:[^}]*label:String\([^)]*\)\.slice\(0,80\),file:/);
   a.ok(!/getSavePath|savePath/.test(pre), 'the preload passes no path');
   const done = APP.slice(APP.indexOf('window.montclipDownloads?.onDone('), APP.indexOf('const UNDO_TOAST_MS'));
-  a.match(done, /if \(state === "completed"\) \{[\s\S]*exportSavedText\(folder, name\)/, 'said only once the save completed');
+  a.match(done, /if \(state === "completed"\) \{[\s\S]*exportSavedText\(folder, \(folder && folder\.file\) \|\| name\)/, 'said only once the save completed, with the name it was saved under');
   a.ok(!/q-reveal|montclipReveal/.test(fnSrc('exportSavedText') + fnSrc('exportSaveLine')), 'no open-folder button comes with it');
 });
 
