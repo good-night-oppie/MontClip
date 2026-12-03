@@ -26,8 +26,8 @@ test("JJ's wording, zh and en, word for word", () => {
 
 test('main and preload: one fixed channel each way, plain values only', () => {
   const main = read('desktop/main.js'), preload = read('desktop/view-preload.js');
-  a.match(main, /win\.webContents\.send\("montclip:download:done", \{ state: v\.state, name: v\.name, removed: v\.removed \}\)/);
-  a.match(preload, /onDone:cb=>\{ipcRenderer\.on\('montclip:download:done',\(_e,v\)=>cb\(\{state:String\(v&&v\.state\),name:String\(v&&v\.name\),removed:v&&v\.removed===true\}\)\);\}/);
+  a.match(main, /win\.webContents\.send\("montclip:download:done", \{ state: v\.state, name: v\.name, removed: v\.removed, folder: v\.folder \}\)/);   // folder: the last folder's display name (#283)
+  a.match(preload, /onDone:cb=>\{ipcRenderer\.on\('montclip:download:done',\(_e,v\)=>cb\(\{state:String\(v&&v\.state\),name:String\(v&&v\.name\),removed:v&&v\.removed===true,folder:\{kind:v&&v\.folder&&\(v\.folder\.kind==='named'\|\|v\.folder\.kind==='home'\)\?v\.folder\.kind:'none',label:String\(v&&v\.folder&&v\.folder\.label\|\|''\)\.slice\(0,80\)\}\}\)\);\}/);
   a.match(preload, /expect:name=>ipcRenderer\.send\('montclip:downloads:expect',String\(name\)\)/);
 });
 
@@ -55,7 +55,7 @@ test('the page: success only once saved; a cancel says how to save again; captio
   a.match(fn, /else if \(savedMsg\) saySaved\(savedMsg\);/, 'the browser keeps its old order');
   // a message is text (a toast) or a function that shows its own toast — the one-sided warning with its button (mono-pan-followups)
   a.match(app, /function saySaved\(msg\) \{\n  if \(typeof msg === "function"\) msg\(\); else toast\(msg\);/);
-  a.match(app, /if \(state === "completed"\) \{ if \(msg\) saySaved\(msg\); \}/);
+  a.match(app, /if \(state === "completed"\) \{[\s\S]{0,700}?else if \(msg\) saySaved\(msg\);\n  \}/);
   a.match(app, /state === "cancelled"\) toast\(uiText\(wasExport \? "own\.export-save-cancelled" : kind === "captions" \? "own\.captions-save-cancelled" : "own\.save-canceled"\)\)/);
   // an export's failed save: JJ's table v2 (#116 row, with 〔换个文件夹〕; test/error-text.test.js); the general one otherwise
   a.match(app, /else if \(wasExport\) \{[^]*?toastAction\(uiText\("exportSaveFolderFailed"\)[^]*?else toast\(uiText\("own\.save-failed"\)\);/, 'a failed save: the export line for an export, the general one otherwise');
