@@ -10713,9 +10713,10 @@ function onTranscriptEvent(data) {
    address. */
 const asrState = { status: null, asking: null, downloading: null, phase: null, why: "", space: null, note: "" };
 /** What the server has: {model, engine, vad, asr: {ready, where, missing, bad}, punct: {…}}. */
-function loadAsrStatus() {
+function loadAsrStatus(via = null) {
   if (asrState.asking) return asrState.asking;
-  asrState.asking = fetch("/api/asr/status").then((r) => (r.ok ? r.json() : null)).catch(() => null)
+  // via: a caller's own request function (the search's guarded one, #283); the page's fetch otherwise
+  asrState.asking = (via ? via("/api/asr/status") : fetch("/api/asr/status")).then((r) => (r.ok ? r.json() : null)).catch(() => null)
     .then((s) => { asrState.status = s; asrState.asking = null; paintAsrStatus(); renderTranscript(true); return s; });
   return asrState.asking;
 }
@@ -10960,7 +10961,7 @@ async function transcribeSrcs(srcs, opts = transcribeSettings(), beat = null) {
   } finally {
     trState.busy = null;
     renderTranscript(true);
-    loadAsrStatus();
+    loadAsrStatus(opts.via || null);   // the status after a run goes the way the run went
   }
   return out;
 }
