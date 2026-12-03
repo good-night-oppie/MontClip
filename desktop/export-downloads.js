@@ -31,6 +31,8 @@ function savedFolder(saved, { language, home = '', system = {}, user = '' } = {}
   if (P.dirname(dir) === dir) return none;
   if (home && key === norm(home)) return { kind: 'home', label: '', file };
   for (const [k, names] of Object.entries(SYSTEM_NAMES)) if (system && system[k] && key === norm(system[k])) return { kind: 'named', label: names[language === 'en' ? 0 : 1], file };
+  // straight into another account's folder (C:\\Users\\Someone beside her own): its name is that account's name
+  if (home && norm(P.dirname(dir)) === norm(P.dirname(P.resolve(home)))) return none;
   const label = P.basename(dir), low = label.toLowerCase();
   if (!label || (user && low === String(user).toLowerCase()) || (home && low === P.basename(P.resolve(home)).toLowerCase())) return none;
   return { kind: 'named', label: label.slice(0, 80), file };

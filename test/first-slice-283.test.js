@@ -26,21 +26,26 @@ function found() {
 
 /* The page's own search, run as it is: autoRun cut out of app/app.js, the page around it stubbed. fetch is a spy that
    answers as the editor's own server does. */
-function runSearch({ subMode = 'local', kind = 'auto' } = {}) {
+function runSearch({ subMode = 'local', kind = 'auto', host = '127.0.0.1' } = {}) {
   const loudness = recording(), asked = [], st = { picked: new Set(['m1']), subs: true, kind, count: 5, len: 'song', run: null, step: 'start', hist: [], histKept: [], recs: [], clips: [] };
   const project = { clips: [], media: [{ id: 'm1', src: '/media/rec.mp4', name: 'rec.mp4', duration: DUR }] }, before = JSON.stringify(project);
-  const toasts = [];
+  const toasts = []; let transcribed = false;
   const box = { MontClipAutoSlices: A, MontClipHighlightCandidates: H, project, console: { warn() { } }, JSON, Object, Error, Math, Promise, Set, encodeURIComponent,
     performance: { now: () => 0 }, setInterval: () => 1, clearInterval() { }, setTimeout: (f) => { f(); return 0; },
     AUTO: { el: { open: true, querySelector: () => null } }, $: () => null, uiText: (k) => k, autoToast: (m) => toasts.push(m), autoSlicesNotify() { }, autoWaitPaint() { }, autoMask: (x) => String(x),
     autoState: () => st, autoRecordings: () => project.media, autoRender: (step) => { st.step = step; }, autoSubMode: () => subMode, autoDanmaku: () => [],
-    loadTranscript: async () => ({ words: [] }), transcribeSrcs: async () => { throw new Error('not asked for in this run'); }, autoApplyKept: async (clips) => clips,
-    fetch: async (url, init) => { asked.push({ url: String(url), method: (init && init.method) || 'GET' });
+    // the transcript and the transcription are the page's own functions too (QQ on #389): only what they draw is stubbed
+    location: { hostname: host }, Map, MediaLib: { audioTrackOf: () => 0 }, transcriptCache: new Map(), transcriptGen: 0, MontClipTranscribe: { validate: (d) => d },
+    transcribeAvailable: () => true, trState: { busy: null }, renderTranscript() { }, paintTranscribeBusy() { }, loadAsrStatus() { }, transcribeSettings: () => ({}),
+    autoApplyKept: async (clips) => clips,
+    fetch: async (url, init) => { asked.push({ url: String(url), method: (init && init.method) || 'GET', redirect: init && init.redirect });
+      if (String(url).startsWith('/api/asr/transcribe')) { transcribed = true; return { ok: true, json: async () => ({}) }; }
+      if (String(url).startsWith('/api/transcript?')) return { ok: true, json: async () => ({ transcript: transcribed ? { words: [['好', 1, 1.2]] } : null }) };
       if (String(url).startsWith('/api/signals/loudness')) return { ok: true, json: async () => loudness };
       if (String(url).startsWith('/api/songs?')) return { ok: true, json: async () => ({ state: 'done', songs: [], done: 1, total: 1 }) };
       return { ok: true, json: async () => ({}) }; } };
   vm.createContext(box);
-  vm.runInContext(fnSrc('autoRunsHere') + '\n' + fnSrc('autoRun'), box);
+  vm.runInContext(['loadTranscript', 'transcribeFile', 'transcribeSrcs', 'autoRunsHere', 'autoRun'].map(fnSrc).join('\n'), box);
   return { st, asked, project, before, toasts, here: () => vm.runInContext('autoRunsHere(autoState())', box), go: () => vm.runInContext('autoRun()', box) };
 }
 
@@ -93,7 +98,9 @@ test('2 the waits that show it: import, the search, export (the progress window 
   a.match(fnSrc('autoRunHtml'), /data-as-wait role="status">\$\{escapeHtml\(autoWaitText\(r\)\)\}/);
   a.match(fnSrc('renderQueueProgress'), /st\.textContent = exportWaitText\(q, q\.progress\)/);
   const b = fnSrc('renderBgExport');
-  a.match(b, /b\.dataset\.exportShort = j\.hasProgress \? "⬇ " \+ Math\.round\(\(j\.progress \|\| 0\) \* 100\) \+ "%" : "⬇ …";/, 'the short form a narrow window shows');
+  a.match(b, /b\.dataset\.exportShort = j\.hasProgress \? "⬇ " \+ Math\.round\(\(j\.progress \|\| 0\) \* 100\) \+ "%" : "⬇ …";/, 'the icon and the percentage');
+  a.match(b, /b\.textContent = b\.dataset\.exportShort;/, 'shown wide and narrow alike (QQ on #389)'); a.match(b, /b\.title = words;\s*\n\s*b\.setAttribute\("aria-label", words\);/, 'its name in words stays as the tooltip and the label');
+  a.ok(!APP.includes('data-q-reveal="'), 'a finished row has no open-folder button: 保存 and 重试 only');
   a.match(b, /els\.exportTitle\.textContent = bgExportTitle\(j\);/); a.match(fnSrc('bgExportTitle'), /return exportWaitText\(j, pct \/ 100, !!j\.hasProgress\);/, 'the progress window has the wait line');
   // the queue's buttons are buttons: written out as markup, not as text (escaped, 〔保存〕 showed as code and broke the row)
   const q = fnSrc('renderQueue');
@@ -103,16 +110,24 @@ test('2 the waits that show it: import, the search, export (the progress window 
 
 test('3 before it starts: 「这一步在你的电脑上完成。」 is drawn by the judgment the search runs by', () => {
   a.equal(zh('as-here'), '这一步在你的电脑上完成。'); a.equal(en('as-here'), 'This step runs on your computer.');
-  a.equal(A.runsHere({ subs: true, subMode: 'local' }), true, 'the speech model installed on this computer');
-  a.equal(A.runsHere({ subs: true, subMode: 'none' }), true, 'no model: no subtitles are made');
-  a.equal(A.runsHere({ subs: false, subMode: 'cloud' }), true, 'subtitles off: that way is not used');
-  for (const way of ['cloud', 'remote', '', 'toString', '__proto__']) a.equal(A.runsHere({ subs: true, subMode: way }), false, 'a way not known to stay here: ' + way);
+  a.equal(A.runsHere({ subs: true, subMode: 'local', local: true }), true, 'the speech model installed on this computer');
+  a.equal(A.runsHere({ subs: true, subMode: 'none', local: true }), true, 'no model: no subtitles are made');
+  a.equal(A.runsHere({ subs: false, subMode: 'cloud', local: true }), true, 'subtitles off: that way is not used');
+  for (const way of ['cloud', 'remote', '', 'toString', '__proto__']) a.equal(A.runsHere({ subs: true, subMode: way, local: true }), false, 'a way not known to stay here: ' + way);
+  // where the editor's server is (QQ on #389): only a loopback address is this computer; not known is not said
+  for (const local of [false, undefined, null, 'true', 1]) a.equal(A.runsHere({ subs: false, subMode: 'none', local }), false, 'not this computer, or not known: ' + String(local));
+  for (const h of ['localhost', 'LOCALHOST', '127.0.0.1', '127.8.9.1', '::1', '[::1]']) a.equal(A.localHost(h), true, h);
+  for (const h of ['192.168.1.20', '10.0.0.5', 'studio-pc', 'studio-pc.local', '0.0.0.0', '127.0.0.1.example.com', 'localhost.example.com', '1127.0.0.1', '', null, undefined]) a.equal(A.localHost(h), false, String(h));
+  a.match(fnSrc('autoRunsHere'), /local: MontClipAutoSlices\.localHost\(location\.hostname\)/, 'the page asks by its own address');
   const start = fnSrc('autoStartHtml'), i = start.indexOf('data-as-here'), go = start.indexOf('data-as-act="go"');
   a.match(start, /\$\{autoRunsHere\(st\) \? `<p class="as-here" data-as-here>/, 'drawn only when the judgment says here');
   a.ok(i > 0 && i < go && !start.slice(i, go).includes('<details'), 'right above the button, outside 更多设置');
   a.ok(start.indexOf('as-sub-go') < start.indexOf('</details>') && start.indexOf('</details>') < i, '〔去装〕 (a download) is not beside it');
   const run = fnSrc('autoRun');
-  a.ok(run.indexOf('autoRunsHere(st)') > 0 && run.indexOf('autoRunsHere(st)') < run.indexOf('find('), 'the search asks the same judgment before its first request');
+  a.ok(run.indexOf('MontClipAutoSlices.staysOnEditor(') > 0 && run.indexOf('MontClipAutoSlices.staysOnEditor(') < run.indexOf('find('), 'the search asks the same judgment before its first request');
+  a.match(run, /MontClipAutoSlices\.hereFetch\(\(url, init\) => fetch\(url, init\), true\)/, 'and is held to the editor\'s own server everywhere, said or not');
+  a.match(run, /await loadTranscript\(m\.src, false, null, find\)/, 'reading the transcript goes through it');
+  a.match(run, /await transcribeSrcs\(\[m\.src\], \{ \.\.\.transcribeSettings\(\), via: find \}\)/, 'and so does the transcription');
   a.equal((run.replace('(url, init) => fetch(url, init)', '').match(/(?<![A-Za-z_.])fetch\(/g) || []).length, 0, 'every request of the search goes through the guarded fetch');
   for (const other of ['XMLHttpRequest', 'WebSocket', 'sendBeacon', 'EventSource', 'import(']) a.ok(!run.includes(other), other);
 });
@@ -125,7 +140,10 @@ test('3 LOCK: while the line is shown, a search sends 0 requests off this comput
   a.ok(s.asked.length >= 3, 'it did ask the editor\'s own server: ' + s.asked.length);
   const off = s.asked.filter((q) => !A.ownPath(q.url));
   a.deepEqual(off, [], 'requests to anything but the editor\'s own server: 0');
-  for (const q of s.asked) a.match(q.url, /^\/api\/(signals\/loudness\?src=|songs(\?src=|\/cancel|$))/, q.url);
+  for (const q of s.asked) a.match(q.url, /^\/api\/(signals\/loudness\?src=|songs(\?src=|\/cancel|$)|transcript\?src=|asr\/transcribe$)/, q.url);
+  // the subtitle branch really ran, through the same guard: the transcript was read, the recording transcribed, read again
+  a.equal(s.asked.filter((q) => q.url.startsWith('/api/transcript?')).length, 2); a.equal(s.asked.filter((q) => q.url === '/api/asr/transcribe' && q.method === 'POST').length, 1);
+  for (const q of s.asked) a.equal(q.redirect, 'error', 'a redirect is never followed: ' + q.url);
   a.equal(JSON.stringify(s.project), s.before, 'and the project is as it was: nothing changes before she picks');
   // the guard itself: with the line shown, a request to another origin is refused before anything is asked
   let sent = 0; const f = A.hereFetch(async () => { sent += 1; return { ok: true }; }, true);
@@ -133,6 +151,21 @@ test('3 LOCK: while the line is shown, a search sends 0 requests off this comput
     await a.rejects(f(url), { code: 'FIND_NOT_LOCAL' }, String(url));
   a.equal(sent, 0); a.deepEqual(f.sent(), []);
   await f('/api/songs?src=%2Fmedia%2Fa.mp4'); a.equal(sent, 1);
+  let got = null; const g = A.hereFetch(async (url, init) => { got = init; return { ok: true }; }, true);
+  await g('/api/songs', { method: 'POST', redirect: 'follow' }); a.deepEqual(got, { method: 'POST', redirect: 'error' }, 'redirects are refused, whatever the caller asked');
+  await g('/api/songs'); a.deepEqual(got, { redirect: 'error' });
+});
+
+test('3 a second computer on the local network: the line is not said, and the search still asks only the editor\'s own server', async () => {
+  for (const host of ['192.168.1.20', 'studio-pc.local']) {
+    const s = runSearch({ subMode: 'none', kind: 'chat', host });
+    a.equal(s.here(), false, 'the work is done on the editor\'s computer, so the line is not shown: ' + host);
+    await s.go();
+    a.equal(s.st.step, 'review', 'the search itself still works there');
+    a.ok(s.asked.length >= 1); a.deepEqual(s.asked.filter((q) => !A.ownPath(q.url)), []);
+    for (const q of s.asked) a.equal(q.redirect, 'error', q.url);
+  }
+  a.equal(runSearch({ subMode: 'none', host: 'localhost' }).here(), true);
 });
 
 test('3 a way that would open the network: no line, and the search is not started from here (0 requests of any kind)', async () => {
@@ -247,6 +280,10 @@ test('6 export: getting ready counts its seconds; done but not saved says to sav
   a.deepEqual(f('c:\\users\\STREAMER\\desktop\\a.mp4'), { kind: 'named', label: '桌面' }); a.deepEqual(f('C:\\Users\\streamer\\Desktop\\a.mp4', 'en'), { kind: 'named', label: 'Desktop' });
   a.deepEqual(f('C:\\Users\\streamer\\Downloads\\a.mp4'), { kind: 'named', label: '下载' }); a.deepEqual(f('D:\\Media\\Videos\\a.mp4'), { kind: 'named', label: '视频' });
   a.deepEqual(f('D:\\a.mp4'), { kind: 'none', label: '' }, 'a drive\'s root'); a.deepEqual(f('F:\\backup\\Streamer\\a.mp4'), { kind: 'none', label: '' }, 'a folder named as the user');
+  // another account's folder (QQ on #389): its name is that account's name, so none is given
+  a.deepEqual(f('C:\\Users\\OtherUser\\a.mp4'), { kind: 'none', label: '' }); a.deepEqual(f('c:/users/Public/a.mp4'), { kind: 'none', label: '' });
+  a.deepEqual(D.savedFolder('/home/other/a.mp4', { language: 'en', home: '/home/streamer', user: 'streamer' }), { kind: 'none', label: '', file: 'a.mp4' });
+  a.deepEqual(f('C:\\Users\\OtherUser\\clips\\a.mp4'), { kind: 'named', label: 'clips' }, 'a folder inside it: the last folder only, as anywhere');
   a.deepEqual(f(''), { kind: 'none', label: '' }); a.deepEqual(D.savedFolder('/home/streamer/clips/a.mp4', { language: 'en', home: '/home/streamer', user: 'streamer' }), { kind: 'named', label: 'clips', file: 'a.mp4' });
   for (const p of ['E:\\直播\\切片\\a.mp4', 'C:\\Users\\streamer\\a.mp4', 'C:\\Users\\streamer\\Desktop\\a.mp4', 'F:\\backup\\Streamer\\a.mp4'])
     a.ok(!/streamer|[\\/:]/i.test(f(p).label), 'no path, no drive, no user name: ' + JSON.stringify(f(p)));

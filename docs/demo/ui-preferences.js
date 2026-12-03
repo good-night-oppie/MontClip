@@ -230,7 +230,7 @@
     "mixing-audio": ["Mixing audio…", "正在混音…"],
     // background export (#263; for JJ to review)
     "bg-keep-editing": ["Hide, keep editing", "收起，接着剪"],
-    "bg-progress-note": ["The export keeps going. To check on it, click \"Exporting\" at the top.","导出会继续做。想看进度，点顶栏的「导出中」。"],
+    "bg-progress-note": ["The export keeps going. To check on it, click the button with the percentage at the top.","导出会继续做。想看进度，点顶栏带百分比的按钮。"],
     "bg-export-btn": ["Exporting {pct}%", "导出中 {pct}%"],
     "bg-export-preparing": ["Preparing export…", "准备导出…"],
     "bg-export-btn-title": ["An export is running. Click to see its progress or cancel it.", "正在导出。点这里看进度，或者取消。"],
