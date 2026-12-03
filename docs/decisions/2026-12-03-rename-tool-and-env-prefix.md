@@ -65,6 +65,18 @@ Tool names are not stored in her data: projects, versions, transcripts and the s
 bounded tool call (`server/tool-tasks.js`) is filed under the tool's name, so a task id or retry key issued before the
 update cannot be read back after it. The work that call did is saved as before; only the receipt is not found.
 
+## Same names in the Cindy plugin
+
+The Cindy plugin has its own `montclip_status` and `montclip_export`, and the engine's status and export tools now
+carry those names too. They are dispatched on two layers — called directly it is the plugin's, through
+`call_tool({name})` it is the engine's — and they behave differently: the plugin's export asks the streamer for a folder;
+the engine's writes into the data folder and can cut a part of the timeline or a quick sample.
+
+PG, 2026-12-03 (#383): the clash is accepted for this change, on two conditions. No text names either tool bare: every
+mention says which one it is and how it is called, and the clip skill has a table of the two. And the plugin's own export
+refuses `start` / `end` / `preview` (it used to ignore them and export the whole edit after a folder dialog) and names
+the other path. Whether the plugin's two tools are renamed, or the two layers merged, is followed in MontClip-Cindy#112.
+
 ## How it is done
 
 `scripts/rename-fablecut-prefix.cjs` rewrites `fablecut_` and `FABLECUT_` wherever one underscore follows, in every
