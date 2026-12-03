@@ -30,7 +30,9 @@ test('main resolves only a name under exports/, media/ or library/ of this data 
 
 test('a finished export in the queue gets 在文件夹里显示 (desktop only); the click reveals it', () => {
   const app = read('app/app.js');
-  a.match(app, /q\.status === "done" && q\.src && window\.montclipReveal \? `<button type="button" class="btn tiny" data-q-reveal="\$\{escapeHtml\(q\.id\)\}">\$\{escapeHtml\(uiText\("own\.q-reveal"\)\)\}<\/button>` : "",/, 'no dead button in a plain browser');
+  // #283 (PG / JJ, QQ on #389): a finished row has 保存 and 重试 only — no open-folder button; the copy in exports/ is
+  // not the file she saved under another name
+  a.ok(!app.includes('data-q-reveal="'), 'no open-folder button on a finished row');
   a.match(app, /rv = e\.target\.dataset\.qReveal;/);
   a.match(app, /if \(rv\) \{ revealFileBySrc\(q\.src\); return; \}/, 'reveal does not disturb the save flow');
   a.match(app, /async function revealFileBySrc\(src\) \{\s*\n\s*if \(!window\.montclipReveal/, 'a browser without the shell bridge quietly keeps its old behaviour');
