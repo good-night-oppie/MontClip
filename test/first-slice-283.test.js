@@ -28,9 +28,9 @@ function found() {
 function redrawHead() { const s = fnSrc('renderTranscript'), i = s.indexOf('  paintTranscribeBusy();'); a.ok(i > 0 && /loadTranscript\(src\)\.then\(\(\) => renderTranscript\(true\)\)/.test(s.slice(0, i))); return s.slice(0, i) + '}'; }
 /* The page's own search, run as it is: autoRun cut out of app/app.js, the page around it stubbed. fetch is a spy that
    answers as the editor's own server does. */
-function runSearch({ subMode = 'local', kind = 'auto', host = '127.0.0.1' } = {}) {
-  const loudness = recording(), asked = [], st = { picked: new Set(['m1']), subs: true, kind, count: 5, len: 'song', run: null, step: 'start', hist: [], histKept: [], recs: [], clips: [] };
-  const project = { clips: [], media: [{ id: 'm1', src: '/media/rec.mp4', name: 'rec.mp4', duration: DUR }] }, before = JSON.stringify(project);
+function runSearch({ subMode = 'local', kind = 'auto', host = '127.0.0.1', rec = null, dur = DUR } = {}) {
+  const loudness = rec || recording(), asked = [], st = { picked: new Set(['m1']), subs: true, kind, count: 5, len: 'song', run: null, step: 'start', hist: [], histKept: [], recs: [], clips: [] };
+  const project = { clips: [], media: [{ id: 'm1', src: '/media/rec.mp4', name: 'rec.mp4', duration: dur }] }, before = JSON.stringify(project);
   const toasts = []; let transcribed = false;
   const box = { MontClipAutoSlices: A, MontClipHighlightCandidates: H, project, console: { warn() { } }, JSON, Object, Error, Math, Promise, Set, encodeURIComponent,
     performance: { now: () => 0 }, setInterval: () => 1, clearInterval() { }, setTimeout: (f) => { f(); return 0; },
@@ -211,6 +211,39 @@ test('E2 two PK rounds in one recording: each is one card with its start and end
   for (const c of cards) { a.ok(Number.isFinite(c.s) && Number.isFinite(c.e)); a.deepEqual(c.round, [c.s, c.e]); a.ok(c.reasons.length >= 1); }
   a.deepEqual(A.brokenRounds(r.clips, r.rounds), [], 'the check is green');
   a.equal(A.rounds([{ from: 0, to: 45, score: 0.2 }, { from: 45.5, to: 60, score: 0.5, reasons: [{ signal: 'loudness' }] }, { from: 62, to: 70, score: 0.1 }]).length, 2, 'pieces within a second are one round; a real gap starts another');
+});
+
+// a long recording drawn by hand: silence, a long stretch of quiet talk (the usual level), and the lively parts given
+function longRec(dur, parts) {
+  const values = new Array(dur / STEP).fill(-80), put = (f, t, db) => { for (let i = f / STEP; i < t / STEP; i++) values[i] = db; };
+  put(dur - 1500, dur - 100, -34); for (const [f, t, db] of parts) put(f, t, db);
+  return { step: STEP, values };
+}
+test('E2 a round of more than 12 pieces, through the search as the page runs it: one card from its start to its end', async () => {
+  // 14 pieces of 45 s = one 630 s round; the list the panel shows stops at 12 cards, which would end the round 90 s early
+  const rec = longRec(3600, [[100, 730, -14]]), dur = 3600;
+  a.equal(H.candidates({ duration: dur, sentences: [], loudness: rec, danmaku: [] }).length, 12, 'the panel still lists its best 12');
+  const s = runSearch({ kind: 'chat', rec, dur }); await s.go();
+  a.equal(s.st.step, 'review');
+  a.equal(s.st.recs[0].highlights.length, 14, 'the search takes every piece');
+  a.deepEqual(s.st.clips.map((c) => [c.s, c.e]), [[100, 730]], 'not a second less at either end');
+  a.deepEqual(A.brokenRounds(s.st.clips, [{ mediaId: 'm1', from: 100, to: 730 }]), []);
+  a.equal(s.asked.filter((q) => !A.ownPath(q.url)).length, 0);
+});
+test('E2 a round whose middle piece is the 13th best of the recording is not cut through it, and no more cards than asked for', async () => {
+  // a 3-piece round (100 to 235) whose middle piece is quieter than 10 lively moments elsewhere: 12 pieces score above it
+  const singles = Array.from({ length: 10 }, (_, i) => [400 + i * 60, 430 + i * 60, -14]);
+  const rec = longRec(3600, [[100, 145, -10], [145, 190, -22], [190, 235, -10], ...singles]), dur = 3600;
+  const best = H.candidates({ duration: dur, sentences: [], loudness: rec, danmaku: [] });
+  a.equal(best.length, 12); a.ok(!best.some((h) => h.from === 145), 'the middle piece is the one the best 12 leave out');
+  const s = runSearch({ kind: 'chat', rec, dur }); await s.go();
+  a.equal(s.st.recs[0].highlights.length, 13);
+  a.equal(s.st.clips.length, 5, 'count is 5: 11 rounds were found, 5 cards are shown'); a.equal(s.st.few, null);
+  const round = s.st.clips.filter((c) => c.e > 100 && c.s < 235);
+  a.deepEqual(round.map((c) => [c.s, c.e]), [[100, 235]], 'one card, the whole round');
+  a.deepEqual(A.brokenRounds(s.st.clips, [{ mediaId: 'm1', from: 100, to: 235 }]), []);
+  a.match(fnSrc('autoRun'), /MontClipHighlightCandidates\.candidates\(\{[^\n]*\}, \{ max: Infinity \}\)/);
+  a.equal(H.DEFAULTS.max, 12, 'the panel keeps its own limit');
 });
 
 test('E3 〔用这几条〕 then one undo: the timeline is back to 0 clips and the recording file is byte for byte the same', () => {

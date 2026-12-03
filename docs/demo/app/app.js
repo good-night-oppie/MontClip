@@ -11929,7 +11929,9 @@ async function autoRun() {
         if (run.stop) throw Object.assign(new Error("stopped"), { stopped: true });
       }
       run.phase = 2; tick();
-      const highlights = loudness ? MontClipHighlightCandidates.candidates({ duration: m.duration, sentences: [], loudness, danmaku: danmaku.map((t) => ({ t })) }) : [];
+      // every piece, not only the best 12 the panel lists: a round is joined from its pieces (MontClipAutoSlices.rounds) before the
+      // cards are counted, so a piece left out here would cut a long round short, or through its middle (#283)
+      const highlights = loudness ? MontClipHighlightCandidates.candidates({ duration: m.duration, sentences: [], loudness, danmaku: danmaku.map((t) => ({ t })) }, { max: Infinity }) : [];
       run.phase = 3; tick();
       let songs = [];
       if (wantSongs) {
