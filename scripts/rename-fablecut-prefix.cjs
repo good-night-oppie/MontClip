@@ -94,8 +94,24 @@ function* trackedText(root) {
   }
 }
 
+// The generators also write untracked outputs. Check both output trees before the first write.
+function checkedGenerators(root) {
+  const generators = ['docs/docs/build.js', 'docs/demo/sync.js'].filter(g => fs.existsSync(path.join(root, g)));
+  function check(full) {
+    const stat = fs.lstatSync(full);
+    if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()) || fs.realpathSync(full) !== full) {
+      throw new Error('Unsafe generator path: ' + path.relative(root, full));
+    }
+    if (stat.isDirectory()) for (const name of fs.readdirSync(full)) check(path.join(full, name));
+  }
+  for (const g of generators) check(path.dirname(path.join(root, g)));
+  return generators;
+}
+
 /** root: the repository to rewrite (default this one); regenerate: rebuild its generated docs afterwards (default yes). */
 function renameTree({ root = ROOT, regenerate = true, log = console.log } = {}) {
+  root = fs.realpathSync(root);
+  const generators = regenerate ? checkedGenerators(root) : [];
   let changed = 0;
   let occurrences = 0;
   for (const [f, src] of trackedText(root)) {
@@ -107,8 +123,7 @@ function renameTree({ root = ROOT, regenerate = true, log = console.log } = {}) 
     occurrences += count;
   }
   log(`renamed ${occurrences} occurrence(s) across ${changed} file(s)`);
-  const generators = ['docs/docs/build.js', 'docs/demo/sync.js'].filter((g) => fs.existsSync(path.join(root, g)));
-  if (regenerate && generators.length) {
+  if (generators.length) {
     log(`regenerating docs (${generators.join(', ')}) …`);
     for (const g of generators) execFileSync(process.execPath, [g], { stdio: 'inherit', cwd: root });
   }

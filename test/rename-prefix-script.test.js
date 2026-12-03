@@ -74,6 +74,22 @@ test('index symlink entries are skipped even in a checkout with regular link pla
   a.equal(fs.readFileSync(path.join(d, 'link'), 'utf8'), 'fablecut_docs');
 });
 
+test('default CLI preflights both output trees before rewriting or running either generator', t => {
+  const stub = 'require("fs").appendFileSync("generator-runs", "ran")';
+  const d = repo(t, { 'docs/docs/build.js': stub, 'docs/demo/sync.js': stub,
+    'saved/index.html': 'original bytes', 'source.txt': 'fablecut_frame' });
+  const link = path.join(d, 'docs/demo/app');
+  fs.symlinkSync(path.join(d, 'saved'), link, 'junction');
+  try {
+    const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts/rename-fablecut-prefix.cjs'), '--root', d], { encoding: 'utf8' });
+    a.notEqual(run.status, 0);
+    a.match(run.stderr, /Unsafe generator path/);
+    a.equal(fs.existsSync(path.join(d, 'generator-runs')), false);
+    a.equal(fs.readFileSync(path.join(d, 'saved/index.html'), 'utf8'), 'original bytes');
+    a.equal(fs.readFileSync(path.join(d, 'source.txt'), 'utf8'), 'fablecut_frame');
+  } finally { fs.unlinkSync(link); }
+});
+
 // The acceptance of #383, kept as a test: outside history, licence files, the two rename scripts, this test and
 // lines marked fablecut-keep, no tracked file writes an old name. A branch that brings one back fails here; running
 // the script on it once puts it right.
