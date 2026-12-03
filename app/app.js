@@ -21707,13 +21707,13 @@ function renderQueue() {
       (q.report && q.report.checks.some((c) => !c.ok && c.code === "AUDIO_ONE_SIDED" && oneSidedWarning(c).ids)
         ? `<button type="button" class="btn tiny" data-q-fix="${escapeHtml(q.id)}">${escapeHtml(uiText("own.export-one-sided-fix"))}</button>` : "") +
       // the buttons are markup the editor builds here from escaped text: written out as they are (escaped as text they
-      // showed as code and pushed the row off the queue; #283 needs 〔保存〕 beside 「导好了…」)
+      // showed as code and pushed the row off the queue; #283 needs 〔保存〕 beside 「导好了…」). 保存 opens the save window
+      // again, and reads 已保存 once a save went through; a background export is started again from Export (a new copy of
+      // the timeline), not from here
       `</div><div class="xq-actions">${[
-      // 保存 opens the save window again; once a save went through, 已保存
       q.status === "done" && q.src ? (q.saved ? `<span class="dlv-q-saved">${escapeHtml(uiText("own.q-saved"))}</span>` : `<button type="button" class="btn tiny" data-q-save="${escapeHtml(q.id)}"${q.saving ? ` disabled title="${escapeHtml(uiText("own.save-busy"))}"` : ""}>${escapeHtml(uiText("own.q-save"))}</button>`) : "",
       q.status === "done" && q.src && window.montclipReveal ? `<button type="button" class="btn tiny" data-q-reveal="${escapeHtml(q.id)}">${escapeHtml(uiText("own.q-reveal"))}</button>` : "",
       q.bg && q.status === "running" ? `<button type="button" class="btn tiny" data-q-bgcancel="${escapeHtml(q.id)}">${escapeHtml(uiText("term.cancel"))}</button>` : "",
-      // a background export is started again from Export (a new copy of the timeline), not from here
       !q.bg && (q.status === "failed" || q.status === "cancelled") ? `<button type="button" class="btn tiny" data-q-retry="${escapeHtml(q.id)}">${escapeHtml(uiText("btnRetryThis"))}</button>` : "",
       blank ? `<button type="button" class="btn tiny" data-q-copy="${escapeHtml(q.id)}" title="${escapeHtml(uiText("copyProblemNote"))}">${escapeHtml(uiText("btnCopyProblem"))}</button>` : "",
       q.status !== "running" ? `<button type="button" class="btn tiny" data-q-remove="${escapeHtml(q.id)}" title="Remove from the queue">✕</button>` : "",
