@@ -1369,12 +1369,12 @@ let toastTimer = null;
    once saved its copy in exports/ may go (desktop/export-downloads.js); a cancel keeps it and says where it is, and
    its queue row then says it was saved. The browser shows the message as before. */
 const pendingSaves = new Map(), pendingExports = new Set(), pendingKinds = new Map();   // name → success message · exports · kind
-/* Show a workspace file in the desktop shell (an export, or a media/library src). The page passes only the same
+/* Show a workspace file in the desktop shell (a media/library src; the export queue has no such button, #283). The page passes only the same
    /exports/… or /media|/library/… name it already serves; the shell resolves it inside the data folder. */
 async function revealFileBySrc(src) {
-  if (!window.montclipReveal || !isLocalSrc(src) && !String(src || "").startsWith("/exports/")) return;
+  if (!window.montclipReveal || !isLocalSrc(src)) return;
   const r = await window.montclipReveal.show(src).catch(() => ({ ok: false }));
-  if (!r || r.ok !== true) toast(uiText(r && r.code === "REVEAL_NOT_FOUND" ? (String(src).startsWith("/exports/") ? "own.reveal-not-found-export" : "own.reveal-not-found") : "own.reveal-failed"));
+  if (!r || r.ok !== true) toast(uiText(r && r.code === "REVEAL_NOT_FOUND" ? "own.reveal-not-found" : "own.reveal-failed"));
 }
 function saveDownload(href, name, { savedMsg, exportFile = false, kind = null } = {}) {
   const a = document.createElement("a");
@@ -22831,8 +22831,8 @@ $("btnQueueClear")?.addEventListener("click", () => {
 });
 $("exportQueueList")?.addEventListener("click", (e) => {
   if (e.target.dataset.qBgcancel) { bgExport?.cancel(); return; }
-  const r = e.target.dataset.qRetry, x = e.target.dataset.qRemove, s = e.target.dataset.qSave, c = e.target.dataset.qCopy, f = e.target.dataset.qFix, rv = e.target.dataset.qReveal;
-  const q = exportQueue.find((v) => v.id === (r || x || s || c || f || rv));
+  const r = e.target.dataset.qRetry, x = e.target.dataset.qRemove, s = e.target.dataset.qSave, c = e.target.dataset.qCopy, f = e.target.dataset.qFix;
+  const q = exportQueue.find((v) => v.id === (r || x || s || c || f));
   if (!q) return;
   if (c) { copyProblem(sayError(q, "export-queue")); return; }
   // 〔改成两边都有〕 under a one-sided warning: the same fix as the open-project question (one undo step)
@@ -22843,7 +22843,6 @@ $("exportQueueList")?.addEventListener("click", (e) => {
     return;
   }
   // show the exported file in its folder (desktop shell; a browser keeps the status line)
-  if (rv) { revealFileBySrc(q.src); return; }
   // save this export again: it names itself, so the copy goes only once a save completes
   if (s) { if (q.saving) return; q.saving = true; renderQueue(); saveDownload(q.src, q.file || decodeURIComponent(q.src.split("/").pop()), { exportFile: true }); return; }
   if (r) { q.status = "pending"; q.error = null; q.code = null; q.progress = 0; }
