@@ -5,8 +5,10 @@
    the internal UMD globals `FableCutXxx` — to "MontClip". It never touches:
 
      B-class (breaking, see docs/decisions/2026-11-04-rename-internal-globals.md):
-       - MCP tool names `fablecut_*` and the serverInfo name `fablecut`
-       - `FABLECUT_*` environment variables
+       - the serverInfo name `fablecut`
+       - MCP tool names `fablecut_*` and `FABLECUT_*` environment variables — not by this script:
+         scripts/rename-fablecut-prefix.cjs renamed them since (#383,
+         docs/decisions/2026-12-03-rename-tool-and-env-prefix.md)
        - the `~/FableCut` data folder (paths.js)
        - `.mcp.json` / `.claude-plugin/*.json` registration names
        - `X-FableCut-*` HTTP headers

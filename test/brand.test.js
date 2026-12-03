@@ -30,7 +30,7 @@ test('package and bundle metadata say MontClip',()=>{
  a.equal(man.name,'montclip');a.equal(man.display_name,'MontClip');
  for(const k of ['description','long_description','homepage'])a.ok(!/fablecut/i.test(man[k]||''),k);
  a.equal(pkg.bin.fablecut,'server/cli.js','the fablecut command stays (internal identifier)');
- for(const t of man.tools)a.match(t.name,/^fablecut_/,'MCP tool names unchanged');
+ for(const t of man.tools)a.match(t.name,/^montclip_/,'MCP tool names start with montclip_ (#383)');
 });
 
 // QQ's option A (Deja, 2026-11-02): nothing is published to npm or the MCP registry until the

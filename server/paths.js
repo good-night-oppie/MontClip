@@ -11,7 +11,7 @@
                analysis. Must outlive an update.
 
    Standalone (`node server.js`) they are the same directory, which is exactly
-   how MontClip has always behaved. Set FABLECUT_DATA_DIR to split them; the
+   how MontClip has always behaved. Set MONTCLIP_DATA_DIR to split them; the
    plugin sets it to ${CLAUDE_PLUGIN_DATA}. Installed from npm (the code sits
    under node_modules, e.g. the npx cache) the default is ~/FableCut.
    ═══════════════════════════════════════════════════════════════════════════ */
@@ -23,8 +23,21 @@ const path = require("path");
 
 const APP_DIR = path.resolve(__dirname, "..");
 const FROM_NPM = APP_DIR.split(path.sep).includes("node_modules");
-const DATA_DIR = process.env.FABLECUT_DATA_DIR
-  ? path.resolve(process.env.FABLECUT_DATA_DIR)
+
+/* #383: the launch parameters were renamed to MONTCLIP_* and the old names are no longer read.
+   A launcher that still sets the old data-folder parameter would be ignored without a word, and
+   the editor would open on another, empty folder. So that one refuses to start and says what to
+   change; nothing is opened, created or moved. Any other old-named parameter is named on stderr. */
+const OLD_PREFIX = "FABLECUT_"; // fablecut-keep: read only to refuse it
+const oldNamed = [...new Set(Object.keys(process.env).map((k) => (process.platform === "win32" ? k.toUpperCase() : k)))]
+  .filter((k) => k.startsWith(OLD_PREFIX) && process.env[k] && !process.env["MONTCLIP_" + k.slice(OLD_PREFIX.length)]);
+if (oldNamed.includes(OLD_PREFIX + "DATA_DIR")) {
+  throw new Error(OLD_PREFIX + "DATA_DIR is set, but this version reads MONTCLIP_DATA_DIR. Nothing was opened or changed. " +
+    "Set MONTCLIP_DATA_DIR to the same folder and start again.");
+}
+for (const k of oldNamed) console.error("MontClip: " + k + " is not read any more; set MONTCLIP_" + k.slice(OLD_PREFIX.length) + " instead.");
+const DATA_DIR = process.env.MONTCLIP_DATA_DIR
+  ? path.resolve(process.env.MONTCLIP_DATA_DIR)
   : FROM_NPM ? path.join(os.homedir(), "FableCut") : APP_DIR;
 const SPLIT = DATA_DIR !== APP_DIR;
 
