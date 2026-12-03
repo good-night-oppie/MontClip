@@ -2923,7 +2923,7 @@ WebCodecs / Realtime export, and `/api/export/begin` all use this value; pass th
 
 ## Export
 
-In the desktop app, completed queue entries and local media have **Show in folder**.
+In the desktop app, local media have **Show in folder**; a finished row of the export queue has 保存 and 重试 only (#283).
 Workspace lookups reject symlinks and directory junctions. After a native Save dialog
 completes, the main process remembers the chosen destination for that export's `src`
 for this app session; revealing it selects the saved file even after the workspace
@@ -2938,8 +2938,8 @@ Export is the Export button → dialog, or `montclip_export` from an agent (belo
    (`bg-export.js`, MontClip#263): a hidden page of the editor (`/?exportWorker=<id>`)
    renders a copy of the timeline taken when Export is clicked, so the progress
    window can be closed and editing goes on; later edits are not in that file. The
-   top bar's Export button shows Preparing export… until the first progress message, then Exporting N%
-   (⬇ … / ⬇ N% on a narrow window); the progress title shows the wait line (see "From a long recording to the
+   top bar's Export button shows ⬇ … until the first progress message, then ⬇ N%, at every width (its tooltip and
+   label say Preparing export… / Exporting N%); the progress title shows the wait line (see "From a long recording to the
    first slice"). The button reopens the progress window
    (Cancel). The toast and queue name the file; only a changed timeline adds the
    click time (HH:MM) and asks to export again to include later edits. Readback
@@ -3379,12 +3379,17 @@ no outbound request. The pure logic is in `auto-slices.js`; `test/first-slice-28
   first 10 s or under 3 %; 大约还要 N 分钟 (rounded up; 大约还要 H 小时 M 分 past an hour); 不到 1 分钟; 已用 N 秒 where a stretch
   has no percentage (never a made-up rest); 还在处理，这一步比较慢 when nothing moved for 30 s. The number changes at most
   every 5 s and goes up only when the new estimate is more than 20 % above the one shown. The top bar's Export button
-  is as before (its words, and 「⬇ 37%」 alone on a narrow window); the progress window and the queue carry the line.
-- **Before it starts.** Right above 〔开始找高光〕, 「这一步在你的电脑上完成。」 is drawn by `runsHere({subs, subMode})`, the same
-  judgment the search runs by: a way of making subtitles that is not listed in `SUB_WAYS` as staying on this computer
-  hides the line, and the search is then not started from here. While the line holds, every request of the search goes
-  through `hereFetch`, which refuses anything but a path of the editor's own server (`FIND_NOT_LOCAL`, nothing sent). The
-  test runs the page's own `autoRun` and counts 0 requests to anything else.
+  shows the icon and the percentage, 「⬇ 37%」 (「⬇ …」 while it gets ready), wide and narrow alike; its words are its
+  tooltip and label. The progress window and the queue carry the line.
+- **Before it starts.** Right above 〔开始找高光〕, 「这一步在你的电脑上完成。」 is drawn by `runsHere({subs, subMode, local})`. Two
+  things must hold. The search stays on the editor's server (`staysOnEditor`): a way of making subtitles that is not
+  listed in `SUB_WAYS` as staying there hides the line, and the search is then not started from here. And the editor's
+  server is this computer (`local`: the page's own address is a loopback one, `localHost`): a second computer that opens
+  the editor over the local network is not told the work happens on it. Said or not, every request of the search — the
+  loudness, the songs, reading the transcript and the transcription — goes through `hereFetch`, which refuses anything
+  but a path of the editor's own server (`FIND_NOT_LOCAL`, nothing sent) and never follows a redirect
+  (`redirect: "error"`). The test runs the page's own `autoRun`, `loadTranscript`, `transcribeFile` and `transcribeSrcs`,
+  subtitles on, and counts 0 requests to anything else.
 - **A round stays whole.** The highlight engine cuts a lively run longer than 45 s into pieces that touch. `rounds()` joins
   the pieces of one recording that touch or lie within 1 s into one round (a PK from its start to its result) and
   `build()` makes one card of it; `brokenRounds(cards, rounds)` lists every round some card cuts through, and is the
@@ -3394,7 +3399,8 @@ no outbound request. The pure logic is in `auto-slices.js`; `test/first-slice-28
   export that is not saved yet reads 「导好了，点「保存」选个文件夹存起来」 beside 〔保存〕; once the save completed, 「已存进「{folder}」
   文件夹：{file}」. The main process works the folder out (`desktop/export-downloads.js` `savedFolder`): the last folder's
   name only, the system's Desktop / Downloads / Videos … by the name the interface language shows, 「已存进你的个人文件夹」
-  for her personal folder, 「已存好：{file}」 for a drive's root. `montclip:download:done` carries `{state, name, removed,
+  for her personal folder, 「已存好：{file}」 for a drive's root or straight into another account's folder (its name is that
+  account's name). `montclip:download:done` carries `{state, name, removed,
   folder: {kind, label, file}}` (file: the name it was saved under); no path and no user name reaches the page. There is
   no open-folder button with it. The queue's buttons (保存, 重试这条 …) are written out as buttons: escaped as text they
   had shown as code and broken the row.
