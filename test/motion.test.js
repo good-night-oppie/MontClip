@@ -151,7 +151,7 @@ test("agent: shape and null clips, setShape / removeShape, setParent and the com
   const dir = makeDataDir(t, motionProject());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   const clip = (id) => readProject(dir).clips.find((c) => c.id === id);
 
   let r = await patch(
@@ -202,7 +202,7 @@ test("agent: shape and null clips, setShape / removeShape, setParent and the com
   r = await patch({ op: "updateClip", id: "c_s", set: { parent: "c_s" } });
   assert.match(r.text, /makes a loop/);
 
-  const compact = await mcp.callTool("fablecut_get_project", { compact: true });
+  const compact = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(compact.text, /c_a V1 .* parent:c_n/);
   assert.match(compact.text, /c_s V2 .*shape \[4 shapes: polygon\(6\) #7b6cff, "Bar" rect #00ff00 2 keys, group\(line stroke #ff0000\/8\)\]/);
   assert.match(compact.text, /c_n V3 .* null \{"x":200\}/);
@@ -298,7 +298,7 @@ test("agent: setMotionPath, setTextPath, motion blur props and the compact view"
   const dir = makeDataDir(t, motionProject());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   const clip = (id) => readProject(dir).clips.find((c) => c.id === id);
   let r = await patch(
     { op: "addClip", clip: { id: "c_s", kind: "shape", track: "V2", start: 0, duration: 4, props: { shapes: [{ type: "star" }], motionBlur: 180 },
@@ -331,7 +331,7 @@ test("agent: setMotionPath, setTextPath, motion blur props and the compact view"
   assert.match(r.text, /pout must be a number/);
 
   await patch({ op: "setMotionPath", id: "c_s", path: "smooth" });
-  const compact = await mcp.callTool("fablecut_get_project", { compact: true });
+  const compact = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(compact.text, /c_s V2 .*"motionBlur":180.*kf:x\(3\),y\(3\) path:curved/);
   assert.match(compact.text, /c_t V3 .*"textPath":"path\(3\)"/);
 });

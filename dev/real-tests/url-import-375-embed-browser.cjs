@@ -49,7 +49,7 @@ test("#375 (2) in the real page: 「不要」, Esc and 「下载」 on the assis
   // the engine as Cindy runs it
   const token = crypto.randomBytes(32).toString("hex"), port = await freePort(), dir = makeDataDir(t);
   const child = spawn(process.execPath, [path.join(ROOT, "server/server.js")], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", FABLECUT_DATA_DIR: dir, FABLECUT_NO_FS_WATCH: "1",
+    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_FS_WATCH: "1",
       MONTCLIP_DESKTOP: "", MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: token } });
   child.stdout.resume(); child.stderr.resume();
   const exited = new Promise((r) => child.on("exit", r));
@@ -68,8 +68,8 @@ test("#375 (2) in the real page: 「不要」, Esc and 「下载」 on the assis
   }
   // the assistant's tools in the Cindy plugin's worker, embedded the same way; each call carries the task's session
   const SESSION = "task-375";
-  const worker = startHostWorker(t, dir, { FABLECUT_PORT: String(port), MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: token,
-    FABLECUT_TEST_IMPORT_ALLOW_PRIVATE: "1", NODE_EXTRA_CA_CERTS: path.join(tmp, "cert.pem") });
+  const worker = startHostWorker(t, dir, { MONTCLIP_PORT: String(port), MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: token,
+    MONTCLIP_TEST_IMPORT_ALLOW_PRIVATE: "1", NODE_EXTRA_CA_CERTS: path.join(tmp, "cert.pem") });
   const mcp = { callTool: (name, args) => worker.callTool(name, args, SESSION) };
   // the task ticket the worker registers for this task's editor window (a plain request to 127.0.0.1)
   const ticket = await new Promise((resolve, reject) => {
@@ -102,21 +102,21 @@ test("#375 (2) in the real page: 「不要」, Esc and 「下载」 on the assis
     };
     const cards = () => evaluate(`document.querySelectorAll("dialog[data-iu-card]").length`);
     // 「不要」
-    const p1 = mcp.callTool("fablecut_import_media", { path: url("no.mp4") });
+    const p1 = mcp.callTool("montclip_import_media", { path: url("no.mp4") });
     const c1 = await card(); r.card = c1;
     await click(c1.no);
     r.no = await p1; r.hitsAfterNo = hits.length;
-    const p1b = await mcp.callTool("fablecut_import_media", { path: url("no.mp4") });
+    const p1b = await mcp.callTool("montclip_import_media", { path: url("no.mp4") });
     r.noAgain = p1b; r.cardAfterNoAgain = await cards(); r.hitsAfterNoAgain = hits.length;
     // Esc
-    const p2 = mcp.callTool("fablecut_import_media", { path: url("esc.mp4") });
+    const p2 = mcp.callTool("montclip_import_media", { path: url("esc.mp4") });
     r.cardEsc = await card();
     await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     r.esc = await p2; r.hitsAfterEsc = hits.length;
     // 「下载」 — first a script's .click() (not trusted): nothing happens, the card stays open, the call waits
     let p3done = false;
-    const p3 = mcp.callTool("fablecut_import_media", { path: url("yes.mp4") }).then((v) => { p3done = true; return v; });
+    const p3 = mcp.callTool("montclip_import_media", { path: url("yes.mp4") }).then((v) => { p3done = true; return v; });
     const c3 = await card();
     r.scriptClick = await evaluate(`(() => { document.querySelector('dialog[data-iu-card] [data-iu-choice="download"]').click(); return true; })()`);
     await new Promise((res) => setTimeout(res, 1500));

@@ -1,4 +1,4 @@
-/* P8 (Deja, 2026-11-05): fablecut_transcribe on three short clips of a two-hour, 8.2 GB livestream replay.
+/* P8 (Deja, 2026-11-05): montclip_transcribe on three short clips of a two-hour, 8.2 GB livestream replay.
    Two things went wrong on europa (the Cindy plugin, Linux): the plugin's copy of the engine had no
    desktop/asr-manifest.json, so the first request to /api/asr/* threw while loading asr-models.js and took the
    whole engine down (the agent then heard "the editor stopped reporting progress"); and a clip's words meant
@@ -181,7 +181,7 @@ test("a copy of the engine without desktop/asr-manifest.json (the plugin's): /ap
   for (const f of ["ffmpeg-manifest.json", "fetch-ffmpeg.cjs"]) fs.copyFileSync(path.join(ROOT, "desktop", f), path.join(app, "desktop", f));
   const dataDir = makeDataDir(t);
   fs.mkdirSync(path.join(dataDir, "media"), { recursive: true }); fs.writeFileSync(path.join(dataDir, "media", "a.wav"), Buffer.alloc(100));
-  const s = await startServer(t, dataDir, { FABLECUT_NO_FS_WATCH: "1", MONTCLIP_ASR_DIR: path.join(dataDir, "no-asr") }, { serverJs: path.join(app, "server/server.js") });
+  const s = await startServer(t, dataDir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_ASR_DIR: path.join(dataDir, "no-asr") }, { serverJs: path.join(app, "server/server.js") });
   t.after(() => fs.rmSync(app, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   const st = await fetch(s.base + "/api/asr/status");
   a.equal(st.status, 200);
@@ -198,7 +198,7 @@ test("the server: a stand-in engine without its native part is not ready, and sa
   fs.writeFileSync(path.join(asrDir, "engine", "node_modules", "sherpa-onnx-node", "package.json"), "{}");
   fs.writeFileSync(path.join(asrDir, "silero_vad.onnx"), Buffer.alloc(643854));
   fs.mkdirSync(path.join(dataDir, "media"), { recursive: true }); fs.writeFileSync(path.join(dataDir, "media", "a.wav"), Buffer.alloc(100));
-  const s = await startServer(t, dataDir, { FABLECUT_NO_FS_WATCH: "1", MONTCLIP_ASR_DIR: asrDir, MONTCLIP_ASR_MODELS_DIR: path.join(dataDir, "no-models") });
+  const s = await startServer(t, dataDir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_ASR_DIR: asrDir, MONTCLIP_ASR_MODELS_DIR: path.join(dataDir, "no-models") });
   const st = await (await fetch(s.base + "/api/asr/status")).json();
   a.equal(st.engine.ready, false);
   const r = await fetch(s.base + "/api/asr/transcribe", { method: "POST", body: JSON.stringify({ src: "/media/a.wav", ranges: [[0, 1]] }) });
@@ -207,7 +207,7 @@ test("the server: a stand-in engine without its native part is not ready, and sa
   a.equal(bad.status, 400, "ranges must be [from, to] with to > from");
 });
 
-/* ── fablecut_transcribe: a long file's clips ask for their windows only ── */
+/* ── montclip_transcribe: a long file's clips ask for their windows only ── */
 
 function fakeTab(t, base) {
   const tickets = [], waiters = [];
@@ -249,18 +249,18 @@ const bootLong = async (t) => {
   const dir = makeDataDir(t, longProject());
   fs.mkdirSync(path.join(dir, "media"), { recursive: true });
   fs.writeFileSync(path.join(dir, "media", path.basename(LONG)), Buffer.alloc(4096));
-  const srv = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   return { dir, ...srv };
 };
 
-test("fablecut_transcribe on clips of a two-hour file asks for their windows only, and only once", async (t) => {
+test("montclip_transcribe on clips of a two-hour file asks for their windows only, and only once", async (t) => {
   const { dir, base, port } = await bootLong(t);
   const tab = fakeTab(t, base);
   await tab.connected();
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
 
-  const pending = mcp.callTool("fablecut_transcribe", { clipIds: ["sh_her1_a", "sh_her2_a", "sp_a"] });
+  const pending = mcp.callTool("montclip_transcribe", { clipIds: ["sh_her1_a", "sh_her2_a", "sp_a"] });
   const ticket = await tab.next();
   a.deepEqual(ticket.transcribe, { srcs: [LONG], tracks: { [LONG]: 0 }, model: "paraformer-zh", language: "zh", again: false,
     ranges: { [LONG]: [[4438.5, 4447.901], [4450.7, 4459.134]] } });
@@ -273,13 +273,13 @@ test("fablecut_transcribe on clips of a two-hour file asks for their windows onl
   a.match(read.text, /我们/);
 
   // the same clips again: covered, no job
-  const again = await mcp.callTool("fablecut_transcribe", { clipIds: ["sh_her2_a"] });
+  const again = await mcp.callTool("montclip_transcribe", { clipIds: ["sh_her2_a"] });
   a.equal(again.isError, false, again.text);
   a.doesNotMatch(again.text, /Transcribed/);
   a.equal(tab.pending(), 0);
 
   // a clip elsewhere in the file: only its window is asked for
-  const more = mcp.callTool("fablecut_transcribe", { clipIds: ["later", "sp_a"] });
+  const more = mcp.callTool("montclip_transcribe", { clipIds: ["later", "sp_a"] });
   const t2 = await tab.next();
   a.deepEqual(t2.transcribe.ranges, { [LONG]: [[98.5, 104.5]] });
   await post(base, "/api/export/job/claim?id=" + t2.id);
@@ -287,14 +287,14 @@ test("fablecut_transcribe on clips of a two-hour file asks for their windows onl
   a.equal((await more).isError, false);
 });
 
-test("fablecut_transcribe: no speech engine or model is said plainly, with its code — not as a stalled editor", async (t) => {
+test("montclip_transcribe: no speech engine or model is said plainly, with its code — not as a stalled editor", async (t) => {
   const { dir, base, port } = await bootLong(t);
   const tab = fakeTab(t, base);
   await tab.connected();
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
   for (const [code, re] of [["ASR_ENGINE_MISSING", /还没有听写程序/], ["ASR_MODEL_MISSING", /还没装听写模型/]]) {
-    const pending = mcp.callTool("fablecut_transcribe", { clipIds: ["sp_a"] });
+    const pending = mcp.callTool("montclip_transcribe", { clipIds: ["sp_a"] });
     const ticket = await tab.next();
     await post(base, "/api/export/job/claim?id=" + ticket.id);
     await post(base, "/api/export/job/report?id=" + ticket.id, { status: "failed", error: `${LONG}: the speech engine is missing from this copy of MontClip (${code})` });

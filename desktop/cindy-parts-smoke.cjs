@@ -44,9 +44,9 @@ BrowserWindow.prototype.loadURL = async function (...args) {
       TodoListCard: `()=>({todos:[{content:'找出每首歌',status:'completed'},{content:'定开头和结尾',status:'in_progress',activeForm:'正在定开头和结尾'},{content:'放到时间线上',status:'pending'}]})`,
       ErrorMessageCard: `()=>({message:'没发成：密钥不对'})`,
       ThinkingCard: `()=>({content:'看了项目和字幕',isStreaming:true,startedAt:Date.now()-88000,blockKey:'think-1'})`,
-      ToolCallCard: `()=>({toolName:'fablecut_patch_project',toolInput:{ops:[]},summary:'改了第 2 段的结尾'})`,
+      ToolCallCard: `()=>({toolName:'montclip_patch_project',toolInput:{ops:[]},summary:'改了第 2 段的结尾'})`,
       WorkGroupBlock: `()=>({blockId:'work:smoke',durationMs:58000,isStreaming:false,childItems:[{kind:'tools',key:'t1',resultMap:new Map([['u1','ok']]),settledIds:new Set(['u1']),
-        toolCalls:[{clientId:'u1',toolUseId:'u1',role:'tool_use',content:'第 2 段结尾 1:18:42 → 1:18:44（往后 2 秒）',toolName:'fablecut_patch_project',toolInput:{explain:'改片段的开头和结尾'}}]}]})`,
+        toolCalls:[{clientId:'u1',toolUseId:'u1',role:'tool_use',content:'第 2 段结尾 1:18:42 → 1:18:44（往后 2 秒）',toolName:'montclip_patch_project',toolInput:{explain:'改片段的开头和结尾'}}]}]})`,
       AskUserQuestionPrompt: `()=>({sessionId:'s1',pending:{requestId:'q1',questions:[{question:'这段要不要留？',header:'留不留',multiSelect:false,options:[{label:'留',description:'放到时间线上'},{label:'不留',description:'先不放'}]}]},onAnswer:(id,a)=>{window.__answer=[id,a];},
         viewerState:'expanded',onViewerStateChange:()=>{},draft:null,onDraftChange:()=>{}})`,
     };

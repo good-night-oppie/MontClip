@@ -23,10 +23,10 @@ for(const partial of [false,true]) test('MCP timeout privacy and direct/bounded 
  });
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  t.after(()=>new Promise(r=>server.close(r)));
- const mcp=startMcp(t,dir,{FABLECUT_PORT:String(server.address().port)});
+ const mcp=startMcp(t,dir,{MONTCLIP_PORT:String(server.address().port)});
  const args={mediaIds:['m'],timeout:0.01};
- const direct=await mcp.callTool('fablecut_transcribe',args);
- const bounded=JSON.parse((await mcp.callTool('fablecut_transcribe',{...args,wait_ms:5000})).text);
+ const direct=await mcp.callTool('montclip_transcribe',args);
+ const bounded=JSON.parse((await mcp.callTool('montclip_transcribe',{...args,wait_ms:5000})).text);
  a.equal(direct.isError,true);a.equal(bounded.status,'failed');
  const wire=JSON.stringify({direct,bounded});
  a.ok(!wire.includes(dir)&&!wire.includes(dir.replaceAll('\\','/')));
@@ -40,8 +40,8 @@ for(const partial of [false,true]) test('MCP timeout privacy and direct/bounded 
  for(const [i,p] of require('./fixtures/private-paths.cjs').entries()){
   injectedError="could not open '"+p+"' (EACCES)";
   const input={mediaIds:['m'],timeout:30+i};
-  const raw=await mcp.callTool('fablecut_transcribe',input);
-  const receipt=JSON.parse((await mcp.callTool('fablecut_transcribe',{...input,wait_ms:5000})).text);
+  const raw=await mcp.callTool('montclip_transcribe',input);
+  const receipt=JSON.parse((await mcp.callTool('montclip_transcribe',{...input,wait_ms:5000})).text);
   a.equal(raw.text,'Error: '+receipt.error,p);
   a.doesNotMatch(JSON.stringify({raw,receipt}),/someone|Some One|Some%20One|O'Brien|server|share/i,p);
   a.match(receipt.error,/could not open '…\/x.json' \(EACCES\)/);

@@ -5,7 +5,7 @@
    stays registered, so switching back is instant. The whole file is
    processed, not just a clip's window, so `in` points stay valid and linked
    stems keep their timing (and their channel layout). Used by server.js
-   (POST /api/denoise) and the MCP server (fablecut_denoise). */
+   (POST /api/denoise) and the MCP server (montclip_denoise). */
 "use strict";
 const fs = require("fs");
 const path = require("path");

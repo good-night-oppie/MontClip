@@ -31,7 +31,7 @@ test("a Range read the client drops closes its file (no handle left behind per s
   fs.mkdirSync(path.join(dir, "media"), { recursive: true });
   const size = 8 * 1048576;
   fs.writeFileSync(path.join(dir, "media", "clip.mp4"), Buffer.alloc(size, 1));
-  const { port, child } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { port, child } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const dropped = () => new Promise((resolve) => {
     const req = http.get({ host: "127.0.0.1", port, path: "/media/clip.mp4", headers: { Range: `bytes=${Math.floor(Math.random() * size / 2)}-` } }, (res) => {
       res.once("data", () => { req.destroy(); resolve(); });
@@ -71,7 +71,7 @@ function upload(port, name, mb, { abortAt } = {}) {
 
 test("an upload is written to disk as it arrives, not held in memory", { skip: !supported && "needs Get-Process or /proc" }, async (t) => {
   const dir = makeDataDir(t);
-  const { port, child } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { port, child } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const start = stats(child.pid).privateMB;
   let peak = start;
   const timer = setInterval(() => { try { peak = Math.max(peak, stats(child.pid).privateMB); } catch {} }, 150);
@@ -85,7 +85,7 @@ test("an upload is written to disk as it arrives, not held in memory", { skip: !
 
 test("uploads keep their rules: never overwrite, the bytes intact, a dropped upload leaves nothing", async (t) => {
   const dir = makeDataDir(t);
-  const { port } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { port } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const media = path.join(dir, "media");
   fs.mkdirSync(media, { recursive: true });
   fs.writeFileSync(path.join(media, "a.bin"), "already here");
@@ -123,7 +123,7 @@ test("at start only .part files older than 24 hours are removed from .uploads", 
   for (const f of [old, fresh, other]) fs.writeFileSync(f, "x");
   const day = Date.now() / 1000 - 25 * 3600;
   fs.utimesSync(old, day, day); fs.utimesSync(other, day, day);
-  await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   a.equal(fs.existsSync(old), false, "a .part older than 24 h goes");
   a.equal(fs.existsSync(fresh), true, "a .part another server may still be writing stays");
   a.equal(fs.existsSync(other), true, "only .part files are touched");

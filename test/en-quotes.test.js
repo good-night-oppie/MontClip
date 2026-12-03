@@ -40,5 +40,5 @@ test('every English string the interface shows quotes with “ ”, never 「」
 test('the check finds what it is for, and leaves Chinese and the AI\'s descriptions alone',()=>{
  const english=(t)=>{const o=t.replace(/「[^」]*」/g,'');return QUOTE.test(t)&&!/[一-鿿]/.test(o)&&/[A-Za-z]{3,}/.test(o);};
  a.ok(english('"Took out 「{name}」"'));a.ok(!english('"已拿掉「{name}」"'));a.ok(!english('"Took out “{name}”"'));
- a.ok(!/fablecut_|mcp/.test(['ui-preferences.js','app/app.js'].join()),'the AI\'s descriptions are not in the scope');
+ a.ok(!/montclip_|mcp/.test(['ui-preferences.js','app/app.js'].join()),'the AI\'s descriptions are not in the scope');
 });

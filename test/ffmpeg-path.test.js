@@ -91,7 +91,7 @@ function noPathEnv(t, extra) {
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), "fc-nopath-"));
   t.after(() => fs.rmSync(empty, { recursive: true, force: true }));
   return { PATH: empty, Path: empty, MONTCLIP_FFMPEG: "", MONTCLIP_FFPROBE: "", MONTCLIP_FFMPEG_DIR: "",
-    MONTCLIP_FFMPEG_PACKAGED: "", FABLECUT_NO_FS_WATCH: "1", ...extra };
+    MONTCLIP_FFMPEG_PACKAGED: "", MONTCLIP_NO_FS_WATCH: "1", ...extra };
 }
 const post = (base, p, body) => fetch(base + p, { method: "POST", body: JSON.stringify(body) });
 

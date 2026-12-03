@@ -55,7 +55,7 @@ const STATES = [
 
 for (const theme of ["dark", "light"]) {
   test(`${theme} theme: every text in the review box at least 4.5:1`, { skip, timeout: 120000 }, async (t) => {
-    const { base } = await startServer(t, makeDataDir(t, project), { FABLECUT_NO_FS_WATCH: "1" });
+    const { base } = await startServer(t, makeDataDir(t, project), { MONTCLIP_NO_FS_WATCH: "1" });
     const url = base + (theme === "light" ? "/?host=cindy&theme=light" : "/");
     const t0 = Date.now();
     const out = await measureContrast({ browser, url, width: 1280, height: 900, settleMs: 1500, states: STATES });

@@ -6,7 +6,7 @@
      ASR_MANIFEST_MISSING  this copy of MontClip lacks desktop/asr-manifest.json
      ASR_ENGINE_MISSING    no engine folder (sherpa-onnx-node, its native part for this system, the VAD)
      ASR_MODEL_MISSING     the engine is there, the speech model is not
-   fablecut_transcribe turns each into a plain sentence for the user (drafts for JJ). */
+   montclip_transcribe turns each into a plain sentence for the user (drafts for JJ). */
 "use strict";
 const test = require("node:test");
 const a = require("node:assert/strict");
@@ -21,7 +21,7 @@ const ROOT = path.join(__dirname, "..");
 async function ask(t, env, opts) {
   const dataDir = makeDataDir(t);
   fs.mkdirSync(path.join(dataDir, "media"), { recursive: true }); fs.writeFileSync(path.join(dataDir, "media", "a.wav"), Buffer.alloc(100));
-  const s = await startServer(t, dataDir, { FABLECUT_NO_FS_WATCH: "1", ...env(dataDir) }, opts);
+  const s = await startServer(t, dataDir, { MONTCLIP_NO_FS_WATCH: "1", ...env(dataDir) }, opts);
   const st = await fetch(s.base + "/api/asr/status");
   const status = { http: st.status, body: await st.json() };
   const tr = await fetch(s.base + "/api/asr/transcribe", { method: "POST", body: JSON.stringify({ src: "/media/a.wav" }) });
@@ -83,7 +83,7 @@ test("everything installed: status says no code", () => {
   a.equal(S.code({ engine: { ready: true }, vad: { ready: true }, asr: { ready: true } }), null);
 });
 
-test("fablecut_transcribe: a package without the speech manifest is said plainly too", () => {
+test("montclip_transcribe: a package without the speech manifest is said plainly too", () => {
   const src = fs.readFileSync(path.join(ROOT, "server/mcp-server.js"), "utf8");
   a.match(src, /ASR_MANIFEST_MISSING/, "mcp-server knows the code");
   const S = require("../server/asr-status.js");

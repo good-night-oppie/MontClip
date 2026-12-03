@@ -7,7 +7,7 @@
                      import, cut and export were run on a computer without the transcription program (#165). The
                      model's size comes from desktop/asr-manifest.json.
      agentCode(code) → {code, missing: "manifest" | "engine" | "model", ids}: for the agent only, never shown to the user
-     SAY[code]       → what fablecut_transcribe answers: all of the above.
+     SAY[code]       → what montclip_transcribe answers: all of the above.
      hidePaths(text) → the text with every absolute path cut to "…/<its last part>": an error that leaves this
                      computer's server for a page or an agent says which file, never where it is (QQ on #165).
    Zero dependencies; required by the server and the MCP server. Reading the manifest may fail (that is the first

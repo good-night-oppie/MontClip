@@ -37,7 +37,7 @@ def cover_rect():
 
 
 def ops(media_id, cover=True, name="redact-zoom shot"):
-    """fablecut_patch_project ops for the shot. cover=False is the verifier's positive control only."""
+    """montclip_patch_project ops for the shot. cover=False is the verifier's positive control only."""
     W, H, FPS = CANVAS
     x, y, w, h = cover_rect()
     out = [{"op": "setProject", "set": {"name": name, "width": W, "height": H, "fps": FPS, "background": "#090D16"}},

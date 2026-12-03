@@ -72,7 +72,7 @@ const names = (dir, sub) => { try { return fs.readdirSync(path.join(dir, sub)).s
 
 test("a preview job writes to previews/, never to exports/; the project is not touched; the file is served", { skip, timeout: 120_000 }, async (t) => {
   const dir = makeDataDir(t, seedProject({ revision: 7, inPoint: 1, outPoint: 3 }));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   const before = fs.readFileSync(path.join(dir, "project.json"), "utf8");
   const tab = fakeTab(t, base);
   await tab.connected();
@@ -114,7 +114,7 @@ test("a preview job writes to previews/, never to exports/; the project is not t
 
 test("a page cannot ask for previews/ by itself; a request without preview still exports to exports/", { skip, timeout: 120_000 }, async (t) => {
   const dir = makeDataDir(t);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const begin = await post(base, "/api/export/begin", { fps: 30, frames: 30, profile: "prores422", name: "own", hasAudio: false, preview: true });
   assert.equal(begin.status, 200, JSON.stringify(begin.body));
   assert.deepEqual(names(dir, "previews"), [], "a bare preview:true in the body does nothing");
@@ -148,7 +148,7 @@ test("a sample run never removes a file it did not register, however much it loo
     fs.writeFileSync(path.join(prev, n), "sentinel"); fs.utimesSync(path.join(prev, n), old, old);
   }
   fs.mkdirSync(path.join(prev, "fablecut-abc123")); fs.utimesSync(path.join(prev, "fablecut-abc123"), old, old);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   const tab = fakeTab(t, base);
   await tab.connected();
   const made = await runSample(t, base, tab);
@@ -174,7 +174,7 @@ test("after a sample is saved at most 20 registered samples are left; the oldest
     fs.writeFileSync(f, "x"); fs.utimesSync(f, new Date(now - (i + 1) * 60_000), new Date(now - (i + 1) * 60_000));
     store.addFile(n);
   }
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   const tab = fakeTab(t, base);
   await tab.connected();
   const made = await runSample(t, base, tab);
@@ -229,7 +229,7 @@ test("checkExportSpan: an end past the timeline and a preview over 30 s are refu
 
 test("/api/export/request answers 400 with the reason for an end past the timeline or a preview over 30 s", { timeout: 60_000 }, async (t) => {
   const dir = makeDataDir(t, seedProject({ media: [{ id: "m_a", name: "a.mp4", kind: "video", src: "/media/a.mp4", duration: 60 }], clips: [{ id: "c_a", mediaId: "m_a", kind: "video", track: "V1", start: 0, in: 0, duration: 32 }] }));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   const past = await post(base, "/api/export/request", { where: "headless", range: { start: 31, end: 35 }, preview: true, profile: "prores422" });
   assert.equal(past.status, 400, JSON.stringify(past.body));
   assert.equal(past.body.code, "RANGE_PAST_END");
@@ -241,13 +241,13 @@ test("/api/export/request answers 400 with the reason for an end past the timeli
   assert.deepEqual(names(dir, "previews"), [], "nothing was started");
 });
 
-test("fablecut_export takes start and end together, not with range, and says where a sample is", () => {
+test("montclip_export takes start and end together, not with range, and says where a sample is", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "server", "mcp-server.js"), "utf8");
   assert.match(src, /pass start and end together/);
   assert.match(src, /pass start and end, or range/);
   assert.match(src, /startsWith\("\/previews\/"\) \? PREVIEWS_DIR : EXPORTS_DIR/);
   const tools = require("../server/mcp-tools");
-  const t = (Array.isArray(tools) ? tools : Object.values(tools)).find((x) => x && x.name === "fablecut_export");
+  const t = (Array.isArray(tools) ? tools : Object.values(tools)).find((x) => x && x.name === "montclip_export");
   for (const k of ["start", "end", "preview"]) assert.ok(t.inputSchema.properties[k], k + " is a parameter");
   assert.match(t.inputSchema.properties.preview.description, /at most 30 s/, "the tool says how long a sample may be");
   assert.match(t.inputSchema.properties.end.description, /RANGE_PAST_END/);
@@ -257,7 +257,7 @@ test("fablecut_export takes start and end together, not with range, and says whe
    can encode H.264, else ProRes 422, which every build can. Anything the caller names is kept; a normal export is unchanged. */
 async function withTab(t, env) {
   const dir = makeDataDir(t, seedProject({ revision: 2 }));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser"), ...env });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser"), ...env });
   const tab = fakeTab(t, base); await tab.connected();
   return { base, dir };
 }
@@ -322,14 +322,14 @@ test("when the registry cannot be written, the work folder that was just made is
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("fablecut_export through MCP names the reason code (RANGE_PAST_END, PREVIEW_TOO_LONG) as well as the words", { skip, timeout: 120_000 }, async (t) => {
+test("montclip_export through MCP names the reason code (RANGE_PAST_END, PREVIEW_TOO_LONG) as well as the words", { skip, timeout: 120_000 }, async (t) => {
   const { startMcp } = require("./helpers");
   const dir = makeDataDir(t, seedProject({ revision: 2, media: [{ id: "m_a", name: "a.mp4", kind: "video", src: "/media/a.mp4", duration: 32 }],
     clips: [{ id: "c_a", mediaId: "m_a", kind: "video", track: "V1", start: 0, in: 0, duration: 32 }] }));
-  const { port } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
+  const { port } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const run = async (args) => { try { const r = await mcp.callTool("fablecut_export", { wait: false, where: "tab", ...args }); return String(r && (r.text || JSON.stringify(r))); } catch (e) { return String(e.message || e); } };
+  const run = async (args) => { try { const r = await mcp.callTool("montclip_export", { wait: false, where: "tab", ...args }); return String(r && (r.text || JSON.stringify(r))); } catch (e) { return String(e.message || e); } };
   assert.match(await run({ preview: true, start: 31, end: 35 }), /RANGE_PAST_END/);
   assert.match(await run({ preview: true, start: 0, end: 31 }), /PREVIEW_TOO_LONG/);
 });

@@ -20,7 +20,7 @@
   const DEFAULT_MODE = "manual";
   const NAMES = Object.freeze({ "zh-CN": { plan: "计划", manual: "手动", auto: "自动", yolo: "全自动" }, en: { plan: "Plan", manual: "Manual", auto: "Auto", yolo: "Full auto" } });
   // read-only steps 手动 runs without asking (only looking at the project's own summary); the rest ask the first time
-  const DEFAULT_WHITELIST = Object.freeze(["fablecut_status", "fablecut_docs", "fablecut_get_project", "fablecut_encode_profiles"]);
+  const DEFAULT_WHITELIST = Object.freeze(["montclip_status", "montclip_docs", "montclip_get_project", "montclip_encode_profiles"]);
   const ALL = Object.freeze(["once", "session", "deny"]), EVERY_TIME = Object.freeze(["once", "deny"]);
 
   const modeLabel = (mode, language) => NAMES[language === "zh-CN" ? "zh-CN" : "en"][mode] || "";
@@ -28,7 +28,7 @@
 
   /** One step's fate. Reads only these keys: anything else (the AI's reply, its args) is never looked at. */
   function decide({ mode, capability, args, language, whitelist = DEFAULT_WHITELIST, approved, external, bytes = 0, scopeBytes = 0 } = {}) {
-    // args are read only where the table says the risk depends on them (fablecut_import_media: a web address is blocked)
+    // args are read only where the table says the risk depends on them (montclip_import_media: a web address is blocked)
     const risk = Cap.riskOf(capability, args), label = Cap.label(capability, language), ok = approved === true;
     if (risk === "blocked") return refuse("BLOCKED", risk, label);
     if (!MODES.includes(mode)) return refuse("MODE_UNKNOWN", risk, label);

@@ -4,7 +4,7 @@
       stretch; the check's 20 s limit killed the read and the clip counted as unreadable — the export failed and its file
       was deleted, though the sound had been read and the clip really was quiet. Out of time is not unreadable: the file
       is kept, with a warning that the piece could not be checked (EXPORT_CLIP_UNCHECKED). A real read error still fails.
-   2. On the profile export path (no delivery: what fablecut_export {} takes when the project has none) the reply was
+   2. On the profile export path (no delivery: what montclip_export {} takes when the project has none) the reply was
       {ok, src} only, so 「第 N 段是无声的」 never reached the job.
    3. A failed job's record had code: null; the page's reason code is kept now.
    Synthetic media only: a fragmented MP4 (thousands of moof boxes) and a 1 ms limit standing in for the slow disk. */
@@ -99,7 +99,7 @@ async function profileExport(t, env, srcFile) {
   const data = makeDataDir(t, seedProject({ revision: 1 }));
   fs.mkdirSync(path.join(data, 'media'), { recursive: true });
   fs.copyFileSync(srcFile, path.join(data, 'media', 'rec.mp4'));
-  const { base } = await startServer(t, data, { FABLECUT_NO_FS_WATCH: '1', ...env });
+  const { base } = await startServer(t, data, { MONTCLIP_NO_FS_WATCH: '1', ...env });
   const post = (route, b, json = true) => fetch(base + route, { method: 'POST', ...(json ? { headers: { 'Content-Type': 'application/json' } } : {}), body: json ? JSON.stringify(b) : b });
   const jpeg = execFileSync(FF.path('ffmpeg'), ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=gray:size=320x180', '-frames:v', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', '-'], { windowsHide: true });
   const wav = execFileSync(FF.path('ffmpeg'), ['-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=1', '-f', 'wav', '-'], { windowsHide: true });
@@ -142,7 +142,7 @@ test('the page hands a profile export\'s warnings to the job result, as the deli
   a.ok(fast.includes('ok: true, src: end.src, ...(end.report ? { report: end.report } : {}) }]'), 'the profile output carries end.report');
   a.ok(fast.includes(': end.report ? { result: { outputs: result.outputs } } : {}) }, true);'), 'and the job result carries it');
   a.ok(fast.includes('{ exportFile: true, ...(end.report ? { savedMsg: exportReportLine(end.report) } : {}) }'), 'an export from the editor says it too');
-  // fablecut_export reads outputs[0].report for one file
+  // montclip_export reads outputs[0].report for one file
   a.match(read('server/mcp-server.js'), /const rep = outs && outs\[0\] && outs\[0\]\.report;/);
   // the job keeps the result the page reports
   const { createExportJobs } = require('../server/export-jobs');
@@ -171,7 +171,7 @@ test('a failed export job keeps its reason code (EXPORT_AUDIO_FAILED …) in the
     a.equal(jobs.get(k.id).code, null, String(code));
   }
   jobs.shutdown();
-  // the page sends the code it failed with; fablecut_export says it
+  // the page sends the code it failed with; montclip_export says it
   const fast = body(app, 'async function fastExport(');
   a.ok(fast.includes('reportExportJob(job, { status: "failed", error: msg, ...(e && typeof e.code === "string" ? { code: e.code } : {}) }, true);'));
   // tool-error-exits.test.js checks the real MCP reply keeps this code and redacts its reason.

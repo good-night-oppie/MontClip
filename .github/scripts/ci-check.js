@@ -90,7 +90,7 @@ function validateJson() {
 
 /* AP.4: the "Check the data-dir split" assertions, word for word. Under
    `node -e`, `require('./server/paths')` resolves against process.cwd(), so both run
-   with cwd = ROOT. The second carries FABLECUT_DATA_DIR, as in ci.yml. */
+   with cwd = ROOT. The second carries MONTCLIP_DATA_DIR, as in ci.yml. */
 const SPLIT_DEFAULT = `const p = require('./server/paths');
 if (p.SPLIT) { console.error('expected SPLIT=false with no env'); process.exit(1); }
 if (p.PROJECT_FILE !== require('path').join(process.cwd(), 'project.json')) {
@@ -102,7 +102,7 @@ console.log('default layout OK');
 const SPLIT_ENV = `const path = require('path');
 const fs = require('fs');
 const p = require('./server/paths');
-const want = path.resolve(process.env.FABLECUT_DATA_DIR);
+const want = path.resolve(process.env.MONTCLIP_DATA_DIR);
 if (!p.SPLIT) { console.error('expected SPLIT=true'); process.exit(1); }
 for (const [k, v] of Object.entries({
   PROJECT_FILE: 'project.json', MEDIA_DIR: 'media',
@@ -124,7 +124,7 @@ function dataDirSplit() {
   const env = {};
   run(process.execPath, ["-e", SPLIT_DEFAULT], { env: { ...process.env, ...env }, stdio: "inherit" });
   run(process.execPath, ["-e", SPLIT_ENV], {
-    env: { ...process.env, FABLECUT_DATA_DIR: "/tmp/fc-data" },
+    env: { ...process.env, MONTCLIP_DATA_DIR: "/tmp/fc-data" },
     stdio: "inherit",
   });
 }

@@ -23,7 +23,7 @@ const { makeDataDir, seedProject, startServer, bundledH264 } = require("./helper
 const have = FF.available("ffmpeg") && FF.available("ffprobe");
 const noFf = !have && "no ffmpeg / ffprobe here (node desktop/fetch-ffmpeg.cjs, or MONTCLIP_FFMPEG_DIR)";
 const browser = findBrowser();
-const noBrowser = noFf || (!browser && "no Chrome / Edge / Chromium to export headless (FABLECUT_CHROME)");
+const noBrowser = noFf || (!browser && "no Chrome / Edge / Chromium to export headless (MONTCLIP_CHROME)");
 const SECONDS = 10, FPS = 30, EVENTS = [1, 3.5, 6, 8.5], FRAME = 1 / FPS;
 
 let dir = null, codec = null;
@@ -55,7 +55,7 @@ async function exportThrough(t, media) {
   const data = makeDataDir(t, seedProject({ media: [], clips: [] }));
   fs.mkdirSync(path.join(data, "media"), { recursive: true });
   fs.copyFileSync(path.join(dir, "obs-3600.mkv"), path.join(data, "media", "obs-3600.mkv"));
-  const { base } = await startServer(t, data, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, data, { MONTCLIP_NO_FS_WATCH: "1" });
   const doc = await (await fetch(base + "/api/project")).json();
   Object.assign(doc, { name: "start", width: 320, height: 180, fps: FPS, revision: (doc.revision || 0) + 1,
     media: [{ id: "m", name: "obs-3600.mkv", kind: "video", src: "/media/obs-3600.mkv", width: 320, height: 180, ...media }],
@@ -108,7 +108,7 @@ test("an export that comes out black and silent while the footage is not is not 
   const data = makeDataDir(t, seedProject({ media: [], clips: [] }));
   fs.mkdirSync(path.join(data, "media"), { recursive: true });
   fs.copyFileSync(path.join(dir, "obs-3600.mkv"), path.join(data, "media", "obs-3600.mkv"));
-  const { base } = await startServer(t, data, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, data, { MONTCLIP_NO_FS_WATCH: "1" });
   const post = (route, body, json = true) => fetch(base + route, { method: "POST", ...(json ? { headers: { "Content-Type": "application/json" } } : {}), body: json ? JSON.stringify(body) : body });
   const jpeg = cp.execFileSync(ffmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=black:size=320x180", "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "-"], { windowsHide: true });
   const wav = cp.execFileSync(ffmpeg(), ["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "2", "-f", "wav", "-"], { windowsHide: true });

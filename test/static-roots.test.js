@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { ROOT, makeDataDir, startServer, rawGet } = require("./helpers");
 
-const NO_WATCH = { FABLECUT_NO_FS_WATCH: "1" };
+const NO_WATCH = { MONTCLIP_NO_FS_WATCH: "1" };
 const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8");
 
 /** What the editor page asks the static route for: index.html's local src/href and app.js's workers (page-relative). */

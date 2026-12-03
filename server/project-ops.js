@@ -1,5 +1,5 @@
-/* MontClip project operations: what `fablecut_patch_project` does to a
-   project document, the compact project view, and `fablecut_set_project`'s
+/* MontClip project operations: what `montclip_patch_project` does to a
+   project document, the compact project view, and `montclip_set_project`'s
    checks. No I/O: the MCP server reads and writes project.json around them,
    and the module runs unchanged anywhere else a document needs the same ops,
    validation and messages (it loads in a browser too).
@@ -14,12 +14,12 @@
        ctx.checkProfile(id) → throws if id is not an encoding profile
        ctx.mediaInfo(src) → the file's probed details (media-probe.js), null = no
                            such file, undefined = can't tell (relinkMedia / replaceMedia)
-     compactView(doc) → the one-line-per-clip summary of fablecut_get_project
+     compactView(doc) → the one-line-per-clip summary of montclip_get_project
      checkProject(doc) → validates and normalizes a whole document in place
-                         (fablecut_set_project); throws on the first problem
+                         (montclip_set_project); throws on the first problem
      timelineEdit(proj, op, refuseLocked, lockReason, ctx) → note (split … crossfade)
      describeScopes(job) · describeScopeLines(stats) · TEXT_ONLY_NOTE · describeTrack(result)
-                       → what fablecut_scopes, fablecut_frame and fablecut_track say
+                       → what montclip_scopes, montclip_frame and montclip_track say
 
    In a browser it loads as a plain script (global `MontClipProjectOps`)
    after the modules it uses, the same way edit-ops.js does. */
@@ -474,7 +474,7 @@
           const m = proj.media.find((x) => x.id === op.id);
           if (!m) throw new Error(`${name}: no media ${op.id}`);
           const src = String(op.src || "");
-          if (!/^\/(media|library)\//.test(src)) throw new Error(`${name}: src must be a /media/… or /library/… path (import the file first with fablecut_import_media)`);
+          if (!/^\/(media|library)\//.test(src)) throw new Error(`${name}: src must be a /media/… or /library/… path (import the file first with montclip_import_media)`);
           const info = ctx.mediaInfo ? ctx.mediaInfo(src) : undefined;
           if (info === null) throw new Error(`${name}: no file at ${src}`);
           const kindOf = MediaLib.kindFromName(src);
@@ -1302,7 +1302,7 @@
           return `    ${c.id} ${c.track} ${r3(c.start)}s+${r3(c.duration)}s ${c.kind}` + (c.mediaId ? `(${c.mediaId})` : "") + (c.kind === "comp" ? `(${c.compId})` : "") +
             (c.name ? ` "${c.name}"` : "") + (c.parent ? ` parent:${c.parent}` : "") + fmtProps(c.props, c.kind);
         })])] : []),
-      `(compact view — full JSON: fablecut_get_project without compact; edit via fablecut_patch_project)`,
+      `(compact view — full JSON: montclip_get_project without compact; edit via montclip_patch_project)`,
     ];
     return lines.join("\n");
   }
@@ -1354,11 +1354,11 @@
     "Measured, not described: these are brightness, dominant colours, texture (detail within the",
     "frame) and change-since-the-previous-sample. They cannot tell you the subject — a person, a",
     "car, a landscape, text on screen. To choose footage by what it shows, use a vision-capable",
-    "model and drop `text:true`, or stay with fablecut_analyze_reference for structure.",
+    "model and drop `text:true`, or stay with montclip_analyze_reference for structure.",
   ].join("\n");
 
-  /** color.js scopeStats → text lines, for fablecut_frame {text:true} in timeline
-   *  mode. Same measurements fablecut_scopes reports, so a text-only agent gets
+  /** color.js scopeStats → text lines, for montclip_frame {text:true} in timeline
+   *  mode. Same measurements montclip_scopes reports, so a text-only agent gets
    *  the composed picture described on the same terms as a source frame. */
   function describeScopeLines(st) {
     const L = st.luma, cast = st.cast;
@@ -1371,7 +1371,7 @@
     ].join("\n");
   }
 
-  /* ── Scopes (fablecut_scopes): one graded still, measured in the editor ── */
+  /* ── Scopes (montclip_scopes): one graded still, measured in the editor ── */
   function describeScopes(j) {
     if (j.status !== "done") return `Scope reading ${j.id} ${j.status}${j.error ? ": " + j.error : ""}`;
     const r = j.result || {}, st = r.stats;

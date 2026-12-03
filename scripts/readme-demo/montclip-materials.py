@@ -16,11 +16,11 @@ src = pathlib.Path(os.environ.get("MONTCLIP_SRC", str(here.parent.parent))).reso
 with Session(work, src, "materials") as mc:
     mk = work / "synthetic-source.mp4"
     subprocess.run([sys.executable, str(here / "make-synthetic-source.py"), str(mk)], check=True)
-    o = mc.call([{"name": "fablecut_import_media", "arguments": {"path": str(mk)}},
-                 {"name": "fablecut_frame", "arguments": {"path": str(mk), "frames": 12, "cols": 4, "from": 0, "to": 12, "width": 320}, "saveImage": str(work / "contact-sheet.jpg")},
-                 {"name": "fablecut_frame", "arguments": {"path": str(mk), "t": 3, "width": 1280}, "saveImage": str(work / "detail-t3.jpg")}], "m1")
+    o = mc.call([{"name": "montclip_import_media", "arguments": {"path": str(mk)}},
+                 {"name": "montclip_frame", "arguments": {"path": str(mk), "frames": 12, "cols": 4, "from": 0, "to": 12, "width": 320}, "saveImage": str(work / "contact-sheet.jpg")},
+                 {"name": "montclip_frame", "arguments": {"path": str(mk), "t": 3, "width": 1280}, "saveImage": str(work / "detail-t3.jpg")}], "m1")
     SRC = json.loads(re.search(r"Imported → (\{.*?\})\n", o).group(1))["id"]
     ops = redact_shot.ops(SRC)  # crop + zoom + opaque gift-bar cover (see redact_shot.py)
-    mc.call([{"name": "fablecut_patch_project", "arguments": {"ops": ops}}, {"name": "fablecut_get_project", "arguments": {"compact": True}}], "m2")
-    mc.call([{"name": "fablecut_export", "arguments": {"range": "entire", "preset": "custom", "where": "headless", "timeout": 1200,
+    mc.call([{"name": "montclip_patch_project", "arguments": {"ops": ops}}, {"name": "montclip_get_project", "arguments": {"compact": True}}], "m2")
+    mc.call([{"name": "montclip_export", "arguments": {"range": "entire", "preset": "custom", "where": "headless", "timeout": 1200,
               "delivery": {"width": 1280, "height": 720, "fps": 60, "container": "mp4", "video": {"codec": "h264"}, "audio": {"codec": "none"}, "filename": "redact-zoom"}}}], "m3")

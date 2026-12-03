@@ -11,7 +11,7 @@ const V = require('../ui-preferences');
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 
 /* A stand-in browser: a tiny program started the way the engine starts Chrome (same flags, the page's address last).
-   FABLECUT_CHROME must be one program, so each stand-in is a .cmd / shell file that runs node with a script. */
+   MONTCLIP_CHROME must be one program, so each stand-in is a .cmd / shell file that runs node with a script. */
 function standIn(t, script) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc247-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -19,9 +19,9 @@ function standIn(t, script) {
   fs.writeFileSync(js, script);
   const exe = path.join(dir, process.platform === 'win32' ? 'browser.cmd' : 'browser.sh');
   fs.writeFileSync(exe, process.platform === 'win32' ? `@"${process.execPath}" "${js}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`, { mode: 0o755 });
-  const saved = process.env.FABLECUT_CHROME;
-  process.env.FABLECUT_CHROME = exe;
-  t.after(() => { if (saved == null) delete process.env.FABLECUT_CHROME; else process.env.FABLECUT_CHROME = saved; });
+  const saved = process.env.MONTCLIP_CHROME;
+  process.env.MONTCLIP_CHROME = exe;
+  t.after(() => { if (saved == null) delete process.env.MONTCLIP_CHROME; else process.env.MONTCLIP_CHROME = saved; });
   return exe;
 }
 const QUICK_CLEAN = 'process.exit(0);';                                   // what an elevated Chrome's first process does
@@ -79,7 +79,7 @@ test('④ elevated, but the browser crashes for another reason (it says somethin
 });
 
 /* The same five cases against the exit handler itself, on every platform (no stand-in file to start): the browser is
-   node, which exits at once — with code 9 for Chrome's flags (a crash), or with code 0 when FABLECUT_CHROME's flags are
+   node, which exits at once — with code 9 for Chrome's flags (a crash), or with code 0 when MONTCLIP_CHROME's flags are
    swallowed by NODE_OPTIONS-free `node -e`. Here the process is replaced by a fake with the fields the handler reads. */
 function fakeRun({ elevated, code, afterMs, claimed = false, host = 'cindy' }) {
   const src = read('server/export-jobs.js');
@@ -131,12 +131,12 @@ test('the exit handler, all five cases of the spec', () => {
    always leave at once — on GitHub's Windows runner (elevated, Chrome present) it was still pending after 15.8 s (QQ's
    review 5900419860) — so required CI covers the decision with the stand-ins and the exit-handler unit above, and this
    runs only on a machine where that quick exit has been seen (the Win11 runs in the PR). */
-const realBrowser = (() => { const saved = process.env.FABLECUT_CHROME; delete process.env.FABLECUT_CHROME; try { return require('../server/export-jobs').findBrowser(); } finally { if (saved != null) process.env.FABLECUT_CHROME = saved; } })();
+const realBrowser = (() => { const saved = process.env.MONTCLIP_CHROME; delete process.env.MONTCLIP_CHROME; try { return require('../server/export-jobs').findBrowser(); } finally { if (saved != null) process.env.MONTCLIP_CHROME = saved; } })();
 const realSkip = process.env.MONTCLIP_E2E_ELEVATED !== '1' ? 'opt-in: set MONTCLIP_E2E_ELEVATED=1 on a machine where an elevated browser is known to exit at once'
   : process.platform !== 'win32' ? 'Windows only' : !require('../server/export-jobs').isElevated() ? 'this process is not elevated' : !realBrowser ? 'no Chrome / Edge' : false;
 test('Windows, really elevated, a real browser: the export job ends at once with the administrator code, and the queue takes the next job', { skip: realSkip, timeout: 60000 }, async (t) => {
-  const saved = process.env.FABLECUT_CHROME; delete process.env.FABLECUT_CHROME;
-  t.after(() => { if (saved != null) process.env.FABLECUT_CHROME = saved; });
+  const saved = process.env.MONTCLIP_CHROME; delete process.env.MONTCLIP_CHROME;
+  t.after(() => { if (saved != null) process.env.MONTCLIP_CHROME = saved; });
   /* The browser that restarted itself without the elevation is still running after the job has ended: the engine does
      not put it away yet (that is MontClip#241, the export side of #243). So this test gives the job a profile folder
      of its own (keepProfile) and puts that browser away itself, by the folder (browser-procs.js). */

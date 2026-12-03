@@ -1,4 +1,4 @@
-/* Transcripts over the REST API and fablecut_transcribe. The test plays the
+/* Transcripts over the REST API and montclip_transcribe. The test plays the
    editor tab (an SSE reader that claims the transcribe job and saves a
    transcript, as the real tab does once the local server has transcribed), so the protocol,
    the timeline mapping, find and cut are covered without a browser or a model.
@@ -72,25 +72,25 @@ const boot = async (t) => {
   fs.mkdirSync(path.join(dir, "media"), { recursive: true });
   fs.writeFileSync(path.join(dir, "media", "a.wav"), Buffer.alloc(4096));
   fs.writeFileSync(path.join(dir, "media", "music.wav"), Buffer.alloc(4096));
-  const srv = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   return { dir, ...srv };
 };
 
 test('MC-08: tool timeout reports incomplete work and the readable partial transcript path', async t => {
   const { dir, base, port } = await boot(t), tab = fakeTab(t, base);
   await tab.connected();
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
-  const started = JSON.parse((await mcp.callTool('fablecut_transcribe', { mediaIds: ['m_a'], timeout: 0.1, wait_ms: 0, idempotency_key: 'timeout' })).text);
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
+  const started = JSON.parse((await mcp.callTool('montclip_transcribe', { mediaIds: ['m_a'], timeout: 0.1, wait_ms: 0, idempotency_key: 'timeout' })).text);
   assert.equal(started.status, 'running');
   const ticket = await tab.next();
   await postOK(base, '/api/export/job/claim?id=' + ticket.id);
   await postOK(base, '/api/transcript?src=/media/a.wav', { duration: 10, words: WORDS, spans: [[0, 3]] });
-  const result = JSON.parse((await mcp.callTool('fablecut_transcribe', { taskId: started.taskId, wait_ms: 5000 })).text);
+  const result = JSON.parse((await mcp.callTool('montclip_transcribe', { taskId: started.taskId, wait_ms: 5000 })).text);
   assert.equal(result.status, 'failed'); assert.match(result.error, /没听完/);
   assert.equal(result.saved.length, 1);
   assert.match(result.saved[0], /^analysis\/transcripts\//);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, result.saved[0]), 'utf8')).words, WORDS);
-  const again = JSON.parse((await mcp.callTool('fablecut_transcribe', { mediaIds: ['m_a'], timeout: 0.1, wait_ms: 0, idempotency_key: 'timeout' })).text);
+  const again = JSON.parse((await mcp.callTool('montclip_transcribe', { mediaIds: ['m_a'], timeout: 0.1, wait_ms: 0, idempotency_key: 'timeout' })).text);
   assert.deepEqual(again, result);
 });
 
@@ -98,8 +98,8 @@ test('MC-04: captions finish in their original project after another task opens 
   const { dir, base, port } = await boot(t), tab = fakeTab(t, base);
   await tab.connected();
   const origin = (await get(base, '/api/projects')).body.active;
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
-  const started = JSON.parse((await mcp.callTool('fablecut_captions', { clipIds: ['c_a'], wait_ms: 0, idempotency_key: 'captions-a' })).text);
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
+  const started = JSON.parse((await mcp.callTool('montclip_captions', { clipIds: ['c_a'], wait_ms: 0, idempotency_key: 'captions-a' })).text);
   const ticket = await tab.next();
   await postOK(base, '/api/export/job/claim?id=' + ticket.id);
   const other = await postOK(base, '/api/projects', { action: 'new', name: 'Other task' });
@@ -116,7 +116,7 @@ test('MC-04: captions finish in their original project after another task opens 
   assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'projects', origin, 'project.json'), 'utf8')).clips.some(c => c.kind === 'text'));
   // Direct MCP callers must return to the owning project before querying; the plugin supplies its captured scope.
   await postOK(base, '/api/projects', { action: 'open', id: origin });
-  const result = JSON.parse((await mcp.callTool('fablecut_captions', { taskId: started.taskId, wait_ms: 5000 })).text);
+  const result = JSON.parse((await mcp.callTool('montclip_captions', { taskId: started.taskId, wait_ms: 5000 })).text);
   assert.equal(result.status, 'complete', result.error);
   assert.ok(readProject(dir).clips.some(c => c.kind === 'text'));
   const pj = require('../server/projects').createProjects({ dataDir: dir, projectFile: path.join(dir, 'project.json'), libraryDir: path.join(dir, 'library') });
@@ -173,15 +173,15 @@ test("a transcribe request is checked before it reaches a tab", async (t) => {
   assert.match(tab.body.error, /no editor tab is open/);
 });
 
-test("fablecut_transcribe has a tab transcribe, then reads, finds and cuts words on the timeline", async (t) => {
+test("montclip_transcribe has a tab transcribe, then reads, finds and cuts words on the timeline", async (t) => {
   const { dir, base, port } = await boot(t);
   const tab = fakeTab(t, base);
   await tab.connected();
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port) });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
 
   // the whole timeline by default; the music on A2 is a clip with sound too
-  const pending = mcp.callTool("fablecut_transcribe", { language: "zh" });
+  const pending = mcp.callTool("montclip_transcribe", { language: "zh" });
   const ticket = await tab.next();
   assert.equal(ticket.kind, "transcribe");
   assert.deepEqual(ticket.transcribe, { srcs: ["/media/a.wav", "/media/music.wav"], tracks: { '/media/a.wav': 0, '/media/music.wav': 0 }, model: "paraformer-zh", language: "zh", again: false });
@@ -195,18 +195,18 @@ test("fablecut_transcribe has a tab transcribe, then reads, finds and cuts words
   assert.match(read.text, /\[0:01\.00\] So um, this is great\./);
 
   // already transcribed: no job this time
-  const found = await mcp.callTool("fablecut_transcribe", { clipIds: ["c_a"], find: "UM" });
+  const found = await mcp.callTool("montclip_transcribe", { clipIds: ["c_a"], find: "UM" });
   assert.equal(found.isError, false, found.text);
   assert.doesNotMatch(found.text, /Transcribed/);
   assert.match(found.text, /"UM": 1 match:\n  0:01\.40 → 0:01\.70  So «um,» this is great\./);
   assert.match(found.text, /remove 1 span, 0\.5 s/);
   assert.equal(readProject(dir).revision, 3, "find alone changes nothing");
 
-  const refused = await mcp.callTool("fablecut_transcribe", { mediaIds: ["m_a"], find: "um", cut: true });
+  const refused = await mcp.callTool("montclip_transcribe", { mediaIds: ["m_a"], find: "um", cut: true });
   assert.equal(refused.isError, true);
   assert.match(refused.text, /cut works on the timeline/);
 
-  const cut = await mcp.callTool("fablecut_transcribe", { clipIds: ["c_a"], find: "um", cut: true });
+  const cut = await mcp.callTool("montclip_transcribe", { clipIds: ["c_a"], find: "um", cut: true });
   assert.equal(cut.isError, false, cut.text);
   assert.match(cut.text, /Cut 1 span, 0\.5 s/);
   const doc = readProject(dir);
@@ -218,10 +218,10 @@ test("fablecut_transcribe has a tab transcribe, then reads, finds and cuts words
   assert.ok(versions.some((f) => f.endsWith(".meta.json")), "a version was kept before the cut");
 
   // after the cut the words follow the new timeline
-  const after = await mcp.callTool("fablecut_transcribe", { find: "this is" });
+  const after = await mcp.callTool("montclip_transcribe", { find: "this is" });
   assert.match(after.text, /0:01\.50 → 0:01\.90/);
 
-  const bad = await mcp.callTool("fablecut_transcribe", { find: "  ...  " });
+  const bad = await mcp.callTool("montclip_transcribe", { find: "  ...  " });
   assert.equal(bad.isError, true);
   assert.match(bad.text, /letters or digits/);
 });

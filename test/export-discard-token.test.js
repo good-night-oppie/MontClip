@@ -8,7 +8,7 @@ const { makeDataDir, startServer } = require("./helpers");
 
 test("discard needs this session's token; a wrong or missing one changes nothing", { timeout: 30000 }, async (t) => {
   const dir = makeDataDir(t);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const ff = await (await fetch(base + "/api/export/ffmpeg")).json();
   if (!ff.available) return t.skip("no ffmpeg here; the CI matrix runs this test");
 
@@ -61,7 +61,7 @@ test("a real frame starts ffmpeg; discard stops it and removes only that session
   const FF = require("../server/ffmpeg-path");
   if (!FF.available("ffmpeg")) return t.skip("no ffmpeg here; the CI matrix runs this test");
   const dir = makeDataDir(t);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const exportsDir = path.join(dir, "exports");
   const ff = (args) => execFileSync(FF.path("ffmpeg"), ["-v", "error", "-y", ...args], { windowsHide: true });
   const jpeg = ff(["-f", "lavfi", "-i", "color=c=gray:size=64x64", "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "-"]);

@@ -17,17 +17,17 @@ scripts/readme-demo/build.sh /tmp/readme-demo-work
 
 Three passes:
 
-1. `montclip-materials.py` starts MontClip against an isolated `FABLECUT_DATA_DIR`, imports the
-   synthetic live room made by `make-synthetic-source.py` (needs Pillow and `fonts-noto-cjk`), asks `fablecut_frame` for a 12-frame
+1. `montclip-materials.py` starts MontClip against an isolated `MONTCLIP_DATA_DIR`, imports the
+   synthetic live room made by `make-synthetic-source.py` (needs Pillow and `fonts-noto-cjk`), asks `montclip_frame` for a 12-frame
    contact sheet and the frame at 3 s, then builds a crop + keyframed zoom shot with an opaque cover over the gift bar (`redact_shot.py`)
-   and exports it with `fablecut_export`.
+   and exports it with `montclip_export`.
 2. `run-lines.py` turns the MCP replies saved in pass 1 (`m1.out.txt`, `m2.out.txt`, `m3.json`, `m3.out.txt`)
    into `page/run-lines.js`: every "terminal" line shown in the video is the text MontClip returned in this
    run (file names only, no directories or addresses). `page/demo.html` lays out those outputs; `render.cjs` seeks it to each of the 1320 frames
    (22 s at 60 fps) and screenshots them; `build.sh` encodes the frames into the motion layer.
    (Runtime JavaScript in this repository never runs ffmpeg by name; the shell script does.)
 3. `montclip-final.py` imports the motion layer into MontClip and exports the final MP4 with
-   `fablecut_export`. `build.sh` then makes the VP9 WebM.
+   `montclip_export`. `build.sh` then makes the VP9 WebM.
 
 `mcp-call.cjs` drives `mcp-server.js` over stdio. Each MCP call is saved next to its output in the work
 directory; a failed call stops the build.
@@ -63,7 +63,7 @@ keyframes as the video so it follows the zoom (`redact_shot.py`). This is the ap
 
 `verify-cover.py WORK` checks this exact shot. Two synthetic sources that differ only in the gift text
 (lossless VP9) go through it. Every frame is exported (H.264, 1280×720, decoded back) and also rendered as
-a timeline preview in the script's own editor tab; the preview `fablecut_frame` returns is a downscaled,
+a timeline preview in the script's own editor tab; the preview `montclip_frame` returns is a downscaled,
 lossy JPEG (960×540). The two sources are compared on every pixel of every frame of both. With the cover no
 frame may differ; without it (positive control) every frame must differ. It exits 0 only if both hold. The
 full-size result is the export comparison; the preview comparison only shows the 960×540 JPEG previews

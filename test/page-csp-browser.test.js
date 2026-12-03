@@ -19,7 +19,7 @@ for (const url of ["/", "/?host=cindy&theme=dark"]) {
     const dir = makeDataDir(t);
     fs.mkdirSync(path.join(dir, "media"), { recursive: true });
     fs.writeFileSync(path.join(dir, "media", "evil.js"), "window.__ranMedia = 1;");   // planted by other means than an upload
-    const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+    const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
     const out = await withPage({ browser, url: base + url, settleMs: 1500, init: INIT }, async ({ evaluate }) => {
       const drawn = await evaluate(`document.querySelectorAll(".track-head").length`);
       const before = await evaluate(`window.__csp.slice()`);

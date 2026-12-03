@@ -1,4 +1,4 @@
-/* frame-stats.js — the text-only fallback for fablecut_frame.
+/* frame-stats.js — the text-only fallback for montclip_frame.
 
    The whole point of this module is that a model which cannot see an image
    still learns something about the footage, so every claim it makes is checked

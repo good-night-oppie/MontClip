@@ -1,6 +1,6 @@
 /* Where crop, masks and transforms put the picture, measured in pixels on both
    render paths:
-     · the still that fablecut_frame {time} / fablecut_scopes return (the editor's
+     · the still that montclip_frame {time} / montclip_scopes return (the editor's
        compositor, videos read through <video>), and
      · a real Fast export (the same compositor, videos decoded with WebCodecs),
        read back frame by frame with ffmpeg.
@@ -17,7 +17,7 @@
    Tolerance: 1% of the canvas on each axis.
 
    Needs the bundled ffmpeg (node desktop/fetch-ffmpeg.cjs) and a Chromium-family
-   browser (Chrome / Edge, or FABLECUT_CHROME); skips without them. Covered on
+   browser (Chrome / Edge, or MONTCLIP_CHROME); skips without them. Covered on
    purpose: no transform; static scale + offset; keyframed push at its middle;
    speed ≠ 1; a clip's first frame (P4, P4b, P5 in the 2026-11-05 europa trial). */
 "use strict";
@@ -35,7 +35,7 @@ const RED = { x0: 0.6, y0: 0.6, x1: 0.7, y1: 0.7 };   // the red block, fraction
 const ffmpegBin = () => require("../server/ffmpeg-path").path("ffmpeg");
 const hasFfmpeg = () => { try { execFileSync(ffmpegBin(), ["-version"], { stdio: "ignore" }); return true; } catch { return false; } };
 const SKIP = !hasFfmpeg() ? "bundled ffmpeg not installed (node desktop/fetch-ffmpeg.cjs)"
-  : !findBrowser() ? "no Chrome / Edge for the headless editor (set FABLECUT_CHROME)" : false;
+  : !findBrowser() ? "no Chrome / Edge for the headless editor (set MONTCLIP_CHROME)" : false;
 
 function run(bin, args) {
   return new Promise((resolve, reject) => {
@@ -177,19 +177,19 @@ test("model sanity: a full-frame clip fills the canvas", () => {
   assert.deepEqual(e.picture, { x0: 0, y0: 0, x1: W, y1: H });
 });
 
-test("render geometry: crop, masks and transforms land where documented — fablecut_frame still and Fast export agree", { skip: SKIP, timeout: 600_000 }, async (t) => {
+test("render geometry: crop, masks and transforms land where documented — montclip_frame still and Fast export agree", { skip: SKIP, timeout: 600_000 }, async (t) => {
   const dir = makeDataDir(t, { name: "x", width: W, height: H, fps: FPS, revision: 0, media: [], clips: [] });
   const src = await makeSource(dir);
   fs.writeFileSync(path.join(dir, "project.json"), JSON.stringify(project(src), null, 2));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const doc = project(src);
 
-  // 1) the still fablecut_frame {time} shows (scopes job, image:true)
+  // 1) the still montclip_frame {time} shows (scopes job, image:true)
   for (const cs of CASES) for (const sample of cs.samples) {
     const r = await fetch(base + "/api/scopes/request", { method: "POST", body: JSON.stringify({ time: sample, image: true, where: "headless" }) });
     assert.equal(r.status, 200, await r.clone().text());
     const job = await poll(base, (await r.json()).id, 120_000);
-    assert.deepEqual(job.result.imageSize, { w: W, h: H }, "the still says its own size (fablecut_frame quotes it)");
+    assert.deepEqual(job.result.imageSize, { w: W, h: H }, "the still says its own size (montclip_frame quotes it)");
     const jpg = path.join(dir, `still-${cs.clip.id}-${sample}.jpg`);
     fs.writeFileSync(jpg, Buffer.from(job.result.image.split(",")[1], "base64"));
     const got = boxes(await rgbOf(jpg));

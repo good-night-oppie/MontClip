@@ -66,7 +66,7 @@ const hostile = seedProject({
   comps: [{ id: "c1", name: "comp " + PWN("compname"), width: "640" + PWN("cw"), height: 360, duration: "4" + PWN("cd"), clips: [] }],
 });
 test("in a real browser, a project whose values carry markup draws them as text — on load (S6), in the inspector (S1, S2, S7), the bin (S5) and the mixer", { skip, timeout: 120000 }, async (t) => {
-  const { base } = await startServer(t, makeDataDir(t, hostile), { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, makeDataDir(t, hostile), { MONTCLIP_NO_FS_WATCH: "1" });
   const { withPage } = require("./browser-contrast");
   const out = await withPage({ browser, url: base + "/", settleMs: 1500 }, async ({ evaluate }) => {
     const seen = {};

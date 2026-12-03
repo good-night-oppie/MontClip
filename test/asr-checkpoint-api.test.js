@@ -22,7 +22,7 @@ for (const partial of [false, true]) test('ASR cancellation keeps relative paths
     const probe = require(path.join(root, 'server', 'media-probe')); probe.probeFile = async () => ({duration:10});
     require(path.join(root, 'server/server.js'));
   `);
-  const server = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1' }, { serverJs: bootstrap });
+  const server = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' }, { serverJs: bootstrap });
   const request = new AbortController();
   const pending = fetch(server.base + '/api/asr/transcribe', { method: 'POST', signal: request.signal,
     body: JSON.stringify({ src: '/media/a.wav' }) }).then(response => response.json());

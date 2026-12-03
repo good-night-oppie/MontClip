@@ -1,5 +1,5 @@
 /* JJ's final wording for a recording whose length can't be read (2026-11-05, via Deja), word for word, in both
-   languages. And the two notes fablecut_import_media gives an agent (importNote) are for the agent only: JJ passed them
+   languages. And the two notes montclip_import_media gives an agent (importNote) are for the agent only: JJ passed them
    on the condition that they never show in the interface — locked here. */
 "use strict";
 const test = require("node:test"), a = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path");
@@ -33,7 +33,7 @@ test("the agent's import notes never reach the interface", () => {
     const text = read(f);
     for (const s of said) a.ok(!text.includes(s.slice(0, 40)), `${f} shows an agent note: ${s}`);
   }
-  // importNote is used in one place only: the text fablecut_import_media answers the agent with
+  // importNote is used in one place only: the text montclip_import_media answers the agent with
   const uses = [...src.matchAll(/importNote\(/g)].length;
   a.equal(uses, 2, "its definition and the import tool's reply");
   a.match(src, /return `Imported → \$\{JSON\.stringify\(entry\)\}\\n` \+\s*importNote\(entry, probed\)( \+ audioTracksNote\(entry\))?;/);   // + the audio tracks (#177)

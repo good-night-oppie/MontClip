@@ -118,7 +118,7 @@ const POKE = String.raw`(async () => {
 })()`;
 
 test("inside Cindy the built-in assistant sends nothing: no bridge call, no request — the lyrics card still shows", { skip, timeout: 120000 }, async (t) => {
-  const { base } = await startServer(t, makeDataDir(t, project), { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, makeDataDir(t, project), { MONTCLIP_NO_FS_WATCH: "1" });
   const out = await withPage({ browser, url: base + "/?host=cindy&theme=light", settleMs: 1500, init: STUBS }, async ({ evaluate, requests }) => {
     const before = requests.length, fetchesBefore = await evaluate("window.__mcFetches.length");
     await evaluate(POKE);
@@ -168,7 +168,7 @@ test("inside Cindy the built-in assistant sends nothing: no bridge call, no requ
 });
 
 test("outside Cindy (the control): the same stand-ins are read — the pane is mounted and its card waits as in #120", { skip, timeout: 120000 }, async (t) => {
-  const { base } = await startServer(t, makeDataDir(t, project), { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, makeDataDir(t, project), { MONTCLIP_NO_FS_WATCH: "1" });
   const out = await withPage({ browser, url: base + "/", settleMs: 1500, init: STUBS }, async ({ evaluate }) => ({
     embedded: await evaluate("typeof MontClipHost !== 'undefined' && MontClipHost.embedded"),
     calls: await evaluate("window.__mcCalls"),

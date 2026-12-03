@@ -6,7 +6,7 @@ REST API / MCP tools) — the open browser UI live-reloads within ~150 ms via SS
 No build step, no npm dependencies.
 
 **This file is the master manual.** Any model pointed at this document (or at
-the `fablecut_docs` MCP tool, which returns it) has everything needed to fully
+the `montclip_docs` MCP tool, which returns it) has everything needed to fully
 drive the editor.
 
 ## MCP connection (preferred — works from any session, any directory)
@@ -16,78 +16,78 @@ Register the MCP server once at user scope as `fablecut`, from a clone:
 (MontClip is not published to npm; see `docs/decisions/2026-11-02-brand-montclip.md`.)
 Every Claude Code session then has these tools:
 
-- `fablecut_status` — auto-starts the editor server, returns URL + project summary. Call first.
-- `fablecut_docs` — returns this document (`section: "…"` returns only matching `## ` sections).
-- `fablecut_get_project` / `fablecut_set_project` — read / replace the timeline JSON.
-  `fablecut_get_project {compact:true}` returns a one-line-per-clip summary instead.
-- `fablecut_patch_project` — apply targeted ops (add/update/remove clip/media,
+- `montclip_status` — auto-starts the editor server, returns URL + project summary. Call first.
+- `montclip_docs` — returns this document (`section: "…"` returns only matching `## ` sections).
+- `montclip_get_project` / `montclip_set_project` — read / replace the timeline JSON.
+  `montclip_get_project {compact:true}` returns a one-line-per-clip summary instead.
+- `montclip_patch_project` — apply targeted ops (add/update/remove clip/media,
   set project fields, add and open sequences) without round-tripping the document. **Prefer this for edits.**
-- `fablecut_import_media` — copy a local file (or download an `https://` URL)
+- `montclip_import_media` — copy a local file (or download an `https://` URL)
   into `./media/` and register it. The stored `src` is always `/media/…`.
   `link:true` hard-links a local file on the same drive instead of copying it
   (a several-GB recording imports at once; another drive falls back to a copy).
   An `https://` URL is refused in the desktop app (`NETWORK_DISABLED`, as `/api/import-url`), and embedded in
   Cindy it is asked about first on the streamer's editor window (see `/api/import-url`).
-- `fablecut_analyze_reference` — turn a reference video into an edit blueprint
+- `montclip_analyze_reference` — turn a reference video into an edit blueprint
   (shots, beats, BPM, energy, drop) + extract its music. See "Remake a reference video".
-- `fablecut_frame` — **look at** a moment and get back an actual image.
+- `montclip_frame` — **look at** a moment and get back an actual image.
   `{path, t}` returns one frame of a source clip; `{path, frames}` returns a
   contact sheet across it; with no `path`, `{time}` renders the composed
   timeline. See "Look at the footage" below.
-- `fablecut_encode_profiles` — list the **delivery presets** (YouTube, Shorts, Reels, TikTok,
+- `montclip_encode_profiles` — list the **delivery presets** (YouTube, Shorts, Reels, TikTok,
   X, LinkedIn, Master, Broadcast, Web, Archive, saved ones) and the raw ffmpeg **encoding
   profiles** from `encoding-profiles.json`. `{preset:"youtube"}` returns one preset's spec.
   See "Export" below.
-- `fablecut_normalize_audio` — measure clips (BS.1770 LUFS or sample peak, via ffmpeg) and
+- `montclip_normalize_audio` — measure clips (BS.1770 LUFS or sample peak, via ffmpeg) and
   set their clip gain to a loudness target. See "Audio mix" below.
-- `fablecut_auto_duck` — find where the voice tracks speak and write `duck` keyframes that
+- `montclip_auto_duck` — find where the voice tracks speak and write `duck` keyframes that
   dip the music under it. See "Audio mix" below.
-- `fablecut_frame` — **see** a moment. `{path, t}` → one JPEG frame of a source
+- `montclip_frame` — **see** a moment. `{path, t}` → one JPEG frame of a source
   clip; `{path, frames:12}` → a contact sheet across it; `{time}` → the composed
   timeline, graded, as export renders it. Returns a real image, not numbers.
   See "Look at the footage" below.
-- `fablecut_denoise` — reduce background noise on audio clips (renders a cleaned copy of the
+- `montclip_denoise` — reduce background noise on audio clips (renders a cleaned copy of the
   file and switches the clip's stems to it). See "Audio mix" below.
-- `fablecut_silence` — find the pauses in speech and, with `cut:true`, cut them out
+- `montclip_silence` — find the pauses in speech and, with `cut:true`, cut them out
   (extract on the targeted tracks, stems in step). See "Audio mix" below.
-- `fablecut_beats` — find a music clip's tempo, beat and drop; mark the beats, snap the
+- `montclip_beats` — find a music clip's tempo, beat and drop; mark the beats, snap the
   cuts to them, or re-cut a track's clips on the beat. See "Audio mix" below.
-- `fablecut_reframe` — reframe for another shape (9:16, 1:1, 4:5): a copy of the sequence
+- `montclip_reframe` — reframe for another shape (9:16, 1:1, 4:5): a copy of the sequence
   on that canvas whose shots follow the subject. See "Sequences" below.
-- `fablecut_highlights` — the best moments of long footage cut into a short edit, in a new
+- `montclip_highlights` — the best moments of long footage cut into a short edit, in a new
   sequence. See "Sequences" below.
-- `fablecut_audio_track` — a recording with several audio tracks (OBS: microphone, game,
+- `montclip_audio_track` — a recording with several audio tracks (OBS: microphone, game,
   music…): list them, cut a few seconds of each to listen to, pick the streamer's voice.
   See "Media management" below.
-- `fablecut_songs` — where each song in a long recording starts and ends, from the sound
+- `montclip_songs` — where each song in a long recording starts and ends, from the sound
   alone, with the guessed spots marked; kept in the project. See "Songs in a recording" below.
-- `fablecut_transcribe` — turn speech into words with times (on this computer: sherpa-onnx Paraformer zh),
+- `montclip_transcribe` — turn speech into words with times (on this computer: sherpa-onnx Paraformer zh),
   read them on the timeline, find a phrase and cut it out. See "Transcripts and
   text-based editing" below.
-- `fablecut_lyrics` — line up lyrics the user pasted with the singing (on this computer, nothing
+- `montclip_lyrics` — line up lyrics the user pasted with the singing (on this computer, nothing
   sent): a proposal only, each line `{text, start, end, matched, confidence}` with `n` and `k`.
-  `fablecut_lyrics_apply {proposalId}` then asks the user on the editor's card and, if they agree,
+  `montclip_lyrics_apply {proposalId}` then asks the user on the editor's card and, if they agree,
   puts the lines on a new caption track (unmatched lines grey), one undo step. It never names a song.
-- `fablecut_captions` — caption clips from the transcript, timed word by word (subtitle,
+- `montclip_captions` — caption clips from the transcript, timed word by word (subtitle,
   karaoke, highlight, word pop); export or import SRT / WebVTT. See "Captions" below.
-- `fablecut_export` — render the timeline to a file in `exports/` with the editor's own
+- `montclip_export` — render the timeline to a file in `exports/` with the editor's own
   Fast export (open tab, or headless Chrome / Edge). See "Export" below.
-- `fablecut_scopes` — measure the graded picture at a moment (levels, clipping, colour
+- `montclip_scopes` — measure the graded picture at a moment (levels, clipping, colour
   cast), as the editor's scopes see it; also what a grade layer or a clip's masks
   select. See "Color" and "Masks" below.
-- `fablecut_track` — motion tracking: follow a region of a video clip, store it as
+- `montclip_track` — motion tracking: follow a region of a video clip, store it as
   a track, and make a mask or another clip follow it. See "Tracking" below.
-- `fablecut_repair_media` — make a video MontClip can cut: a recording cut off mid-way, or any format the editor
+- `montclip_repair_media` — make a video MontClip can cut: a recording cut off mid-way, or any format the editor
   can't cut (FLV too). A new MP4 replaces the entry; a background job. See "Media management" below.
-- `fablecut_proxy` — make, check or delete proxies: light copies of heavy footage
+- `montclip_proxy` — make, check or delete proxies: light copies of heavy footage
   the editor plays while editing (export always reads the originals). See
   "Media management" below.
-- `fablecut_projects` — list, open, create (from a canvas or a saved template),
+- `montclip_projects` — list, open, create (from a canvas or a saved template),
   duplicate, rename, annotate, archive and delete projects. `./project.json` is
   always the open one. See "Projects" below.
-- `fablecut_versions` — a project's saved versions: save one before big edits, compare
+- `montclip_versions` — a project's saved versions: save one before big edits, compare
   a version with now, restore one (never destructive), mark the final cut. See "Versions" below.
-- `fablecut_danmaku` — import a Bilibili recording's danmaku XML (录播姬 or Bilibili's own) for one
+- `montclip_danmaku` — import a Bilibili recording's danmaku XML (录播姬 or Bilibili's own) for one
   recording, list or remove them. See "Danmaku (Bilibili recordings)" below.
 
 Long speech/song/highlight calls can use `wait_ms` (0–15000, default 6000 in Cindy). The same tool returns a durable `taskId`, `status` and `progress`; retrieve the result with `{taskId, wait_ms}` in the originating project. Do not busy-poll. Supply `idempotency_key` for modifications: retry the same key and arguments to retrieve the original result, use a new key for a new intended edit. With bounded calls and no explicit key, identical arguments reuse the previous task. Completed results survive worker restart; an interrupted mutation is reported as interrupted and is never automatically repeated. Receipts are local files in `analysis/tool-tasks/`. Completion is reported only after its receipt is saved. A permanent receipt-write failure returns `TASK_RECEIPT_SAVE_FAILED` without replaying the edit; another process may still see the last durable running state while that owner remains alive. Task replies omit the internal session scope and process id. Error text and error metadata pass through one privacy boundary before storage and return. Legacy terminal receipts (including warnings in successful envelopes) are scrubbed on disk before replay, without rerunning any edit. Saved paths under the data root remain relative; outside-root error path fields are omitted or null rather than presented as usable local files.
@@ -98,30 +98,30 @@ Transcription saves completed paragraphs to `analysis/transcripts/` before the n
 
 Editing via full get→modify→set costs thousands of tokens per change. Cheaper:
 
-1. **Plan** from `fablecut_get_project {compact:true}` (≈10× smaller than the JSON)
-   and `fablecut_status` — fetch the full JSON only to inspect exact keyframes.
-2. **Edit** with `fablecut_patch_project` ops — send only what changes, e.g.
+1. **Plan** from `montclip_get_project {compact:true}` (≈10× smaller than the JSON)
+   and `montclip_status` — fetch the full JSON only to inspect exact keyframes.
+2. **Edit** with `montclip_patch_project` ops — send only what changes, e.g.
    `{ops:[{op:"updateClip", id:"c_v2", set:{props:{filterPreset:"noir"}}}]}`.
    It re-reads the latest document internally, so it is merge-safe by design
    (no CONFLICT dance) and never destroys concurrent UI tweaks. To also be sure
    the clips you touch haven't changed since you looked, pass `baseRevision`
-   (the `revision` you planned from — `fablecut_get_project`, `fablecut_status`
+   (the `revision` you planned from — `montclip_get_project`, `montclip_status`
    or the last "Patched (revision N)" result): if the project has moved past it,
    the patch is refused with "CONFLICT — not saved" and the current revision.
    Re-check the clips, then retry with that revision.
-3. **Docs**: request `fablecut_docs {section:"schema"}` (or "Recipes", "Remake", …)
+3. **Docs**: request `montclip_docs {section:"schema"}` (or "Recipes", "Remake", …)
    instead of the whole manual; skip it entirely if the schema is already in context.
 4. **Media questions** (duration, resolution, fps, codec, audio channels, file
    size, how often it is used): read them from the registered media entries or
    the compact view's MEDIA lines — don't shell out to ffprobe; the editor
    probes every file and writes them back (see "Media management").
-   For what the footage *looks like*, use `fablecut_frame` — it is far cheaper
+   For what the footage *looks like*, use `montclip_frame` — it is far cheaper
    than reading a file, and far more reliable than inferring from a number.
 5. Batch related changes into ONE patch call (ops apply in order, one revision bump).
 6. **Cut and trim with the edit ops** (next section) rather than recomputing
    `start` / `in` / `duration` by hand — they keep linked stems in sync.
 
-### Timeline edit ops (`fablecut_patch_project`)
+### Timeline edit ops (`montclip_patch_project`)
 
 The editor's own split / ripple / trim code (`edit-ops.js`), run on the
 document — so linked audio stems ride along, edits land on the **targeted**
@@ -163,21 +163,21 @@ explicitly before using this behavior.
 Example — cut the 2 s from 10 s to 12 s out of the edit, then crossfade the new cut:
 `{ops:[{op:"extract", from:10, to:12}, {op:"crossfade", at:10, duration:0.5}]}`
 
-**`fablecut_set_project` is conflict-checked.** The MCP server remembers the
-`revision` from the most recent `fablecut_get_project` call. If `project.json`
+**`montclip_set_project` is conflict-checked.** The MCP server remembers the
+`revision` from the most recent `montclip_get_project` call. If `project.json`
 has been written by anyone else since that read (e.g. the user dragged a clip in
-the UI), `fablecut_set_project` refuses with a "CONFLICT — not saved" error
+the UI), `montclip_set_project` refuses with a "CONFLICT — not saved" error
 instead of overwriting. Protocol:
 
-1. `fablecut_get_project` → read the document and note its `revision`.
+1. `montclip_get_project` → read the document and note its `revision`.
 2. Apply your edits in memory, bump `revision`.
-3. `fablecut_set_project` → if it succeeds you're done.
-4. **On conflict**: call `fablecut_get_project` again to get the latest document,
+3. `montclip_set_project` → if it succeeds you're done.
+4. **On conflict**: call `montclip_get_project` again to get the latest document,
    re-apply your intended changes on top of it, bump `revision`, and call
-   `fablecut_set_project` again.
+   `montclip_set_project` again.
 
-Pass `force: true` to `fablecut_set_project` only when the user explicitly
-asks to overwrite conflicting changes. `fablecut_import_media` only appends a
+Pass `force: true` to `montclip_set_project` only when the user explicitly
+asks to overwrite conflicting changes. `montclip_import_media` only appends a
 new media entry and always merges safely — no conflict check needed.
 
 For Claude Desktop, add to its MCP config:
@@ -188,11 +188,11 @@ Direct file editing of `project.json` (below) works too and is equivalent.
 
 `project.json`, `projects/`, `media/`, `exports/`, `analysis/` and `library/` normally sit in
 the repo next to `server.js`; when the code sits under `node_modules` they sit in
-`~/FableCut`. Set **`FABLECUT_DATA_DIR`** to move all six
+`~/FableCut`. Set **`MONTCLIP_DATA_DIR`** to move all six
 somewhere else; the code and the static app files stay in the install directory
 either way. The plugin sets this so a plugin update can replace the install
 directory without touching anyone's timeline or footage. **Don't assume
-`project.json` is beside `mcp-server.js`** — call `fablecut_status`, which
+`project.json` is beside `mcp-server.js`** — call `montclip_status`, which
 reports the real paths.
 
 **One engine writes a data folder.** The first `server.js` to start holds
@@ -260,10 +260,10 @@ ensureUIServer}` and leaves stdin alone. `callTool(name, args, {signal})` takes 
 editor's queue (export, scope reading, timeline frame, tracking, transcription)
 is cancelled then. On stdio, `notifications/cancelled` and SIGTERM / SIGINT do the same.
 
-Tests (and nothing else) may set **`FABLECUT_NO_FS_WATCH=1`** to skip `fs.watch`.
+Tests (and nothing else) may set **`MONTCLIP_NO_FS_WATCH=1`** to skip `fs.watch`.
 On Windows, libuv can abort the process when a file is created under a temp
 data dir. Production leaves watching on so the UI live-reloads.
-Tests may also set **`FABLECUT_NO_AUTOSTART=1`** so `ensureUIServer()` reports
+Tests may also set **`MONTCLIP_NO_AUTOSTART=1`** so `ensureUIServer()` reports
 a missing editor server instead of spawning one — the auto-start is detached,
 so a test that triggers it would leave a `server.js` running after it finishes.
 Tests may set **`MONTCLIP_EXPORT_CHECK_TIMEOUT_MS`** to change how long the export's
@@ -311,14 +311,14 @@ Files: `index.html` + `style.css` + `app/app.js` (editor UI; the page's own scri
 
 ## How Claude Code edits a video
 
-1. Ensure the server is running (background: `node server.js`, or `fablecut_status`).
+1. Ensure the server is running (background: `node server.js`, or `montclip_status`).
 2. Put source files in `./media/` (copy them in, import via the UI / **+ URL**,
-   or `fablecut_import_media` with a local path or HTTPS URL).
+   or `montclip_import_media` with a local path or HTTPS URL).
 3. Read `project.json`, modify `media` / `clips`, **increment `revision`**, write it back.
 4. The browser UI (if open) reloads instantly. The user previews/exports from the UI.
 
 Rules:
-- **Prefer `fablecut_set_project`** over direct file writes — it detects conflicts
+- **Prefer `montclip_set_project`** over direct file writes — it detects conflicts
   automatically (see the MCP section above). If you do write `project.json`
   directly, read it **immediately** before writing (never write from a stale read:
   if the user tweaked something in the UI between your read and write, that write
@@ -711,7 +711,7 @@ edits the key under the playhead. Agents:
   (`out:"master"` or `null` routes it back); `{op:"removeBus", id:"B1"}` sends
   its tracks back to the master. In the Mixer: **+ Bus**, the **→** menu under a
   track's name, double-click a bus name to rename it.
-- **Noise reduction** — `fablecut_denoise {clipIds, amount?:"light"|"medium"|"strong"|"off"}`
+- **Noise reduction** — `montclip_denoise {clipIds, amount?:"light"|"medium"|"strong"|"off"}`
   (default medium; the inspector's **Noise** control does the same). The file's
   noise floor is measured (its quietest 50 ms windows), then ffmpeg's FFT
   denoiser pulls everything near it down (10 / 18 / 30 dB) into a FLAC copy of
@@ -721,7 +721,7 @@ edits the key under the playhead. Agents:
   and timing stay as they were. `off` switches back; a level already rendered
   is reused. Works on audio clips (a video's sound is on its linked stems).
   Needs ffmpeg. Use it before normalizing — the measured loudness changes.
-- **Normalize** — `fablecut_normalize_audio {clipIds, mode?:"lufs"|"peak", target?}`
+- **Normalize** — `montclip_normalize_audio {clipIds, mode?:"lufs"|"peak", target?}`
   measures each clip's source window after its channel routing (ITU-R BS.1770
   integrated loudness with EBU R128 gating, or sample peak) and sets
   `props.gain` to hit the target. Linked stems are measured together and share
@@ -741,14 +741,14 @@ edits the key under the playhead. Agents:
   it for you: it borrows the overlap from spare media on both sides of the cut
   (half each, or more from the side that has it), so nothing after the cut
   moves; for a linked shot the stems crossfade and B's picture dissolves in.
-- **Auto-duck** — `fablecut_auto_duck {clipIds:[music…], under?:["A1"], amount?:-12,
+- **Auto-duck** — `montclip_auto_duck {clipIds:[music…], under?:["A1"], amount?:-12,
   threshold?:-40, attack?:0.3, release?:0.6}` finds where the voice tracks
   (default: every other audio track) are above `threshold` dBFS — short gaps are
   bridged so the music doesn't pump between words — and writes `keyframes.duck`
   on the music: ramp down `attack` s before speech, hold, back up over
   `release` s. It replaces earlier ducking; `amount:0` clears it. Same as the
   inspector's **Auto-duck** section or the clip menu's *Auto-duck under other tracks*.
-- **Silence** — `fablecut_silence {clipIds, threshold?:-40, minSilence?:0.5, padding?:0.15, cut?, tracks?, force?}`
+- **Silence** — `montclip_silence {clipIds, threshold?:-40, minSilence?:0.5, padding?:0.15, cut?, tracks?, force?}`
   listens to the speech clips (a video brings its linked stems; each measured after
   its channel routing, gain and volume) and finds every stretch where none of them
   is above `threshold` dBFS for at least `minSilence` seconds. It keeps `padding`
@@ -772,7 +772,7 @@ edits the key under the playhead. Agents:
   as amber bands, **Cut N** extracts them (one undo step), **Clear** removes the
   marks. The marks drop when the timeline, a clip's file, speed or level, or the
   frame rate changes.
-- **Beats** — `fablecut_beats {clipId, markers?, snap?, retime?, every?, force?}`
+- **Beats** — `montclip_beats {clipId, markers?, snap?, retime?, every?, force?}`
   listens to a music clip (an audio clip, or a video's sound) and finds its tempo
   (BPM), a **steady beat grid** — the tempo's period, phased and fitted to the
   hits, so it doesn't drift over a song — and the drop, all in timeline seconds
@@ -811,7 +811,7 @@ edits the key under the playhead. Agents:
   centre them (one undo step) or keep them. Showing the question writes nothing; either
   answer sets `monoPanReviewed: true` in project.json (never the window's storage);
   a project with no such stem (and every stem's channel count known) is set quietly, by
-  the editor or the next `fablecut_patch_project`. Until then `fablecut_status` warns;
+  the editor or the next `montclip_patch_project`. Until then `montclip_status` warns;
   centre them (`updateClip set:{props:{pan:0}}`, then `setProject {monoPanReviewed:true}`)
   only when the user asks. The check after an export never reports these stems (no
   `panAuto`, so the streamer's): the open-project question is their only path.
@@ -896,7 +896,7 @@ In the editor, the **Transcript** tab beside the Inspector:
 - **Find words** marks every match, Enter steps through them, and **Cut N**
   extracts them all. **Copy** copies the text with its timecodes.
 
-**Agents** use `fablecut_transcribe`. It transcribes through an open editor tab
+**Agents** use `montclip_transcribe`. It transcribes through an open editor tab
 (else headless Chrome / Edge), which asks the local server:
 
 - `{}` transcribes every clip with sound that has no transcript yet, then returns
@@ -908,19 +908,19 @@ In the editor, the **Transcript** tab beside the Inspector:
   download or import it in the Transcript tab; never fetch it yourself.
 - `find:"phrase"` (or a list) reports each place it is said, with its span, the words
   around it and how much cutting them would remove; `cut:true` extracts them
-  (`tracks` and `force` as for `fablecut_silence`). A version of the project is kept
+  (`tracks` and `force` as for `montclip_silence`). A version of the project is kept
   before the cut. A Chinese phrase matches any run of characters.
 
 The model writes clean text: it often leaves out fillers and false starts, so find
-those by ear (`fablecut_silence` for the pauses), not by text. Character times are
+those by ear (`montclip_silence` for the pauses), not by text. Character times are
 good to about a tenth of a second; listen to a cut that matters, or check it with
-`fablecut_frame`.
+`montclip_frame`.
 
 ### Captions
 
 **Ordered sentence/range proposals (MontClip development)**
 
-`fablecut_captions` accepts `keepIds` in user order, or `keepRanges` as an ordered
+`montclip_captions` accepts `keepIds` in user order, or `keepRanges` as an ordered
 array of `{from,to}` half-open timeline intervals in seconds. Both require the
 exact `baseRevision` and must be separate from import/export/remove. Applying
 reuses the native trimming engine across tracks in one revision; locks refuse.
@@ -935,7 +935,7 @@ Boundary captions retain their whole text and use the intersection display time.
 `props.captionSource` records source caption ID, original/intersection/output
 intervals, segment index and truncation. `captionOmissions` stores positive
 intersections that round to zero milliseconds; no fake 1ms cue is emitted.
-`fablecut_captions {export:"mapping"}` writes a separate JSON source/output map
+`montclip_captions {export:"mapping"}` writes a separate JSON source/output map
 with caption provenance; SRT stays standard. Ordinary editing may change current
 clip positions, so mapping output times are read from the current clips.
 
@@ -978,10 +978,10 @@ instead of inventing alignment. Real transcript word timestamps enable word
 animation. Select a caption to restyle it in the Inspector: the **Highlight**
 colour sits under **Animation**, and a note says its words follow the speech.
 
-**Agents** use `fablecut_captions`:
+**Agents** use `montclip_captions`:
 
 - `{}` or `{style:"highlight"}` makes captions from every clip with sound
-  (transcribing what has no transcript yet, as `fablecut_transcribe` does), and
+  (transcribing what has no transcript yet, as `montclip_transcribe` does), and
   answers with where they went and the first few. `clipIds`, `from` / `to` limit
   it; `lines`, `words` and `size` (a scale on the style's size) adjust it;
   `track` picks the lane; `replace:false` keeps the captions already there.
@@ -992,7 +992,7 @@ colour sits under **Animation**, and a note says its words follow the speech.
   works too).
 - `{remove:true}` deletes every caption clip. Locked captions are left alone and
   refuse the call unless `force:true`.
-- Check one with `fablecut_frame {time}` while a word is being said. Restyle them
+- Check one with `montclip_frame {time}` while a word is being said. Restyle them
   all with `updateClip` (e.g. `props:{highlightColor:"#22d3ee", y:500}`) on each
   caption id from the compact view, which lists a caption as
   `[5 words timed to speech]` instead of its times.
@@ -1106,7 +1106,7 @@ about 0.03: `lift: [-0.034, 0.008, 0.012, 0]` (r = 1.5748·Cr, g = −0.1873·Cb
 long way — ±0.02…0.05 on lift and offset, ±0.05…0.15 on gamma and gain.
 
 **Agents** set a grade with the patch op `setGrade` and check it with
-`fablecut_scopes`:
+`montclip_scopes`:
 
 - `{op:"setGrade", id:"c_a", grade:{exposure:0.3, temp:-15, contrast:1.15}}` — merges
   into the clip's grade key by key; `null` on a key resets it; `replace:true`
@@ -1122,14 +1122,14 @@ long way — ±0.02…0.05 on lift and offset, ±0.05…0.15 on gamma and gain.
   moves it, `qualifier:{luma:null}` drops the luma range). `replace:true`
   starts the layer from scratch (keeping its name), `remove:true` deletes it.
   `ids:[…]` works too.
-- `fablecut_scopes {time}` renders the graded frame at `time` (default: the
+- `montclip_scopes {time}` renders the graded frame at `time` (default: the
   playhead) exactly as export would — an open editor tab, else headless — and
   returns numbers: luma min / 1st percentile / median / mean / 99th percentile /
   max (0–1), the % of pixels at pure black and pure white, mean R/G/B, average
   saturation, and the midtones' colour cast (hue name, hue angle, strength;
   "neutral" below 0.01), plus the clips on screen and their grades. With an
   `exportFrame` it measures the delivered crop.
-- `fablecut_scopes {time, matte:{clip, layer}}` also measures what one layer
+- `montclip_scopes {time, matte:{clip, layer}}` also measures what one layer
   selects: the matte's coverage (% of that clip's own picture, measured
   alone — other clips and adjustment layers don't count) and the levels, mean
   RGB, saturation and cast of the selected pixels after grading. A coverage
@@ -1146,7 +1146,7 @@ against the cast (orange / yellow → lower temp; blue / cyan → raise it) and
 Secondary workflow: grade the whole shot first (primary), then add a layer
 for the one thing that needs its own correction — e.g. skin:
 `{op:"setGradeLayer", id, layer:"Skin", set:{qualifier:{hue:[25, 40, 20], sat:[0.12, 0.7, 0.1]}, saturation:92}}`,
-then `fablecut_scopes {matte:{clip:id, layer:0}}` — expect a coverage that
+then `montclip_scopes {matte:{clip:id, layer:0}}` — expect a coverage that
 matches how much of the frame is skin and a cast near orange (hue ~25–35°).
 A sky: `qualifier:{hue:[210, 50, 25], luma:[0.45, 1, 0.1]}` with `hueSat:[[210, 1.25]]`.
 A vignette or a relight: a feathered ellipse `mask` with `invert:true` and
@@ -1223,7 +1223,7 @@ nothing when it adds and from the whole picture otherwise, so a lone
 `subtract` cuts a hole in a full picture. At most 8 masks per clip.
 
 **Mask and crop coordinates** (measured, and locked by `test/render-geometry.test.js`
-on the `fablecut_frame {time}` still and on a real export):
+on the `montclip_frame {time}` still and on a real export):
 
 | | origin and units | measured on |
 |---|---|---|
@@ -1244,7 +1244,7 @@ picture, the hidden part included.
 
 **Where the numbers come from.** Mask and crop numbers are never canvas
 positions. Read them off the **source**, not the timeline:
-`fablecut_frame {path, t}` (the clip's `in` + seconds into it × `speed`), and
+`montclip_frame {path, t}` (the clip's `in` + seconds into it × `speed`), and
 divide a pixel position by that image's own width and height — that gives
 `u_frame`, `v_frame` on the whole frame (what crop uses). For a mask on a
 cropped clip, turn it into the picture's fractions:
@@ -1254,9 +1254,9 @@ recording whose picture fills only part of 1920×1080, black bars, a
 pillarboxed phone video — and the padding counts as part of the frame: crop
 it off first (e.g. `cropR: 20, cropB: 20` for a recording that fills the
 top-left 80 %), then the mask fractions are of the real picture. A
-`fablecut_frame {time}` still shows the composed timeline (zoomed, moved,
+`montclip_frame {time}` still shows the composed timeline (zoomed, moved,
 cropped); its reply gives the image size and the frame size. Check a mask with
-`fablecut_scopes {time, mask:{clip}}` or `fablecut_frame {time}`.
+`montclip_scopes {time, mask:{clip}}` or `montclip_frame {time}`.
 
 In the editor, the **Masks** section of the Inspector has **+ Rect**,
 **+ Ellipse**, **Pen** (click points on the monitor, drag while placing one to
@@ -1285,7 +1285,7 @@ change keys. Esc steps back (point, then mask).
 - `props.masks` written through `addClip` / `updateClip` is validated the same
   way. Bad keys, shapes or values refuse the whole patch. Locks apply
   (`force:true` as elsewhere).
-- `fablecut_scopes {time, mask:{clip}}` measures them: the % of the clip's
+- `montclip_scopes {time, mask:{clip}}` measures them: the % of the clip's
   picture its masks keep (the feathered matte, measured alone) and the % of
   the frame the masked clip covers. The compact project view lists each
   clip's masks as `[2 masks: ellipse feather 40, rect subtract]`.
@@ -1332,7 +1332,7 @@ that serve as its matte hatched, labelled **Matte**.
 **Agents:** `{op:"setMatte", id, matte:"luma"}` (or `ids:[…]`; `track:"V3"`
 picks the matte track, `track:null` goes back to the one above;
 `matte:null` removes it). `blend`, `matte` and `matteTrack` written through
-`addClip` / `updateClip` are validated too. `fablecut_scopes` lists each clip
+`addClip` / `updateClip` are validated too. `montclip_scopes` lists each clip
 on screen with its `matte` (e.g. `luma from V2`), `blend`, and whether it is a
 matte itself.
 
@@ -1400,7 +1400,7 @@ In the editor:
   move. Progress shows in the Inspector, and **Esc** stops it and keeps what
   it has. Each finished track is one undo step.
 
-**Agents:** `fablecut_track` runs the tracker in the editor (an open tab, else
+**Agents:** `montclip_track` runs the tracker in the editor (an open tab, else
 headless Chrome / Edge) and saves the result:
 
 - `{clip, point:{x:0.62, y:0.4}, at:12}` follows a spot from `at` to the
@@ -1847,7 +1847,7 @@ entry. These fields are read-only — they describe the file:
 | `size` · `bitrate` | file size in bytes · overall bitrate, bits per second |
 | `start` · `audioOffset` | only on a file whose clock doesn't start at 0 (an OBS recording whose timestamps start at 3600 s, an MP4 edit list): `start` is where media time 0 — the file's start, the 0 of `ffmpeg -ss` — sits on the file's own clock, seconds; `audioOffset` is where its decoded sound starts in media time (−0.021 for the AAC priming ahead of such a recording). The editor's players, the export's decoder and its audio mix are shifted by them, so `in` and every media time mean the same thing as for any other file |
 | `storedWidth` · `storedHeight` | only when the pixels aren't square: the size the file stores (the compact view prints `2389×1920 (stored as 1080×1920)`). Agents read `width` / `height` |
-| `width` · `height` · `duration` | as before; filled in when missing (phone footage shot rotated reports its upright size). `width` × `height` is the **display** size: a file with non-square pixels shows as it is drawn (a replay stored as 1080×1920 with pixels 896:405 is 2389×1920), and an entry that still holds the stored size is corrected when the agent or the editor reads it. An MKV whose timestamps start late (3600 s) is as long as it plays; one whose header has no length takes it from its streams (their durations, then their DURATION tags), from the earliest start to the latest end; when nothing there says it either (a recording stopped before it was saved), it is read from the packets' times, first to last (`fablecut_import_media` says so). When even that fails — or ffprobe can't open the file at all, as with an MP4 whose index was never written — there is no `duration`, the entry gets `durationUnknown: true`, the editor says so, and the file can't be placed: `addClip`, `insert` and `overwrite` refuse it, and so does dragging it onto the timeline. Without ffprobe nothing is marked; the browser's length is used. The editor asks once about every MKV / WebM and every recording without a length, old projects included (`durationChecked` marks it), and MCP imports read the length the same way. Clips already placed from a wrong (too long) length are fitted to the corrected one, as one undo step |
+| `width` · `height` · `duration` | as before; filled in when missing (phone footage shot rotated reports its upright size). `width` × `height` is the **display** size: a file with non-square pixels shows as it is drawn (a replay stored as 1080×1920 with pixels 896:405 is 2389×1920), and an entry that still holds the stored size is corrected when the agent or the editor reads it. An MKV whose timestamps start late (3600 s) is as long as it plays; one whose header has no length takes it from its streams (their durations, then their DURATION tags), from the earliest start to the latest end; when nothing there says it either (a recording stopped before it was saved), it is read from the packets' times, first to last (`montclip_import_media` says so). When even that fails — or ffprobe can't open the file at all, as with an MP4 whose index was never written — there is no `duration`, the entry gets `durationUnknown: true`, the editor says so, and the file can't be placed: `addClip`, `insert` and `overwrite` refuse it, and so does dragging it onto the timeline. Without ffprobe nothing is marked; the browser's length is used. The editor asks once about every MKV / WebM and every recording without a length, old projects included (`durationChecked` marks it), and MCP imports read the length the same way. Clips already placed from a wrong (too long) length are fitted to the corrected one, as one undo step |
 
 Without ffprobe on PATH only `size` is filled in; the browser still probes
 `duration`, `width` and `height`.
@@ -1934,11 +1934,11 @@ merges onto the current document. Only entries still pointing at the same file a
 If the server refuses or times out, no direct write follows. A connection refusal (no server) retains the standalone
 MCP fallback. This protects the duration backfill; it does not change other MCP writes or add multi-editor locking.
 
-**Agents:** `fablecut_repair_media {mediaId}` answers at once with a job — `{job, status, progress, phase}` —
+**Agents:** `montclip_repair_media {mediaId}` answers at once with a job — `{job, status, progress, phase}` —
 the long-operation convention: call again with `{job}` for progress and, when `status` is `done`,
 `result.mediaId` (the NEW id) and `result.duration`; `{cancel}` stops it (nothing changes); the same
 `{mediaId}` again while it runs joins that job. `failed` carries `error.code` (`REPAIR_FAILED`, or `REPAIR_ENCODER_MISSING`: re-encoding was needed and nothing here can do it — nothing written). A version is
-kept first, so `fablecut_versions` can undo the swap.
+kept first, so `montclip_versions` can undo the swap.
 
 **Proxies.** Heavy footage — 4K, HEVC, ProRes, long phone clips — can stutter
 while you scrub and play. A *proxy* is a light copy the editor plays instead
@@ -1948,8 +1948,8 @@ timestamps (frame for frame — no frames added or dropped) and its first audio
 stream. The edit always refers to the original: the timeline, `project.json`
 and every clip stay the same whether proxies are on or off.
 
-**Export always reads the originals**, and so do `fablecut_frame` (timeline
-mode), `fablecut_scopes`, tracking and every other measurement — the
+**Export always reads the originals**, and so do `montclip_frame` (timeline
+mode), `montclip_scopes`, tracking and every other measurement — the
 players switch to the original files for the render and back afterwards. A
 proxy only changes how smoothly the preview runs, never the result.
 
@@ -1982,7 +1982,7 @@ proxy only changes how smoothly the preview runs, never the result.
   track is usually everything mixed together, so change it only when the
   streamer's voice is on its own track. `{op:"setAudioTrack", id, track}` picks
   one (only tracks the file has; the songs found from the old one are dropped),
-  or `fablecut_audio_track {mediaId}` lists them, `{mediaId, listen: seconds}`
+  or `montclip_audio_track {mediaId}` lists them, `{mediaId, listen: seconds}`
   cuts 6 s of each into `analysis/listen/` to play, `{mediaId, track}` picks one.
   Loudness, songs and transcripts are kept per track, so going back finds the
   first results again. The REST readers `/api/signals/loudness`, `/api/songs`,
@@ -2001,16 +2001,16 @@ proxy only changes how smoothly the preview runs, never the result.
 - The compact view lists each file with its metadata, ★, tags, folder and
   `uses:N`, and the collections on one line:
   `m_abc video "intro.mp4" 12.4s 1920×1080 29.97 fps h264 stereo 48 kHz 45 MB ★ #interview uses:2`.
-- `fablecut_import_media` probes the file as it imports it, so the entry it
+- `montclip_import_media` probes the file as it imports it, so the entry it
   returns already has these fields.
-- `fablecut_status` warns about **mono audio in the left ear only** (see "Audio mix"), and lists offline media, and the compact view marks each
+- `montclip_status` warns about **mono audio in the left ear only** (see "Audio mix"), and lists offline media, and the compact view marks each
   `OFFLINE (file missing — relinkMedia)` and each video with a proxy `proxy:540p`.
-- `fablecut_proxy {}` reports every video's proxy; `{create:true, mediaIds?, height?}`
+- `montclip_proxy {}` reports every video's proxy; `{create:true, mediaIds?, height?}`
   makes them (waits until done unless `wait:false`); `{delete:true, mediaIds?}`
   removes them. Proxies never change what you measure or export, so an agent
   only needs them when the user asks for smoother playback.
 - `{op:"relinkMedia", id, src:"/media/…", name?}` — the same footage found
-  elsewhere: put the file in `media/` (copy it, or `fablecut_import_media` and
+  elsewhere: put the file in `media/` (copy it, or `montclip_import_media` and
   `removeMedia` the extra entry it registers), then relink. The note warns when
   the new file's length differs.
 - `{op:"replaceMedia", id, src, name?}` — a different file behind the entry;
@@ -2041,7 +2041,7 @@ project, unchanged. Ids look like `p_3f9a01c2de`.
 **Opening a project** saves the open one into its folder, then copies the
 chosen one to `./project.json` with a `revision` above both. A save based on
 the project that was open before (an editor tab, an agent's
-`fablecut_set_project`, a `baseRevision` patch) is therefore refused as a
+`montclip_set_project`, a `baseRevision` patch) is therefore refused as a
 CONFLICT instead of landing in the wrong project. Editor tabs reload, clear
 their undo history and close an open composition. `GET /api/project` names the
 open project in the `X-FableCut-Project` header, and the editor sends it back on
@@ -2060,23 +2060,23 @@ template, with its own frame rate. **Import…** adds a project file from
 elsewhere (an old backup, another machine); its media must be in `media/`,
 and Relink finds files that moved.
 
-**Agents** use `fablecut_projects` (or `GET /api/projects`, `POST /api/projects`):
+**Agents** use `montclip_projects` (or `GET /api/projects`, `POST /api/projects`):
 
 - `{}` or `{action:"list", archived?:"only"|"all"}` lists them: id, name, size,
   length, clips, tags, notes, and which is `(OPEN)`.
 - `{action:"open", id}` switches the editor to that project; re-read it with
-  `fablecut_get_project {compact:true}` before editing.
+  `montclip_get_project {compact:true}` before editing.
 - `{action:"new", name, template?, fps?, width?, height?, notes?, tags?, open?}` —
   `template` is `landscape-1080` (default), `vertical-1080`, `square-1080`,
   `portrait-1350`, `uhd-4k`, `landscape-720` or a saved template's id; it opens
   unless `open:false`.
 - `{action:"duplicate", id, name?, open?}` · `{action:"update", id, name?, notes?, tags?}` ·
   `{action:"archive" | "unarchive" | "delete", id}`.
-- `fablecut_status` also counts the open project's versions; see "Versions" for them.
+- `montclip_status` also counts the open project's versions; see "Versions" for them.
 - `{action:"templates"}` · `{action:"save_template", id, name}` (the project's
   canvas, tracks, clips and media references) · `{action:"delete_template", template}`.
 - Opening, archiving or deleting changes what the user sees: do it only when
-  they asked. `fablecut_status` says how many projects there are.
+  they asked. `montclip_status` says how many projects there are.
 
 Recipes: **one edit, three versions** — `duplicate` the project per client
 cut, put the brief in `notes`; **house canvas** — build an empty project with
@@ -2102,9 +2102,9 @@ A version's `kind` says where it came from:
 
 | kind | made |
 |---|---|
-| `manual` | by you (**Save version**, **Ctrl/Cmd+S**) or an agent (`fablecut_versions {action:"save"}`) |
-| `auto` | every 10 minutes while the open project changes, whoever changes it (`FABLECUT_AUTO_VERSION_MIN` sets the minutes); the newest 30 are kept |
-| `agent` | before an agent's first edit of a session (again after 10 quiet minutes), and before every `fablecut_set_project` rewrite |
+| `manual` | by you (**Save version**, **Ctrl/Cmd+S**) or an agent (`montclip_versions {action:"save"}`) |
+| `auto` | every 10 minutes while the open project changes, whoever changes it (`MONTCLIP_AUTO_VERSION_MIN` sets the minutes); the newest 30 are kept |
+| `agent` | before an agent's first edit of a session (again after 10 quiet minutes), and before every `montclip_set_project` rewrite |
 | `restore` | what was there just before a restore |
 
 One version per project can be marked **final** (the cut that went out); a final
@@ -2130,7 +2130,7 @@ with **Save version** (name and note), and per version **Compare with now**,
 **Restore…** (click twice), **Mark final**, **Rename**, **Download** and
 **Delete…** (click twice). Esc goes back to the projects.
 
-**Agents** use `fablecut_versions` (or `GET` / `POST /api/versions`):
+**Agents** use `montclip_versions` (or `GET` / `POST /api/versions`):
 
 - `{}` lists the open project's versions (`project` picks another one).
 - `{action:"save", name?, note?, final?}` — **save one before a big or risky
@@ -2192,7 +2192,7 @@ OUT and the canvas settings all belong to the open sequence. **Find timeline
 instances** lists placements in other sequences too; clicking one opens its
 sequence.
 
-**Agents** (`fablecut_patch_project`):
+**Agents** (`montclip_patch_project`):
 
 - `{op:"addSequence", name?, id?, from?, width?, height?, fps?, open?:true}` —
   `from:"empty"` (default; the open sequence's canvas and frame rate, no clips),
@@ -2205,18 +2205,18 @@ sequence.
   `updateSequence` (name, index) — not `addSequence`, `openSequence`,
   `removeSequence` or another `inSequence`. The user's editor stays where it is.
 - `{op:"openSequence", id}` changes what the user's editor shows, and what
-  `fablecut_export`, `fablecut_frame {time}` and `fablecut_scopes` render: do it
+  `montclip_export`, `montclip_frame {time}` and `montclip_scopes` render: do it
   when the user asked, or to export that sequence.
 - `{op:"updateSequence", id, set:{name?, index?}}` renames or reorders one;
   `{op:"removeSequence", id}` deletes one (only when asked; the last one stays,
   deleting the open one opens its neighbour, and one holding locked clips or
   tracks needs `force:true`).
-- The compact view and `fablecut_status` list every sequence (id, name,
+- The compact view and `montclip_status` list every sequence (id, name,
   canvas, clips, length, which is open). A version's **Compare** reports each
   sequence's changes on its own, sequences added and removed, and which one
   was open.
 
-**Reframe** — `fablecut_reframe {aspect?:"9:16"|"1:1"|"4:5"|"16:9"|"4:3"|"2:3", name?, clipIds?, follow?, smooth?, force?}`
+**Reframe** — `montclip_reframe {aspect?:"9:16"|"1:1"|"4:5"|"16:9"|"4:3"|"2:3", name?, clipIds?, follow?, smooth?, force?}`
 makes a copy of the open sequence on that canvas shape and opens it (the
 project's shorter side kept: 1920×1080 → 1080×1920 for 9:16, 1080×1080 for
 1:1), so the original cut stays as it was; without `aspect` it reframes the
@@ -2232,7 +2232,7 @@ the path becomes ordinary keyframes (thinned to within ~2 px), or one steady
 position. Shots with no clear subject are centred. Titles, picture-in-picture,
 clips placed or animated by hand and locked clips (unless `force:true`) are
 left alone and listed in the reply — check them on the new canvas with
-`fablecut_frame {time}`. `follow:false` only fits and centres; `smooth` 0…1
+`montclip_frame {time}`. `follow:false` only fits and centres; `smooth` 0…1
 (default 0.5) holds longer and pans slower as it rises. `props.reframe` marks
 what Reframe did, so running it again replaces its own keys. A version is kept
 first. In the editor: **New sequence…** with a copy of the open sequence on
@@ -2243,7 +2243,7 @@ clips, one undo step, with Cancel).
 
 MCP reframe tail sampling decodes from the preceding keyframe and selects the source frame displayed at the final timeline sample. Selection uses decoded PTS within the clip window, normalized to source playback time, including VFR and mismatched source/project frame rates. The tail sample carries its decoded timestamp; empty or failed tail reads are refused. This changes newly computed reframe plans only. A source window with no decoded PTS is refused rather than extended into the next shot.
 
-**Highlights** — `fablecut_highlights {duration?, shot?, clipIds?, mediaIds?, name?, aspect?}`
+**Highlights** — `montclip_highlights {duration?, shot?, clipIds?, mediaIds?, name?, aspect?}`
 finds the best moments of long footage and cuts them into a short edit: a new
 sequence (`Highlights 30 s`, or `name`), opened, so the timeline it came from
 stays as it was. It reads the video clips on the open timeline (`clipIds`
@@ -2267,19 +2267,19 @@ seconds of the edit. In the editor (and Studio) the sound of a file longer than
 30 minutes isn't read, so as not to decode it whole in the browser; its picture
 decides. Disabled clips and clips with a speed ramp are not read. `aspect`
 makes the new sequence 9:16, 1:1 or 4:5: the shots are then letterboxed, and
-`fablecut_reframe {}` fits them and follows the subject. The reply lists each
+`montclip_reframe {}` fits them and follows the subject. The reply lists each
 moment (its source, times, length, why it was picked and its score). A version
 is kept first. In the editor: the sequence menu's **Highlights…** (15, 30, 60 or
 90 s; a canvas, and **Follow the subject in each shot** on another shape)
 reads the selected video clips, else every video clip on the timeline, with
 progress and **Cancel**.
 
-Recipes: **vertical cut of a finished edit** — `fablecut_reframe {aspect:"9:16"}`,
-then check the titles with `fablecut_frame`; by hand, `addSequence {name:"Reel 9:16",
+Recipes: **vertical cut of a finished edit** — `montclip_reframe {aspect:"9:16"}`,
+then check the titles with `montclip_frame`; by hand, `addSequence {name:"Reel 9:16",
 from:"open", width:1080, height:1920}`, then `inSequence` ops to re-position
 or re-scale the shots and `setProject {delivery:"instagram-reels"}` in it;
-**reel from a long video** — `fablecut_highlights {duration:30, aspect:"9:16"}`,
-then `fablecut_reframe {}`, music on an audio track and `fablecut_beats {clipId:<the music>, retime:{every:2}}`,
+**reel from a long video** — `montclip_highlights {duration:30, aspect:"9:16"}`,
+then `montclip_reframe {}`, music on an audio track and `montclip_beats {clipId:<the music>, retime:{every:2}}`,
 then captions; **cut-downs** — duplicate the edit as "30 s" and "15 s" and tighten each with
 the trim ops inside `inSequence`; **selects reel** — an empty sequence the
 user drops favourite takes on, cut into the edit from the Source monitor.
@@ -2333,12 +2333,12 @@ user drops favourite takes on, cut into the edit from the Source monitor.
   (select one video clip plus its audio, Ctrl/Cmd+L) only joins clips of the
   same file that line up exactly — same start, in and duration — because a
   link here means identical timing.
-- **Agents and locks** — `fablecut_patch_project` refuses `updateClip` /
+- **Agents and locks** — `montclip_patch_project` refuses `updateClip` /
   `removeClip` on locked material (own flag, locked lane, or a linked partner
   of one) and `addClip` onto a locked lane. Treat locked clips as the user's
   finished work: leave them alone. Only when the user asks you to change one,
   pass `force: true` on that op, or unlock first with
-  `updateClip set:{locked:null}` (always allowed). `fablecut_set_project`,
+  `updateClip set:{locked:null}` (always allowed). `montclip_set_project`,
   REST `PUT` and direct file edits are not guarded — respect locks there too.
 - Media is `fit`-ted to the canvas (default "contain"), then crop → scale/x/y/
   rotation → flips apply.
@@ -2394,10 +2394,10 @@ As a project loads (`applyProject`), its sizes are whole numbers 16…8192 (else
 finite seconds, track ids are `V<n>` / `A<n>` (a clip on anything else goes to V1 / A1; a bad track entry is dropped) and a
 composition needs a short plain id. A saved template's clips must sit on `V<n>` / `A<n>` tracks, or it is refused.
 
-## Look at the footage (`fablecut_frame`)
+## Look at the footage (`montclip_frame`)
 
-`fablecut_analyze_reference` gives you the **ears** — where the cuts are, how hard
-each shot hits. `fablecut_frame` gives you the **eyes**. It answers with a real
+`montclip_analyze_reference` gives you the **ears** — where the cuts are, how hard
+each shot hits. `montclip_frame` gives you the **eyes**. It answers with a real
 image (an MCP `image` content block), so you can judge a shot instead of
 inferring it from an `energy` value.
 
@@ -2422,7 +2422,7 @@ timeline mode) the clips on screen, so you always know what you are looking at.
 wide, and its reply says `Image 960x540 px = the whole 1920x1080 frame` so a
 position read off it can be converted; `text:true` returns descriptive statistics instead of an image block, for
 agents without vision capability — luma levels (min, p1, median, mean, p99, max,
-all 0–1 like `fablecut_scopes`), dominant colors, texture, saturation and
+all 0–1 like `montclip_scopes`), dominant colors, texture, saturation and
 per-cell motion; `where`/`timeout` apply to timeline mode only.
 
 The REST endpoint `/api/frame` accepts `src`, `t`, `frames`, `from`, `to`, `w`,
@@ -2437,7 +2437,7 @@ Timeline mode answers "what did I actually build?" — the same picture the user
 sees and export renders, grades and transitions included.
 
 Needs ffmpeg on PATH for the source modes. Timeline mode runs in the open editor
-tab, else a headless browser, like `fablecut_export`.
+tab, else a headless browser, like `montclip_export`.
 
 ## Remake a reference video (analyze → blueprint → rebuild)
 
@@ -2446,7 +2446,7 @@ and hand back an **edit blueprint** so the same idea can be rebuilt with
 different footage over the same music.
 
 **Run the analysis** (any of):
-- MCP: `fablecut_analyze_reference {path:"C:\\…\\ref.mp4"}` (absolute path or an
+- MCP: `montclip_analyze_reference {path:"C:\\…\\ref.mp4"}` (absolute path or an
   existing `/media/...` src; copies the file into `media/` if needed)
 - REST: `POST /api/analyze` body `{"src":"/media/ref.mp4", "threshold":0.3, "music":true}`
   (GET `/api/analyze?src=/media/ref.mp4` returns the cached result)
@@ -2478,7 +2478,7 @@ obvious cuts were missed, raise it if motion is being misread as cuts.
    (hard cuts by default — that's what shot detection saw). Pick source footage
    whose motion matches each shot's `energy` (calm ≤40, action ≥70), and choose
    each clip's `in` so something interesting happens inside the window.
-   **Then look**: `fablecut_frame {path, frames:12}` to survey a candidate clip,
+   **Then look**: `montclip_frame {path, frames:12}` to survey a candidate clip,
    `{path, t}` at the exact moment you want, before committing to an `in`.
 4. The `drop`: put the hero shot there; classic garnish = a speed ramp landing
    on it, an impact `adjust` layer (shake+rgbSplit), or a whip transition.
@@ -2520,7 +2520,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   name (same name, same name with another extension, similar name) and size, best 5 each.
 - `GET  /api/projects[?archived=only|all]` → `{active, projects:[{id, name, active, archived, notes, tags, created,
   opened, modified, width, height, fps, duration, clips, media, thumb}], templates:[…]}` ·
-  `POST /api/projects {action, …}` — the actions of `fablecut_projects` (plus `import {project, name?}`).
+  `POST /api/projects {action, …}` — the actions of `montclip_projects` (plus `import {project, name?}`).
   The answer depends on the action: `{id, project}` for open / new / duplicate / update / archive /
   unarchive / import (plus `from` when the open project changed, `already` when it was open), `{id, deleted}`
   for delete, `{templates}` for templates, `{template}` for save_template (the saved one) and
@@ -2540,7 +2540,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   `library/presets/<id>.json` / `library/templates/<id>.json`, returning `{id, name, file}`
 - `POST /api/upload?name=foo.mp4` — raw body saved into ./media, returns `{src}`. The file keeps its name,
   Chinese included; only what Windows refuses changes (`Delivery.mediaFileName`, the rule exported files follow), and
-  a name already taken gets `_1`, `_2`, …. URL imports and `fablecut_import_media` name their files the same way.
+  a name already taken gets `_1`, `_2`, …. URL imports and `montclip_import_media` name their files the same way.
   MP4/MOV/M4V uploads are auto-remuxed with `+faststart` (needs ffmpeg on PATH). A name a browser would run or render
   as a page (`.js`, `.mjs`, `.html`, `.htm`, `.xhtml`, `.xml`, `.css`, `.wasm`, …) is refused with **415**
   `{code:"UPLOAD_TYPE_REFUSED"}` before anything is kept (#366). Whatever `media/`, `library/`, `exports/`, `previews/`
@@ -2557,19 +2557,19 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   redirects to those. Remote SVG is refused (`/media/*.svg` is served
   same-origin as `image/svg+xml` — a scripted SVG opened as a document would
   run on the editor origin). Does not write `project.json` — register the media
-  afterwards (UI and `fablecut_import_media` do this). Do **not** put a
+  afterwards (UI and `montclip_import_media` do this). Do **not** put a
   raw `https://` URL (or another origin, including `localhost` on a different
   port) in `media.src`: canvas CORS would taint the compositor and Fast /
   WebCodecs export cannot JPEG-encode. Import into `./media` so `src` is
   `/media/…`, or serve the remote with `Access-Control-Allow-Origin`.
   **Where the desktop app is the engine it answers 403 `{code:"NETWORK_DISABLED"}`**, and so does
-  `fablecut_import_media` with an `https://` path, by the same judgment (`server/url-import-policy.js`): this
+  `montclip_import_media` with an `https://` path, by the same judgment (`server/url-import-policy.js`): this
   process runs as the desktop app, or the data folder's writer lock is held by a live desktop engine (#375).
 - `POST /api/import-url/confirm {url, session?}` — embedded in Cindy, the plugin worker only (#375, PG 6937788935):
   before the assistant downloads from a URL, a card on the streamer's editor window asks with the site's name,
   「下载」 / 「不要」 (focus on 「不要」; Esc or closing it is 「不要」). It is an `importurl` job on the editor's queue,
   open windows only (none: 409 `EDITOR_NOT_READY`), and its result is `{allowed}`; nothing is downloaded by it.
-  `fablecut_import_media` asks it for each URL and downloads only after a yes; it remembers the answer for its task
+  `montclip_import_media` asks it for each URL and downloads only after a yes; it remembers the answer for its task
   while it runs — a yes is not asked again, a no stays `IMPORT_URL_DECLINED` and is not asked again. There is no
   "always allow". A URL the streamer pastes herself (「+ URL」) is not asked about. The card's words are placeholders
   until JJ finalizes them (`ui-preferences.js` `iu-*`).
@@ -2626,7 +2626,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   be mapped back to timestamps) and `X-FableCut-Frame-Source`.
 - `POST /api/scopes/request` also takes `{"image":true}`, which makes the editor
   return the measured still as a JPEG data URL in `result.image` — how
-  `fablecut_frame {time}` shows an agent the composed program picture.
+  `montclip_frame {time}` shows an agent the composed program picture.
 - `POST /api/ui/command {cmd, t?}` — ask the open editor tab to run `undo`, `redo`,
   `seek` (`t` seconds) or report its `state`. The undo stack lives in the tab, so
   this is how something outside it (an agent, a side panel) undoes. The tabs get SSE
@@ -2663,7 +2663,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   · `POST /api/export/end?id=[&discard=1]` → `{src}` under `/exports/`; **500** with `code`
   `EXPORT_BLANK_PICTURE` / `EXPORT_BLANK_SOUND` / `EXPORT_BLANK_BOTH` when the file came out black or
   silent from start to end while the footage in `check` (`{video:[{t, src, at}], audio:[{src, at, dur}]}`) is not
-- Export jobs (what `fablecut_export` drives): `POST /api/export/request`
+- Export jobs (what `montclip_export` drives): `POST /api/export/request`
   `{range? | start?+end?, preview?, profile?, preset?, delivery?, outputs?, where?:"auto"|"tab"|"headless"}` → `{id, status, via, …}`
   (409 if one is already running, or nothing can render it). `start` / `end` at the top level are the same as
   `range:{start, end}` (both given: they must agree, else `RANGE_CONFLICT`; one alone: `RANGE_INCOMPLETE`). Any other
@@ -2683,9 +2683,9 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   it ends `failed` with that code, the tab is told to stop, and a late `done` is not taken. A task's export ticket goes
   only to the editor connections bound to that task, and only one of them can claim it (see "Embedded in Cindy").
 - **One job at a time** on that queue: exports, scope readings (`/api/scopes/request`,
-  `fablecut_scopes`, `fablecut_frame {time}`), tracking and transcription. While one is
+  `montclip_scopes`, `montclip_frame {time}`), tracking and transcription. While one is
   unfinished every request answers **409** `{code:"JOB_BUSY", busy:{id, kind, status, via,
-  progress, since}, error}`; `error` gives the exact cancel call (`fablecut_export
+  progress, since}, error}`; `error` gives the exact cancel call (`montclip_export
   {cancel:"x_…"}` · `POST /api/export/job/cancel?id=x_…`), which works for any kind.
   A tab that does not claim a job within 20 s, or claims it and then sends no report for
   20 s while its owning tab is hidden or its SSE connection is closed,
@@ -2747,36 +2747,36 @@ To try an alternative without deleting a clip, disable it (⇧E / `disabled:true
 
 **Music bed**: audio file on A1, `props.volume: 0.3`, trim with `in`/`duration`.
 
-**Level a voice-over edit**: `fablecut_normalize_audio {clipIds:[…every VO clip…], target:-16}`
+**Level a voice-over edit**: `montclip_normalize_audio {clipIds:[…every VO clip…], target:-16}`
 so all takes sit at one loudness, then keep the music on its own lane and pull
 that lane down: `{op:"setTrack", id:"A3", set:{gain:-14}}`. Then dip it under the
-voice: `fablecut_auto_duck {clipIds:[<music clip>], under:["A1"], amount:-10}`.
+voice: `montclip_auto_duck {clipIds:[<music clip>], under:["A1"], amount:-10}`.
 
 **Cut a montage to the music**: put the shots on V1 in the order you want (rough
 lengths are fine) and the music on an audio lane, then
-`fablecut_beats {clipId:<the music>, retime:{every:2}}` — each shot gets two beats
+`montclip_beats {clipId:<the music>, retime:{every:2}}` — each shot gets two beats
 where its footage allows (fewer when it runs out; clips past the music keep their
 length; one with less than a beat of footage refuses the re-cut), the cuts land on the beat. `every:1` for a fast reel, `4` for a calm one;
 re-cut the part after the drop separately with `retime:{from:<the drop>, every:1}`.
 For an edit whose cuts are already chosen, `snap:true` just nudges each one onto
 the nearest beat (cuts on untargeted tracks, beside locked clips, or without spare
-footage to reach it stay where they are; the reply counts them). Check a cut with `fablecut_frame` before exporting.
+footage to reach it stay where they are; the reply counts them). Check a cut with `montclip_frame` before exporting.
 
 **Tighten a talking-head take**: lock the music lane (`setProject {lockedTracks:["A3"]}`),
-then `fablecut_silence {clipIds:[<the take>]}` to see the pauses (it does the
-listening; `fablecut_frame` only shows the picture, handy to check a cut won't land
-mid-gesture), and `fablecut_silence {clipIds:[<the take>], cut:true}`. Add
+then `montclip_silence {clipIds:[<the take>]}` to see the pauses (it does the
+listening; `montclip_frame` only shows the picture, handy to check a cut won't land
+mid-gesture), and `montclip_silence {clipIds:[<the take>], cut:true}`. Add
 `{op:"crossfade", ids:[…]}` on the new audio cuts if a breath clicks.
 
-**Cut an interview down by text**: lock the music lane, `fablecut_transcribe {clipIds:[<the interview>]}`
+**Cut an interview down by text**: lock the music lane, `montclip_transcribe {clipIds:[<the interview>]}`
 to read what was said (name the speech clips, or the music bed is transcribed too), decide what stays, then
-`fablecut_transcribe {clipIds:[<the interview>], find:["the sentence to drop", "and this one"], cut:true}`.
-Then `fablecut_silence {clipIds:[…], cut:true}` for the pauses that are left.
+`montclip_transcribe {clipIds:[<the interview>], find:["the sentence to drop", "and this one"], cut:true}`.
+Then `montclip_silence {clipIds:[…], cut:true}` for the pauses that are left.
 
 **Caption a talking-head reel**: finish the cut first, then
-`fablecut_captions {style:"highlight", clipIds:[<the talking-head clips>]}` (name the speech
-clips, or a music bed with vocals gets captioned too), `fablecut_frame {time:<mid-sentence>}` to
-check the size and placement, and `fablecut_captions {export:"srt"}` for the
+`montclip_captions {style:"highlight", clipIds:[<the talking-head clips>]}` (name the speech
+clips, or a music bed with vocals gets captioned too), `montclip_frame {time:<mid-sentence>}` to
+check the size and placement, and `montclip_captions {export:"srt"}` for the
 platform's own subtitle upload.
 
 **Center a mono stem**: linked or standalone audio clip with `props.pan: 0` (inspector **Pan** slider, −1…+1). Stereo video stems default to L `−1` / R `+1`; set A1 to `0` to center that channel in the mix. A mono file's single stem is already centred.
@@ -2784,12 +2784,12 @@ platform's own subtitle upload.
 **Cinematic grade**: `props.filterPreset: "teal-orange"` (tweak with
 `temperature`/`vignette` on top).
 
-**Balanced, contrasty base grade** (then measure with `fablecut_scopes`):
+**Balanced, contrasty base grade** (then measure with `montclip_scopes`):
 `{op:"setGrade", id, grade:{contrast:1.15, pivot:0.42, shadows:-10, highlights:-20, highSoft:30, saturation:108}}`.
 Teal shadows / warm highlights: add `lift:[-0.034, 0.008, 0.012, 0]` and `gain:[0.04, 0, -0.06, 0]`.
 Film-style S-curve, muted greens, yellows pushed toward orange:
 `grade:{curves:{y:[[0.25, 0.2], [0.75, 0.82]]}, hueSat:[[115, 0.7]], hueHue:[[60, -12]]}` —
-then `fablecut_scopes` to check the blacks didn't crush.
+then `montclip_scopes` to check the blacks didn't crush.
 A grade on an adjustment layer over the whole edit = one look for every shot.
 
 **Green-screen composite**: subject clip on V2 with
@@ -2929,7 +2929,7 @@ completes, the main process remembers the chosen destination for that export's `
 for this app session; revealing it selects the saved file even after the workspace
 copy is removed. The renderer receives no absolute path. Missing files report failure.
 
-Export is the Export button → dialog, or `fablecut_export` from an agent (below). Three engines:
+Export is the Export button → dialog, or `montclip_export` from an agent (below). Three engines:
 
 1. **Fast** — browser renders each frame with the normal compositor (SVG, keys,
    AI masks), streams JPEGs + an offline WAV mix to the server; a single ffmpeg
@@ -2944,7 +2944,7 @@ Export is the Export button → dialog, or `fablecut_export` from an agent (belo
    click time (HH:MM) and asks to export again to include later edits. Readback
    warnings precede that message on a separate line. One background export at a time. It stays in the window
    (the old progress window) while a composition is open for editing or the range
-   uses `bgRemove`. Agent exports (`fablecut_export`) are unchanged.
+   uses `bgRemove`. Agent exports (`montclip_export`) are unchanged.
 2. **WebCodecs** — same frame-accurate compositor loop, but the browser’s
    `VideoEncoder` produces Annex-B H.264 (Main 4:2:0) and the server stream-copies
    (`-c:v copy`) while muxing the WAV. Faster uploads, less server CPU. Requires
@@ -2974,15 +2974,15 @@ cannot produce a one-frame black file.
 3. IN–OUT, OUT only → from the start to `outPoint`
 4. IN–OUT, both → the range between them
 
-**Agents export with `fablecut_export`** (or `POST /api/export/request`). It is
+**Agents export with `montclip_export`** (or `POST /api/export/request`). It is
 the same Fast export as the button — same compositor, audio mix and encoding
 profile — so it needs ffmpeg on PATH. The job goes to an open editor tab (the
 user sees the progress bar), or, with none open, the server starts a headless
 Chrome / Edge on the editor and closes it when the file is written
-(`FABLECUT_CHROME` picks the browser). The tab first loads the revision the
+(`MONTCLIP_CHROME` picks the browser). The tab first loads the revision the
 agent last wrote, so an export right after a patch includes that patch.
 
-- `fablecut_export {}` — waits, then returns the file path under `exports/`.
+- `montclip_export {}` — waits, then returns the file path under `exports/`.
   Range: `inPoint`→`outPoint` when either is set, else the whole timeline;
   `range:"entire"|"in-out"` overrides.
 - `start` and `end` (seconds on the timeline, `0 <= start < end`, passed together, not with
@@ -2997,7 +2997,7 @@ agent last wrote, so an export right after a patch includes that patch.
   H.264 (the `web` preset at the picture's own size, nothing reframed) where this computer can
   encode H.264, else ProRes 422; the reply says which. Name one to choose.
   Look at a 10 s sample before exporting the whole timeline.
-- `fablecut_review {start, end}` has a video-understanding model (google/gemini-4-carbon on
+- `montclip_review {start, end}` has a video-understanding model (google/gemini-4-carbon on
   OpenRouter, `openrouter.ai`, handed only to Google AI Studio) look at that stretch — the
   picture as an mp4 with no sound and the sound as a separate 48 kHz stereo WAV — and list
   problems (swapped name plates, cut jumps, subtitle mismatches, sound jumps). **It sends a
@@ -3016,10 +3016,10 @@ agent last wrote, so an export right after a patch includes that patch.
   fixed team standards plus, only with `scope:"full"`, the project's taste notes (`taste`, `taste_add`, `taste_remove`) and the subtitles/cut points that touch the clip (a subtitle goes whole, so it may include text from before or after the clip; `willSend.projectText` shows it); the default `scope:"window"` sends only the clip and the fixed standards (PG #321); `willSend.leadIn` gives the lead-in's real range and length;
   `mode:"two_pass"` first looks blind, then checks (the clip is sent in 2 requests). An agent
   sending on the streamer's behalf (`check`) needs no owner switch any more: on 2026-11-16 the owner removed the start-up switches (PG https://github.com/good-night-oppie/MontClip/issues/321#issuecomment-6921163328)
-  — `MONTCLIP_REVIEW_AGENT_SEND` and `MONTCLIP_REVIEW_DEST_CONFIRMED` no longer exist and change nothing. `prepare` works (with the streamer's switch on) and the streamer's own click on the check sends it: nothing is shown before a send (the owner's decision of 2026-11-15, #321 6888246693); in the desktop window that click is on 「检查这 N 秒」 itself (#326): the main process takes the real input (`montclip:review:check`, the stretch, the switch's scope and recheck only), has the clip made and sends it when it is ready — no box, no second click; it keeps a clicked check 10 minutes and sends no other. 「只发这 N 秒」 is a switch chosen before the click, on the 「先看要发的内容」 page (ⓘ beside the button), which sends nothing itself. The result says whether the sound went and was heard; the pass sentence needs it heard (`audioVerified`); the click must be a real input the app's window got (a mouse button or Enter / Space let go in the 2 s before), so a page script's own call is `NEEDS_CLICK`; the product assistant may send it only when its permission modes say run for `fablecut_review` to openrouter.ai (the auto mode is not approve-all; `NEEDS_CLICK` otherwise); the main process sends only a request body it would build itself, for the check whose snapshot hash the click named (`BODY_NOT_ALLOWED`, `HASH_MISMATCH`). With the streamer's switch on, the team's agent may send without the streamer's click and without a notice on screen (the owner's decision for the new destination, #341 6882174429; this dev-side path only); every send is still counted in the ledger before it leaves and written to the local record (service and domain, kinds of content, bytes, initiator, time; no free text), the destination binding stays, the limits stay (30 s per stretch, 16 MB per request, 100 MB per project), and the streamer's switch is off by default. The same stretch of the same content, asked the same way (lead-in, scope, mode, sound), that already has a result is not sent again: `prepare` / `check` answer `reused:true` with that result, after a restart too; only the streamer's 重新检查 from the page (`recheck:true`; an agent's counts for nothing) sends it again. A budget caps what goes out: every request counts as $1 (a conservative estimate; nothing an answer says about cost is trusted), at most $2 a check and $10 a day (this computer's date, every project and both paths together), written to `reviews/spend.daily.json` before anything is sent; past it, 409 `DAILY_LIMIT` says 「今天的检查额度用完了」 in plain words (an export can still go ahead with `bypassReason`). A spending record that cannot be read or written sends nothing.
+  — `MONTCLIP_REVIEW_AGENT_SEND` and `MONTCLIP_REVIEW_DEST_CONFIRMED` no longer exist and change nothing. `prepare` works (with the streamer's switch on) and the streamer's own click on the check sends it: nothing is shown before a send (the owner's decision of 2026-11-15, #321 6888246693); in the desktop window that click is on 「检查这 N 秒」 itself (#326): the main process takes the real input (`montclip:review:check`, the stretch, the switch's scope and recheck only), has the clip made and sends it when it is ready — no box, no second click; it keeps a clicked check 10 minutes and sends no other. 「只发这 N 秒」 is a switch chosen before the click, on the 「先看要发的内容」 page (ⓘ beside the button), which sends nothing itself. The result says whether the sound went and was heard; the pass sentence needs it heard (`audioVerified`); the click must be a real input the app's window got (a mouse button or Enter / Space let go in the 2 s before), so a page script's own call is `NEEDS_CLICK`; the product assistant may send it only when its permission modes say run for `montclip_review` to openrouter.ai (the auto mode is not approve-all; `NEEDS_CLICK` otherwise); the main process sends only a request body it would build itself, for the check whose snapshot hash the click named (`BODY_NOT_ALLOWED`, `HASH_MISMATCH`). With the streamer's switch on, the team's agent may send without the streamer's click and without a notice on screen (the owner's decision for the new destination, #341 6882174429; this dev-side path only); every send is still counted in the ledger before it leaves and written to the local record (service and domain, kinds of content, bytes, initiator, time; no free text), the destination binding stays, the limits stay (30 s per stretch, 16 MB per request, 100 MB per project), and the streamer's switch is off by default. The same stretch of the same content, asked the same way (lead-in, scope, mode, sound), that already has a result is not sent again: `prepare` / `check` answer `reused:true` with that result, after a restart too; only the streamer's 重新检查 from the page (`recheck:true`; an agent's counts for nothing) sends it again. A budget caps what goes out: every request counts as $1 (a conservative estimate; nothing an answer says about cost is trusted), at most $2 a check and $10 a day (this computer's date, every project and both paths together), written to `reviews/spend.daily.json` before anything is sent; past it, 409 `DAILY_LIMIT` says 「今天的检查额度用完了」 in plain words (an export can still go ahead with `bypassReason`). A spending record that cannot be read or written sends nothing.
   The model's own words (findings text, summary, observation) and the taste notes' words are kept in memory only, never on disk (they can quote
   viewers' names); a record read after a restart has `textAvailable:false` and only times, kinds and states.
-  The editor page, not a header, is who may send: only a request that carries the page secret (`X-MontClip-Page`: the desktop app's main process mints it at every start, gives it to the server only through its environment and adds it to the editor window's own requests to `/api/review/`; it is never sent over HTTP to anyone, and a server started any other way has no page) is shown the one-time token; an agent is only a caller with the MCP client's key (`X-MontClip-Mcp`, see "REST API"), and the review answers only to this computer. A full export of more than 60 s through `fablecut_export` needs a passed check over its whole length or `bypassReason` (not stored; the bypass is recorded). **This is a soft threshold, not a security boundary**: it stops only this MCP tool; an agent that calls `/api/export/request` directly does not pass through it, and `bypassReason` is written by the agent itself and is not checked.
+  The editor page, not a header, is who may send: only a request that carries the page secret (`X-MontClip-Page`: the desktop app's main process mints it at every start, gives it to the server only through its environment and adds it to the editor window's own requests to `/api/review/`; it is never sent over HTTP to anyone, and a server started any other way has no page) is shown the one-time token; an agent is only a caller with the MCP client's key (`X-MontClip-Mcp`, see "REST API"), and the review answers only to this computer. A full export of more than 60 s through `montclip_export` needs a passed check over its whole length or `bypassReason` (not stored; the bypass is recorded). **This is a soft threshold, not a security boundary**: it stops only this MCP tool; an agent that calls `/api/export/request` directly does not pass through it, and `bypassReason` is written by the agent itself and is not checked.
   Where it goes is fixed in code (OpenRouter `openrouter.ai`, model `google/gemini-4-carbon`, only to Google AI Studio) and confirmed by the owner's
   authorisation; `willSend.to.status` says so plainly — 主人授权，运行时未抓包核实 (`verified:false`: no capture of a real run). A destination that is not confirmed still refuses (409 `DESTINATION_UNVERIFIED`).
   Other actions: `prepare`, `status`, `cancel`, `records`, `record`, `mark`, `correct`, `gate`.
@@ -3118,10 +3118,10 @@ A spec (every key optional — what is left out comes from its `preset`):
   In the editor it reads in plain words, without the numbers; when mono sounds put in that ear
   are the cause, it has a **Play in both** button — the same fix, one undo step, as the
   open-project question in "Audio mix".
-  The report shows in the queue, a toast after a single export, and the `fablecut_export` reply.
+  The report shows in the queue, a toast after a single export, and the `montclip_export` reply.
 - **Never done when blank.** An export whose file is black from start to end, or silent, while the footage on the
   timeline at those moments is not, fails instead of finishing: the editor says so in plain words (`EXPORT_BLANK_PICTURE`
-  / `EXPORT_BLANK_SOUND` / `EXPORT_BLANK_BOTH`), `fablecut_export` returns the reason, and the file stays in
+  / `EXPORT_BLANK_SOUND` / `EXPORT_BLANK_BOTH`), `montclip_export` returns the reason, and the file stays in
   `exports/`. The editor sends what to compare with (`check` on `/api/export/begin`: at 8 moments, the video clips on
   screen and where in their file they are; up to 8 stretches of sound), and the server reads 8 frames of the finished
   file — about 0.4 s for 10 minutes of 1080p — and the sources only when the file looks blank.
@@ -3130,7 +3130,7 @@ A spec (every key optional — what is left out comes from its `preset`):
   `POST /api/export/presets/delete {id}`).
 - The settings are checked by a 0.1 s ffmpeg dry run before anything renders.
 - The dialog remembers the last settings in this browser. `setProject {delivery:"youtube"}`
-  (or a spec) pins them in the project, for the dialog and for `fablecut_export`.
+  (or a spec) pins them in the project, for the dialog and for `montclip_export`.
 - Fast export only — WebCodecs and Realtime export encode their own way.
 
 ### Batch outputs and the export queue
@@ -3257,8 +3257,8 @@ Encoding profiles are listed at the bottom of the Export dialog's Preset list.
 2. The last preset or profile used in this browser
 3. The `master` delivery preset
 
-**MCP:** `fablecut_encode_profiles` lists profiles; `{detail:true}` includes each `args`
-array; `{profile:"hq"}` returns one profile. `fablecut_status` shows the effective profile.
+**MCP:** `montclip_encode_profiles` lists profiles; `{detail:true}` includes each `args`
+array; `{profile:"hq"}` returns one profile. `montclip_status` shows the effective profile.
 
 ### Caption size and position in one go (MontClip P5)
 
@@ -3301,14 +3301,14 @@ its danmaku; removing the recording drops them. They are not part of undo.
 - **In the editor:** Transcript tab → **导入弹幕… / Import danmaku…**. The recording is the selected clip's file, else
   the file of the same name (`rec.flv` beside `rec.xml`), else the only recording on the timeline. The bin's
   right-click menu on that file has **移除弹幕 / Remove danmaku**.
-- **Agents:** `fablecut_danmaku {path, mediaId}` imports (mediaId may be left out when the project has one video or
+- **Agents:** `montclip_danmaku {path, mediaId}` imports (mediaId may be left out when the project has one video or
   audio file), `{mediaId, remove:true}` removes, `{}` lists.
 - **Highlight candidates** map them onto the timeline (start, in point, speed; linked stems count once; speed ramps
   left out) and give a card a danmaku reason where they burst.
 
 ### Songs in a recording (MontClip)
 
-`fablecut_songs` finds where each song in a long recording (a livestream replay with singing between talk) starts
+`montclip_songs` finds where each song in a long recording (a livestream replay with singing between talk) starts
 and ends, from the sound alone: no transcript, no model, nothing leaves the machine. Until song finding meets its accuracy gate (precision@15 ≥ 0.6 and recall@10 ≥ 0.6; it measures 0.12 and 0.38 now), when you talk to the streamer call what it finds 「可能在唱歌的段落」 (parts that are possibly singing): never 「第几首歌」 (song numbers), and never a song's name unless the streamer named it herself. Singing holds its level; talk
 pauses between words. `song-scan.js` has ffmpeg's `astats` and `aspectralstats` read the file's sound (mono, 16 kHz,
 one row per 0.5 s: RMS level, spectral flatness, centroid, entropy, zero-crossing rate) in 300 s segments, and keeps
@@ -3330,7 +3330,7 @@ split at the quietest gap), `merged` (inside — a break was bridged; it may be 
 start or end of the recording), `unread` (it runs into the part of the file not read yet), `limit` (its start or end
 ran 12 s without the sound beginning or stopping). The songs are kept in the project as `project.songs`
 (`{<mediaId>: {v:1, key, complete, scanned, songs}}`, `key` = the file version read), checked on every write; the
-editor keeps them when it saves, for files still in the project. Agents: `fablecut_songs {mediaIds?, again?, store?}`
+editor keeps them when it saves, for files still in the project. Agents: `montclip_songs {mediaIds?, again?, store?}`
 reads (default: every video / audio file used on the open timeline), keeps them in one revision, and lists each
 song; the patch op `{op:"setSongs", mediaId, songs:{key, complete, scanned, songs} | null}` writes or forgets one
 file's entry. REST: `/api/songs` (see "REST API").
@@ -3394,11 +3394,11 @@ Advanced mode keeps every shortcut. Buttons and menus that are shown in simple m
 
 Desktop view preferences (simple/advanced and zh-CN/en) use the fixed userData/view-settings.json file, independent of the random local server port. The sandboxed preload exposes only get/set for these two enum settings; main validates sender, top frame and exact origin. Browser use retains localStorage. This does not save project edits.
 
-Desktop export downloads: the Save dialog is titled 保存导出的视频 / Save the exported video (保存字幕 / Save captions for SRT/VTT) in the interface language, with the file name in Downloads. Once the user saves the file, or cancels, the desktop app removes that export's own copy from workspace/exports; an interrupted save keeps it. The Export queue's Open then has no file to fetch: export again. Agent exports (fablecut_export) are not downloads and stay in exports/.
+Desktop export downloads: the Save dialog is titled 保存导出的视频 / Save the exported video (保存字幕 / Save captions for SRT/VTT) in the interface language, with the file name in Downloads. Once the user saves the file, or cancels, the desktop app removes that export's own copy from workspace/exports; an interrupted save keeps it. The Export queue's Open then has no file to fetch: export again. Agent exports (montclip_export) are not downloads and stay in exports/.
 
 ## Guarded local FLV preparation (clean core split)
 
-Local FLV uploads and fablecut_import_media share prepare-media.js. Compatible
+Local FLV uploads and montclip_import_media share prepare-media.js. Compatible
 single-video H.264 4:2:0 plus optional AAC or MP3 streams keep their picture as
 a stream copy (MP3 sound is always filled into AAC); other codecs need boolean allowTranscode:true. The check reads
 packet headers only (ffprobe packets, no decoding: seconds for a 2-hour
@@ -3439,7 +3439,7 @@ separately from codec consent. REST upload returns409 with
 FLV_READABLE_CONSENT_REQUIRED, originalSrc and decoded range. POST
 /api/prepare-media accepts {src, acceptReadable, allowTranscode, fixGaps}; src must resolve
 to a local /media/ FLV. Booleans must be true, not strings. MCP accepts the same
-three booleans on fablecut_import_media. Callers must show the detected limitation
+three booleans on montclip_import_media. Callers must show the detected limitation
 before accepting; acceptReadable and allowTranscode do not make source timing verified or authorize gaps (only fixGaps converts them).
 
 Legacy upload/MCP copies are already stored before probing and remain on refusal;
@@ -3492,7 +3492,7 @@ Only text chat is available through this adapter. Two proposal shapes are accept
 
 **Editor events and the capability table (P1).** `capabilities.js` lists what the buttons, the AI and MCP may do: every MCP tool (definitions in `mcp-tools.js`, which `mcp-server.js` serves) plus keep_ranges / keep_sentences, each with its input schema, one plain sentence (zh-CN / en) and a risk level fixed in the program — read, undoable, sensitive (writes, deletes or replaces files, switches projects) or external (network). Unknown names are blocked; `BLOCKED` lists what no mode may allow. The desktop main process holds the table and gives the page a read-only copy (`montclipCapabilities.get()`). `agent-events.js` is the event log: every undo step is an event `{id, runId, step, capability, args, actor: streamer|ai|recipe, risk, state, revisionBefore, revisionAfter, at}` — the streamer's edits as `manual_edit` (or the capability they used), the AI's reviewed proposals, a redo as a new event; the host sets the risk from the table. Each undo snapshot starts with its event id; Undo moves the event to undone; `undoRun(runId)` undoes a whole AI run while its steps are the newest undo steps (else `RUN_INTERLEAVED`, nothing undone). Edits that arrive from outside (an agent, another tab) stay undo steps but are not logged here. Before an AI run the host saves an agent version (`POST /api/versions {action:"before_agent"}`). The log is saved in project.json as `agentLog` (the newest 500 events, args over 2 KB kept as a size note; never pictures, sound or recordings) and is not part of the document proposals are checked against. Smoke: `electron desktop/events-smoke.cjs --montclip-smoke --user-data-dir=<fresh>`. Decisions: docs/decisions/2026-11-03-unified-backend-architecture.md, 2026-11-03-local-capability-boundary.md.
 
-Host-only bridge: montclipAgentService.get/configure/send/cancel; no REST/MCP key endpoint. send requires version1, requestId, projectId, sequenceId, revision, gen and bounded user/assistant messages. Proposal schema is {type:"keep_sentences",ranges:[{clipId,sourceCaptionId,from,to}]}; timestamps are timeline seconds and every boundary must equal the explicitly referenced whole sentence. Or {type:"keep_ranges",output_mode:"one_file"|"per_range",ranges:[{clipId,from,to,label?}]}: from/to are seconds of the clip's media, inside both the media (0 ≤ from < to ≤ duration) and the part the clip shows; no overlap; each ≥ 0.5 s; ≤ 100 ranges; ≤ 32 KB; the clip must be an enabled video/audio clip on an enabled track; label ≤ 80 characters without control characters. Every key is checked (chat-proposal.js); the reply is never run. one_file joins the ranges like keep_sentences; per_range applies the same cut (one undo step) and adds one export-queue item per range, named fileSafeName(label or project name)-NN; a queued slice refuses to render once the timeline differs from the one it was queued from. Each request also carries a numbers-only `facts` block (agent-facts.js: each shot's clipId, kind, media length, the part it shows and where it starts; highlight candidates found in this session, in source seconds) — no file names, paths, caption text, pictures or sound; the review dialog says so. A clip whose id is not a short id (the proposals' rule, [A-Za-z0-9_-]{1,128}) is left out, and the review dialog says how many were left out, outside the facts fold. When the server has them, the facts also carry two measures of the sound, never the sound itself: `singing` — the parts the 「✨ 自动出切片」 「唱歌」 scan already found (/api/songs, a file read to its end; no scan is started), as {clipId, from, to} in source seconds — and `loudness` — {clipId, from, step, values}, one 0–100 value every second or every few seconds (signals.js RMS levels joined by power; 0 = −60 dBFS or quieter, 100 = full scale), each covering more seconds when the clips together are longer than the cap. The caps are capabilities.js `FACTS` (100 singing parts; 2400 loudness values, whole numbers — one a second up to 40 min, one every 3 s for 2 h, 6 s for 4 h, 12 s for 8 h; a message is at most 16000 characters); clips longer than 8 h together get neither, and the review box says so; over the other caps the send is refused (FACTS_LIMIT), never cut down. The review box lists them in plain numbers (how many singing parts, how long together, how many loudness values and how many seconds each covers) before every send. 设置 › 「附上唱歌段和音量」 (on by default; kept in the view settings only when off) stops them being read or sent; while it is off, a reply to a message about the quiet part or the singing gets the editor's note above it, saying so and where to turn it on. When the facts carry either, the review dialog says so outside the fold. The format note tells the model to say it cannot hear the sound when these do not settle an edit, and to send the streamer to 〔✨ 自动出切片〕 → 「唱歌」 → 〔开始找高光〕 first. Each reviewed proposal is also an editor event `{id, runId, step, capability, args, actor, risk, state, revisionBefore, revisionAfter, at}` (chat-proposal.js `event` / `failedEvent` / `transition`; states planned → awaiting_confirmation → running → has_result → applied / rejected / undone / failed, forward only): has_result when reviewed, applied with the revision its save wrote, rejected when the review closes unapplied, undone by the card's undo, failed with the refusal code. args holds checked values only. Kept in memory (newest 200) until the event log lands. Smoke: `MONTCLIP_FFMPEG_DIR=<bundled> electron desktop/keep-ranges-smoke.cjs --montclip-smoke --user-data-dir=<fresh>` (mock reply, three slices, lengths and A/V sync ≤ 40 ms). Existing MCP/REST operations are unchanged. A proposal that would leave the timeline playing as it does (one_file, its ranges back to back from the timeline's start to its end — chat-proposal.js `unchanged`) gets no 〔查看剪辑建议〕: the pane says nothing would change, and no mode applies it. The unchanged check compares total removed duration against the half-frame tolerance. What the assistant cannot do is said first: the format note asks for it in a reply in words; agent-limits.js recognises a request the assistant has no capability for from its words and the pane puts the editor's own sentence above the reply — its list is empty now: a vertical picture was the one, and its check and sentence went with the assistant's own reframe. The export-frame drop-down above the player has a label of its own (own.ef-label, aria-label and tooltip). The assistant's third reply is {"type":"reframe","aspect":"9:16"|"1:1"|"4:5"} — nothing else, only those shapes (chat-proposal.js; a sequence already that shape is refused): a copy of the open sequence on that shape whose shots follow the subject (reframe.js), opened. It is sensitive (it switches what is open; fablecut_reframe too) and in capabilities.js CONFIRM_EVERY_TIME, so the host's box asks every time in every mode, Full auto included, with no 「都批准」. Projects already holding 64 sequences are refused before footage is read, with a separate sequence-limit message. A complete project snapshot is compared before copying; additions and saved revision changes invalidate the plan. The footage is read first, with a progress line and 〔取消〕 on screen; the copy is made only after that (cancelled, failed or edited meanwhile: no sequence is made), and its history gets one undo step that opens the original sequence and deletes the copy (no redo). Not a plan step: a message asking to cut and for another shape gets the cut first, with JJ's sentence before it (「这次先帮你剪短。改竖屏要另做一份序列，剪好以后再跟我说「改成竖屏」就行。」). A proposal may start with one short paragraph (at most 200 characters, no { } or `, then a blank line; agent-conversation.js proposalLead): the pane shows it above the proposal's summary, and it is never read for the edit. When a file can't be read, the refusal names it by the name the bin shows (rf-failed-name).
+Host-only bridge: montclipAgentService.get/configure/send/cancel; no REST/MCP key endpoint. send requires version1, requestId, projectId, sequenceId, revision, gen and bounded user/assistant messages. Proposal schema is {type:"keep_sentences",ranges:[{clipId,sourceCaptionId,from,to}]}; timestamps are timeline seconds and every boundary must equal the explicitly referenced whole sentence. Or {type:"keep_ranges",output_mode:"one_file"|"per_range",ranges:[{clipId,from,to,label?}]}: from/to are seconds of the clip's media, inside both the media (0 ≤ from < to ≤ duration) and the part the clip shows; no overlap; each ≥ 0.5 s; ≤ 100 ranges; ≤ 32 KB; the clip must be an enabled video/audio clip on an enabled track; label ≤ 80 characters without control characters. Every key is checked (chat-proposal.js); the reply is never run. one_file joins the ranges like keep_sentences; per_range applies the same cut (one undo step) and adds one export-queue item per range, named fileSafeName(label or project name)-NN; a queued slice refuses to render once the timeline differs from the one it was queued from. Each request also carries a numbers-only `facts` block (agent-facts.js: each shot's clipId, kind, media length, the part it shows and where it starts; highlight candidates found in this session, in source seconds) — no file names, paths, caption text, pictures or sound; the review dialog says so. A clip whose id is not a short id (the proposals' rule, [A-Za-z0-9_-]{1,128}) is left out, and the review dialog says how many were left out, outside the facts fold. When the server has them, the facts also carry two measures of the sound, never the sound itself: `singing` — the parts the 「✨ 自动出切片」 「唱歌」 scan already found (/api/songs, a file read to its end; no scan is started), as {clipId, from, to} in source seconds — and `loudness` — {clipId, from, step, values}, one 0–100 value every second or every few seconds (signals.js RMS levels joined by power; 0 = −60 dBFS or quieter, 100 = full scale), each covering more seconds when the clips together are longer than the cap. The caps are capabilities.js `FACTS` (100 singing parts; 2400 loudness values, whole numbers — one a second up to 40 min, one every 3 s for 2 h, 6 s for 4 h, 12 s for 8 h; a message is at most 16000 characters); clips longer than 8 h together get neither, and the review box says so; over the other caps the send is refused (FACTS_LIMIT), never cut down. The review box lists them in plain numbers (how many singing parts, how long together, how many loudness values and how many seconds each covers) before every send. 设置 › 「附上唱歌段和音量」 (on by default; kept in the view settings only when off) stops them being read or sent; while it is off, a reply to a message about the quiet part or the singing gets the editor's note above it, saying so and where to turn it on. When the facts carry either, the review dialog says so outside the fold. The format note tells the model to say it cannot hear the sound when these do not settle an edit, and to send the streamer to 〔✨ 自动出切片〕 → 「唱歌」 → 〔开始找高光〕 first. Each reviewed proposal is also an editor event `{id, runId, step, capability, args, actor, risk, state, revisionBefore, revisionAfter, at}` (chat-proposal.js `event` / `failedEvent` / `transition`; states planned → awaiting_confirmation → running → has_result → applied / rejected / undone / failed, forward only): has_result when reviewed, applied with the revision its save wrote, rejected when the review closes unapplied, undone by the card's undo, failed with the refusal code. args holds checked values only. Kept in memory (newest 200) until the event log lands. Smoke: `MONTCLIP_FFMPEG_DIR=<bundled> electron desktop/keep-ranges-smoke.cjs --montclip-smoke --user-data-dir=<fresh>` (mock reply, three slices, lengths and A/V sync ≤ 40 ms). Existing MCP/REST operations are unchanged. A proposal that would leave the timeline playing as it does (one_file, its ranges back to back from the timeline's start to its end — chat-proposal.js `unchanged`) gets no 〔查看剪辑建议〕: the pane says nothing would change, and no mode applies it. The unchanged check compares total removed duration against the half-frame tolerance. What the assistant cannot do is said first: the format note asks for it in a reply in words; agent-limits.js recognises a request the assistant has no capability for from its words and the pane puts the editor's own sentence above the reply — its list is empty now: a vertical picture was the one, and its check and sentence went with the assistant's own reframe. The export-frame drop-down above the player has a label of its own (own.ef-label, aria-label and tooltip). The assistant's third reply is {"type":"reframe","aspect":"9:16"|"1:1"|"4:5"} — nothing else, only those shapes (chat-proposal.js; a sequence already that shape is refused): a copy of the open sequence on that shape whose shots follow the subject (reframe.js), opened. It is sensitive (it switches what is open; montclip_reframe too) and in capabilities.js CONFIRM_EVERY_TIME, so the host's box asks every time in every mode, Full auto included, with no 「都批准」. Projects already holding 64 sequences are refused before footage is read, with a separate sequence-limit message. A complete project snapshot is compared before copying; additions and saved revision changes invalidate the plan. The footage is read first, with a progress line and 〔取消〕 on screen; the copy is made only after that (cancelled, failed or edited meanwhile: no sequence is made), and its history gets one undo step that opens the original sequence and deletes the copy (no redo). Not a plan step: a message asking to cut and for another shape gets the cut first, with JJ's sentence before it (「这次先帮你剪短。改竖屏要另做一份序列，剪好以后再跟我说「改成竖屏」就行。」). A proposal may start with one short paragraph (at most 200 characters, no { } or `, then a blank line; agent-conversation.js proposalLead): the pane shows it above the proposal's summary, and it is never read for the edit. When a file can't be read, the refusal names it by the name the bin shows (rf-failed-name).
 
 **Remove this connection** (删除这个连接) in AI service asks for confirmation, then the main process cancels a running request and deletes the saved connection file, which holds the sealed key, together with any write temporaries and reset backups. Only when the file is confirmed gone does the state return to not configured; sending is then refused. A failed delete is reported and still shows what remains saved. The fixed `montclip:agent:deleteConnection` IPC takes no argument.
 

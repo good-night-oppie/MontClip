@@ -1,7 +1,7 @@
 /* MontClip transcribe — words with times, from speech, onto the timeline.
    Zero dependencies; loaded by the editor as a plain script (global
    `MontClipTranscribe`) and required by the server and the MCP server, so
-   the Transcript tab and `fablecut_transcribe` read, find and cut the same
+   the Transcript tab and `montclip_transcribe` read, find and cut the same
    words with the same `extract` ops.
 
    Speech is turned into words by the local server (asr-local.js, #70 — Deja,

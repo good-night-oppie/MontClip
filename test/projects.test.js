@@ -1,6 +1,6 @@
 /* Projects (projects.js): several projects in one data folder, ./project.json
    always the open one. The module, the REST API the dashboard uses, and the
-   fablecut_projects MCP tool. */
+   montclip_projects MCP tool. */
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -9,7 +9,7 @@ const path = require("node:path");
 const { createProjects } = require("../server/projects");
 const { makeDataDir, readProject, seedProject, startServer, startMcp } = require("./helpers");
 
-const NO_WATCH = { FABLECUT_NO_FS_WATCH: "1" };
+const NO_WATCH = { MONTCLIP_NO_FS_WATCH: "1" };
 const make = (t, project) => {
   const dir = makeDataDir(t, project);
   return { dir, P: createProjects({ dataDir: dir, projectFile: path.join(dir, "project.json"), libraryDir: path.join(dir, "library") }) };
@@ -209,32 +209,32 @@ test("REST: thumbnails are JPEG only", async (t) => {
   assert.ok(listed.thumb > 0, "the list says a thumbnail exists (and its version)");
 });
 
-test("fablecut_projects: list, new, open and refusals, through the editor server", async (t) => {
+test("montclip_projects: list, new, open and refusals, through the editor server", async (t) => {
   const dir = makeDataDir(t);
   const { port } = await startServer(t, dir, NO_WATCH);
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port), FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
 
-  let r = await mcp.callTool("fablecut_projects", {});
+  let r = await mcp.callTool("montclip_projects", {});
   assert.equal(r.isError, false, r.text);
   assert.match(r.text, /1 project\(s\)/);
   assert.match(r.text, /"Test Project" \(OPEN\)/);
   assert.match(r.text, /landscape-1080/);
 
-  r = await mcp.callTool("fablecut_projects", { action: "new", name: "Teaser", template: "square-1080", notes: "for IG" });
+  r = await mcp.callTool("montclip_projects", { action: "new", name: "Teaser", template: "square-1080", notes: "for IG" });
   assert.equal(r.isError, false, r.text);
   assert.match(r.text, /Opened p_\w+ "Teaser" \(OPEN\) — 1080x1080@30/);
   assert.match(r.text, /notes: for IG/);
   assert.equal(readProject(dir).name, "Teaser");
 
-  const doc = JSON.parse((await mcp.callTool("fablecut_get_project")).text);
+  const doc = JSON.parse((await mcp.callTool("montclip_get_project")).text);
   assert.equal(doc.width, 1080, "the other tools now see the new project");
 
-  r = await mcp.callTool("fablecut_projects", { action: "archive", id: "p_nope" });
+  r = await mcp.callTool("montclip_projects", { action: "archive", id: "p_nope" });
   assert.equal(r.isError, true);
   assert.match(r.text, /no project "p_nope"/);
 
-  r = await mcp.callTool("fablecut_projects", { action: "save_template", id: JSON.parse(fs.readFileSync(path.join(dir, "projects", "index.json"), "utf8")).active, name: "Square IG" });
+  r = await mcp.callTool("montclip_projects", { action: "save_template", id: JSON.parse(fs.readFileSync(path.join(dir, "projects", "index.json"), "utf8")).active, name: "Square IG" });
   assert.equal(r.isError, false, r.text);
   assert.match(r.text, /Saved template square-ig/);
 });

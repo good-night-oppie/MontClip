@@ -1,6 +1,6 @@
 /* Versions (history.js): saved copies of a project, never destructive — the
    module, the REST API, recovery of an unreadable project.json at startup,
-   and the fablecut_versions MCP tool with its automatic agent versions. */
+   and the montclip_versions MCP tool with its automatic agent versions. */
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -10,7 +10,7 @@ const { createProjects } = require("../server/projects");
 const { createHistory, diffDocs } = require("../server/history");
 const { makeDataDir, readProject, writeProject, seedProject, startServer, startMcp } = require("./helpers");
 
-const NO_WATCH = { FABLECUT_NO_FS_WATCH: "1" };
+const NO_WATCH = { MONTCLIP_NO_FS_WATCH: "1" };
 const make = (t, project, opts) => {
   const dir = makeDataDir(t, project);
   const P = createProjects({ dataDir: dir, projectFile: path.join(dir, "project.json"), libraryDir: path.join(dir, "library") });
@@ -167,32 +167,32 @@ test("an unreadable project.json at startup is kept aside and the newest version
   assert.equal(fs.readFileSync(path.join(dir, aside[0]), "utf8"), "{ half a fi", "the broken file is kept as it was");
 });
 
-test("fablecut_versions, and a version before an agent's first edit", async (t) => {
+test("montclip_versions, and a version before an agent's first edit", async (t) => {
   const dir = makeDataDir(t);
   const { port } = await startServer(t, dir, NO_WATCH);
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port), FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
 
-  let r = await mcp.callTool("fablecut_versions", {});
+  let r = await mcp.callTool("montclip_versions", {});
   assert.match(r.text, /No versions of p_\w+ yet/);
 
-  r = await mcp.callTool("fablecut_patch_project", { ops: [{ op: "setProject", set: { name: "Agent cut" } }] });
+  r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "setProject", set: { name: "Agent cut" } }] });
   assert.equal(r.isError, false, r.text);
-  r = await mcp.callTool("fablecut_patch_project", { ops: [{ op: "setProject", set: { fps: 25 } }] });
-  r = await mcp.callTool("fablecut_versions", {});
+  r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "setProject", set: { fps: 25 } }] });
+  r = await mcp.callTool("montclip_versions", {});
   assert.match(r.text, /1 version\(s\)/, "one version for the session, not one per edit");
   assert.match(r.text, /v1 "Before agent edits" \(before agent edits\)/);
 
-  r = await mcp.callTool("fablecut_versions", { action: "diff", version: 1 });
+  r = await mcp.callTool("montclip_versions", { action: "diff", version: 1 });
   assert.match(r.text, /name "Test Project"→"Agent cut"/);
   assert.match(r.text, /fps 30→25/);
 
-  r = await mcp.callTool("fablecut_versions", { action: "save", name: "Approved", final: true });
+  r = await mcp.callTool("montclip_versions", { action: "save", name: "Approved", final: true });
   assert.match(r.text, /Saved v2 FINAL "Approved"/);
-  r = await mcp.callTool("fablecut_versions", { action: "restore", version: 1 });
+  r = await mcp.callTool("montclip_versions", { action: "restore", version: 1 });
   assert.match(r.text, /Restored v1 .* kept as v3/);
   assert.equal(readProject(dir).name, "Test Project");
-  r = await mcp.callTool("fablecut_versions", { action: "delete", version: 2 });
+  r = await mcp.callTool("montclip_versions", { action: "delete", version: 2 });
   assert.equal(r.isError, true);
   assert.match(r.text, /marked final/);
 });
@@ -220,15 +220,15 @@ test("lengths round up into the next minute; imported versions are checked and r
   assert.deepEqual([v9.name, v9.kind, v9.revision, v9.clips], ["Version 09", "manual", 5, 1], "details come from the document");
 });
 
-test("fablecut_versions: restoring a project that isn't open says so", async (t) => {
+test("montclip_versions: restoring a project that isn't open says so", async (t) => {
   const dir = makeDataDir(t);
   const { base, port } = await startServer(t, dir, NO_WATCH);
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port), FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
   const first = (await (await fetch(base + "/api/projects")).json()).active;
   await post(base, { action: "save", name: "Keep" });
   await fetch(base + "/api/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "new", name: "Other" }) });
-  const r = await mcp.callTool("fablecut_versions", { action: "restore", version: 1, project: first });
+  const r = await mcp.callTool("montclip_versions", { action: "restore", version: 1, project: first });
   assert.equal(r.isError, false, r.text);
   assert.match(r.text, new RegExp(`${first} is not the open project, so the editor didn't change; open it`));
 });

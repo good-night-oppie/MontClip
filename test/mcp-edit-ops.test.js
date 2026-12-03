@@ -1,4 +1,4 @@
-/* Timeline edit ops on fablecut_patch_project — split, ripple delete, close
+/* Timeline edit ops on montclip_patch_project — split, ripple delete, close
    gap, lift / extract, insert / overwrite, trims and crossfade. They run the
    editor's own edit-ops.js, so these check the agent-facing contract: linked
    stems ride along, targeting and locks are honored, refusals abort the
@@ -31,7 +31,7 @@ const boot = async (t, project = reel()) => {
   const dir = makeDataDir(t, project);
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   return { dir, mcp, patch, doc: () => readProject(dir), clip: (id) => readProject(dir).clips.find((c) => c.id === id) };
 };
 
@@ -162,7 +162,7 @@ test("setProject takes inPoint / outPoint and rejects a reversed range", async (
   const { patch, doc, mcp } = await boot(t);
   assert.equal((await patch({ op: "setProject", set: { inPoint: 1, outPoint: 3 } })).isError, false);
   assert.equal(doc().inPoint, 1);
-  const { text } = await mcp.callTool("fablecut_get_project", { compact: true });
+  const { text } = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(text, /in\/out:1→3/);
   const bad = await patch({ op: "setProject", set: { inPoint: 5 } });
   assert.equal(bad.isError, true);

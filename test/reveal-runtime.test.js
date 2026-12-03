@@ -5,7 +5,7 @@ function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'reveal-'));
  t.after(()=>{for(const link of links)fs.unlinkSync(link);fs.rmSync(root,{recursive:true,force:true});});
  const data=path.join(root,'data'),outside=path.join(root,'outside');fs.mkdirSync(data);fs.mkdirSync(outside);
  for(const dir of ['media','exports','library'])fs.mkdirSync(path.join(data,dir));
- const handlers={},shown=[];const context={fs,path,env:{FABLECUT_DATA_DIR:data},ipcMain:{handle:(k,v)=>handlers[k]=v},settingsAllowed:e=>e.allowed,win:{},origin:'http://127.0.0.1:1',shell:{showItemInFolder:f=>shown.push(f)}};
+ const handlers={},shown=[];const context={fs,path,env:{MONTCLIP_DATA_DIR:data},ipcMain:{handle:(k,v)=>handlers[k]=v},settingsAllowed:e=>e.allowed,win:{},origin:'http://127.0.0.1:1',shell:{showItemInFolder:f=>shown.push(f)}};
  const start=main.indexOf('  const workspaceFile =');const end=main.indexOf('  ses.webRequest.onBeforeRequest',start);
  vm.runInNewContext(main.slice(start,end)+';globalThis.remember=rememberSavedExport;',context);
  return {root,data,outside,shown,links,remember:context.remember,reveal:src=>handlers['montclip:reveal']({allowed:true},src),handlers};

@@ -26,7 +26,7 @@ const STATES = [
 
 for (const width of [1280, 970]) {
   test(`light theme in Cindy, ${width} px: every visible text at least 4.5:1`, { skip, timeout: 90000 }, async (t) => {
-    const { base } = await startServer(t, makeDataDir(t, project), { FABLECUT_NO_FS_WATCH: "1" });
+    const { base } = await startServer(t, makeDataDir(t, project), { MONTCLIP_NO_FS_WATCH: "1" });
     const out = await measureContrast({ browser, url: base + "/?host=cindy&theme=light", width, height: 800, settleMs: 1500, states: STATES });
     for (const st of STATES) {
       const { texts } = out[st.name];

@@ -2,7 +2,7 @@
    frame statistics an agent reads. Zero dependencies. Loaded by the editor as
    a plain script (global `MontClipColor`) and required by the MCP server and
    the tests, so the editor's Color page, an agent's `setGrade` op and the
-   numbers in `fablecut_scopes` all agree. The GPU path (GRADE_FRAG, run by
+   numbers in `montclip_scopes` all agree. The GPU path (GRADE_FRAG, run by
    app.js) mirrors gradePixel() step for step; the CPU path is the fallback
    when WebGL2 is missing, and the reference the tests check.
 

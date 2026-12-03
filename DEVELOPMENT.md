@@ -12,19 +12,19 @@ cd MontClip
 node server/server.js  # → http://localhost:7777
 ```
 
-Projects, media and exports go to the default data folder in the MontClip folder (the repository root); set `FABLECUT_DATA_DIR` to put them elsewhere.
+Projects, media and exports go to the default data folder in the MontClip folder (the repository root); set `MONTCLIP_DATA_DIR` to put them elsewhere.
 
 Requirements: **Node 18+** and a Chromium-based browser. **ffmpeg 6.0 or newer on PATH** is
 optional but recommended (fast export + upload remuxing). AI background
 removal fetches its model from a CDN on first use.
 
 The server binds **127.0.0.1 only** (v1.3.1+). To use it from another device on
-your LAN, opt in explicitly: `HOST=0.0.0.0 FABLECUT_ALLOWED_HOSTS=<your-ip> node server/server.js`.
+your LAN, opt in explicitly: `HOST=0.0.0.0 MONTCLIP_ALLOWED_HOSTS=<your-ip> node server/server.js`.
 
 Drop media into the window (or `./media/`), paste an HTTPS URL via **+ URL**,
 drag clips onto the timeline, edit, export.
 
-To keep your work outside the checkout, set **`FABLECUT_DATA_DIR`** — it moves
+To keep your work outside the checkout, set **`MONTCLIP_DATA_DIR`** — it moves
 `project.json`, `media/`, `exports/`, `analysis/` and `library/` to a directory
 you choose. Leave it unset and everything stays in the repo, exactly as before.
 
@@ -85,17 +85,17 @@ Three equivalent control surfaces:
    does not require Claude-specific environment variables. With a clone, keep
    the path absolute. Node 18 or newer either way.
 
-   Tools: `fablecut_status` (auto-starts the editor), `fablecut_docs`,
-   `fablecut_get_project`, `fablecut_set_project`, `fablecut_patch_project`,
-   `fablecut_import_media`, `fablecut_analyze_reference`, `fablecut_frame`,
-   `fablecut_encode_profiles`, `fablecut_normalize_audio`, `fablecut_auto_duck`,
-   `fablecut_denoise`, `fablecut_silence`, `fablecut_beats`, `fablecut_reframe`, `fablecut_highlights`, `fablecut_songs`, `fablecut_transcribe`, `fablecut_captions`, `fablecut_export`, `fablecut_scopes`, `fablecut_track`.
+   Tools: `montclip_status` (auto-starts the editor), `montclip_docs`,
+   `montclip_get_project`, `montclip_set_project`, `montclip_patch_project`,
+   `montclip_import_media`, `montclip_analyze_reference`, `montclip_frame`,
+   `montclip_encode_profiles`, `montclip_normalize_audio`, `montclip_auto_duck`,
+   `montclip_denoise`, `montclip_silence`, `montclip_beats`, `montclip_reframe`, `montclip_highlights`, `montclip_songs`, `montclip_transcribe`, `montclip_captions`, `montclip_export`, `montclip_scopes`, `montclip_track`.
 
    The surface is **token-efficient by design**: agents patch the timeline with
-   small ops (`fablecut_patch_project`) instead of round-tripping the whole
+   small ops (`montclip_patch_project`) instead of round-tripping the whole
    document, read a compact one-line-per-clip summary
-   (`fablecut_get_project {compact:true}`), and fetch only the manual sections
-   they need (`fablecut_docs {section:"props"}`).
+   (`montclip_get_project {compact:true}`), and fetch only the manual sections
+   they need (`montclip_docs {section:"props"}`).
 2. **The file** — read `project.json`, modify, bump `revision`, write. The UI
    live-reloads.
 3. **REST** — `GET/PUT /api/project`, `POST /api/upload`, `POST /api/import-url`,
@@ -107,12 +107,12 @@ teal-orange grade, put a word-pop caption on top and a whoosh on every cut"* —
 and watch the timeline rebuild itself.
 
 Or hand it a reference: *"here's a reel I like — analyze it and remake it with
-my clips, same music"*. The agent calls `fablecut_analyze_reference`, gets the
+my clips, same music"*. The agent calls `montclip_analyze_reference`, gets the
 blueprint (cuts, beats, BPM, energy, drop, extracted music), and rebuilds the
 structure shot-for-shot with your footage.
 
-**The agent can see, not just measure.** `fablecut_analyze_reference` gives it
-the *ears* — where the cuts land, which shots hit hard. `fablecut_frame` gives it
+**The agent can see, not just measure.** `montclip_analyze_reference` gives it
+the *ears* — where the cuts land, which shots hit hard. `montclip_frame` gives it
 the *eyes*: ask for any moment of any clip (`{path, t:3.2}`) and the call comes
 back with an actual image the model can look at, or ask for a 12-frame contact
 sheet to survey a whole clip in one call (`{path, frames:12}`). Pass a `time`
@@ -123,7 +123,7 @@ from a number, and a grade gets checked against the real picture.
 **Conflict-safe concurrent editing**: the UI, the MCP tools, and direct
 `project.json` writes all agree on a `revision` counter. If you edit a clip in
 the UI while an agent is mid-task, the agent's next write is rejected (409 from
-the REST API / a conflict error from `fablecut_set_project`) instead of
+the REST API / a conflict error from `montclip_set_project`) instead of
 silently overwriting your change. The UI similarly detects when an agent write
 supersedes a not-yet-saved local tweak and tells you with a toast instead of
 dropping it silently.
@@ -143,7 +143,7 @@ server/mcp-server.js
                  stdio MCP server exposing the editor to AI agents
 analyze.js       reference-video analyzer: shots, beats/BPM, energy, drop,
                  music extraction (module + CLI)
-CLAUDE.md        the agent manual (schema + recipes) — also served by fablecut_docs
+CLAUDE.md        the agent manual (schema + recipes) — also served by montclip_docs
 encoding-profiles.json
                  Fast-export ffmpeg presets (hot-reloaded)
 project.json     your timeline (created on first run; gitignored)

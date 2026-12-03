@@ -36,12 +36,12 @@ HTTP server intended for a single trusted user on their own machine. Since
 **v1.3.1** the server defends that boundary by default:
 
 - It binds **127.0.0.1 only**. Exposing it on a LAN is an explicit opt-in
-  (`HOST=0.0.0.0`, with allowed clients listed in `FABLECUT_ALLOWED_HOSTS`).
+  (`HOST=0.0.0.0`, with allowed clients listed in `MONTCLIP_ALLOWED_HOSTS`).
 - Requests are validated against a **Host-header allowlist** (anti
   DNS-rebinding) and an **Origin allowlist** (anti cross-origin writes from
   malicious web pages).
 - The static server refuses dot-files/dot-directories (`.git/` etc.).
-- `POST /api/import-url` (and `fablecut_import_media` with an `https://` path)
+- `POST /api/import-url` (and `montclip_import_media` with an `https://` path)
   fetches a remote file into `./media/`. The fetch is **HTTPS-only** and
   refuses localhost, private, link-local and CGNAT destinations (including
   after DNS lookup and on redirects), so a crafted URL cannot turn the editor
@@ -49,7 +49,7 @@ HTTP server intended for a single trusted user on their own machine. Since
   same-origin as `image/svg+xml`, and a scripted SVG opened as a document
   would run on the editor origin. The stored `src` is always a local
   `/media/…` path. Local `.svg` files (drop / library) are unchanged.
-  **`FABLECUT_TEST_IMPORT_ALLOW_PRIVATE=1`** is a test-only switch: it additionally
+  **`MONTCLIP_TEST_IMPORT_ALLOW_PRIVATE=1`** is a test-only switch: it additionally
   allows **HTTP(S) to `127.0.0.1`** so the suite can pin a loopback fixture. It
   does not open LAN, CGNAT, link-local, metadata, `localhost`, `::1`, or other
   `127.0.0.0/8` addresses. Unset in production.

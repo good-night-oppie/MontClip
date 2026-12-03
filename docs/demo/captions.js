@@ -1,7 +1,7 @@
 /* MontClip captions — a transcript's words become caption clips, and caption
    clips become subtitle files. Zero dependencies; loaded by the editor as a
    plain script (global `MontClipCaptions`) and required by the MCP server, so
-   the Transcript tab's Add captions and `fablecut_captions` make the same clips.
+   the Transcript tab's Add captions and `montclip_captions` make the same clips.
 
    cues(words) groups timeline words (transcribe.js layout) into captions: a
    line as long as fits the canvas at the style's size, one or two lines, a new

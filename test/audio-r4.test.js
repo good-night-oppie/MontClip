@@ -92,7 +92,7 @@ const boot = async (t, project) => {
   const dir = makeDataDir(t, project);
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  return { dir, mcp, patch: (...ops) => mcp.callTool("fablecut_patch_project", { ops }), doc: () => readProject(dir) };
+  return { dir, mcp, patch: (...ops) => mcp.callTool("montclip_patch_project", { ops }), doc: () => readProject(dir) };
 };
 
 test("setBus / setTrack out / removeBus route tracks through submix buses", async (t) => {
@@ -108,7 +108,7 @@ test("setBus / setTrack out / removeBus route tracks through submix buses", asyn
   assert.deepEqual(d.buses.map((b) => [b.id, b.name, b.gain]), [["B1", "Dialogue", -3]]);
   assert.equal(d.tracks.find((x) => x.id === "A1").out, "B1");
   assert.ok(d.buses[0].fx.length > 2);
-  const { text } = await mcp.callTool("fablecut_get_project", { compact: true });
+  const { text } = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(text, /A1→B1/);
   assert.match(text, /bus B1 "Dialogue" -3dB fx:/);
 
@@ -154,7 +154,7 @@ function rmsDb(file, from, dur) {
   return +/mean_volume: (-?[\d.]+) dB/.exec(r.stderr)[1];
 }
 
-test("fablecut_denoise renders a cleaner copy, switches the stems, and off switches back", { skip }, async (t) => {
+test("montclip_denoise renders a cleaner copy, switches the stems, and off switches back", { skip }, async (t) => {
   const project = seedProject({
     media: [{ id: "m_v", name: "take.wav", kind: "audio", src: "/media/take.wav", duration: 3 }],
     clips: [
@@ -164,7 +164,7 @@ test("fablecut_denoise renders a cleaner copy, switches the stems, and off switc
   });
   const { dir, mcp, doc } = await boot(t, project);
   const src = noisyTake(dir);
-  const r = await mcp.callTool("fablecut_denoise", { clipIds: ["a"], amount: "strong" });
+  const r = await mcp.callTool("montclip_denoise", { clipIds: ["a"], amount: "strong" });
   assert.equal(r.isError, false, r.text);
   const d = doc();
   const m = d.media.find((x) => x.derivedFrom === "m_v");
@@ -176,25 +176,25 @@ test("fablecut_denoise renders a cleaner copy, switches the stems, and off switc
   assert.ok(before - after > 6, `hiss pulled down by more than 6 dB (${before} → ${after})`);
   assert.ok(Math.abs(rmsDb(src, 1.5, 1) - rmsDb(out, 1.5, 1)) < 3, "the tone survives");
 
-  const again = await mcp.callTool("fablecut_denoise", { clipIds: ["b"], amount: "strong" });
+  const again = await mcp.callTool("montclip_denoise", { clipIds: ["b"], amount: "strong" });
   assert.match(again.text, /already rendered/);
   assert.equal(doc().media.filter((x) => x.derivedFrom).length, 1, "no duplicate media entry");
 
-  const off = await mcp.callTool("fablecut_denoise", { clipIds: ["a"], amount: "off" });
+  const off = await mcp.callTool("montclip_denoise", { clipIds: ["a"], amount: "off" });
   assert.equal(off.isError, false, off.text);
   assert.deepEqual(doc().clips.map((c) => c.mediaId), ["m_v", "m_v"]);
 });
 
-test("fablecut_denoise refuses a picture that carries its own sound", { skip }, async (t) => {
+test("montclip_denoise refuses a picture that carries its own sound", { skip }, async (t) => {
   const { mcp } = await boot(t);
-  const r = await mcp.callTool("fablecut_denoise", { clipIds: ["c_a"] });
+  const r = await mcp.callTool("montclip_denoise", { clipIds: ["c_a"] });
   assert.equal(r.isError, true);
   assert.match(r.text, /plays from the picture/);
 });
 
 test("POST /api/denoise validates its input", { skip }, async (t) => {
   const dir = makeDataDir(t);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const post = (body) => fetch(base + "/api/denoise", { method: "POST", body: JSON.stringify(body) }).then((r) => r.status);
   assert.equal(await post({ src: "/media/x.wav", amount: "loud" }), 400);
   assert.equal(await post({ src: "/media/../project.json", amount: "light" }), 404);

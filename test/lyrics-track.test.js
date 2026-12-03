@@ -223,16 +223,16 @@ test('JJ’s copy, word for word, in both languages; the P8 sentence holds its k
 test('nothing here recognises a song: no song names in the copy, the tools or the results',()=>{
  const copy=['lt-preview','lt-done','lt-too-few','lt-no-vocals','lt-no-lyrics','lt-asr-unavailable','lt-place','lt-not-now','lt-not-placed'].flatMap(k=>[View.t('zh-CN','own.'+k),View.t('en','own.'+k)]);
  for(const s of copy)a.ok(!/识别|歌名|identif|recogni|song title|song name/i.test(s),s);
- const tool=TOOLS.find(t=>t.name==='fablecut_lyrics');
+ const tool=TOOLS.find(t=>t.name==='montclip_lyrics');
  a.match(tool.description,/never names or recognises a song/);
  a.ok(!/song_lookup|lookup/.test(read('lyrics-track.js')));
 });
 
 test('capabilities: the proposal only reads; applying is undoable (one Ctrl+Z), and the card asks whatever the mode',()=>{
- a.equal(Cap.riskOf('fablecut_lyrics'),'read');
- a.equal(Cap.riskOf('fablecut_lyrics_apply'),'undoable');
- for(const n of ['fablecut_lyrics','fablecut_lyrics_apply'])a.ok(TOOLS.some(t=>t.name===n),n);
- const apply=TOOLS.find(t=>t.name==='fablecut_lyrics_apply');
+ a.equal(Cap.riskOf('montclip_lyrics'),'read');
+ a.equal(Cap.riskOf('montclip_lyrics_apply'),'undoable');
+ for(const n of ['montclip_lyrics','montclip_lyrics_apply'])a.ok(TOOLS.some(t=>t.name===n),n);
+ const apply=TOOLS.find(t=>t.name==='montclip_lyrics_apply');
  a.deepEqual(apply.inputSchema.required,['proposalId']);
 });
 

@@ -1,7 +1,7 @@
 /* Build the /docs/ pages of fablecut.space from CLAUDE.md.
    Run:  node docs/docs/build.js   (again whenever CLAUDE.md changes)
 
-   CLAUDE.md is the manual an agent reads through fablecut_docs, so these
+   CLAUDE.md is the manual an agent reads through montclip_docs, so these
    pages show exactly what the agent knows, with nothing to keep in sync by
    hand. Zero dependencies, like the rest of the repo: a small Markdown
    renderer covering what the manual uses (headings, paragraphs, nested lists,
@@ -25,7 +25,7 @@ const SRC = fs.readFileSync(path.join(ROOT, "CLAUDE.md"), "utf8").replace(/\r\n/
 const PAGES = [
   {
     slug: "", nav: "Overview", title: "MontClip docs", group: "Start",
-    lede: "The manual for MontClip (based on FableCut by ronak-create), built from `CLAUDE.md` in the repo: the same text your agent reads through the `fablecut_docs` tool (tool names keep the upstream `fablecut_` prefix), so what you read here is what it knows.",
+    lede: "The manual for MontClip (based on FableCut by ronak-create), built from `CLAUDE.md` in the repo: the same text your agent reads through the `montclip_docs` tool (tool names keep the upstream `montclip_` prefix), so what you read here is what it knows.",
     parts: [["Run"], ["How Claude Code edits a video"]],
   },
   {
@@ -55,7 +55,7 @@ const PAGES = [
   },
   {
     slug: "transcripts", nav: "Transcripts", title: "Transcripts and text-based editing", group: "Picture and sound",
-    lede: "Turn speech into words with times, in the browser, then read, search and cut the edit like text: in the Transcript tab, or from an agent with fablecut_transcribe.",
+    lede: "Turn speech into words with times, in the browser, then read, search and cut the edit like text: in the Transcript tab, or from an agent with montclip_transcribe.",
     parts: [["project.json schema", "Transcripts"]],
   },
   {
@@ -65,7 +65,7 @@ const PAGES = [
   },
   {
     slug: "color", nav: "Color", title: "Color", group: "Picture and sound",
-    lede: "Grade a clip with wheels, exposure, white balance and tone, and check it with scopes: in the Color workspace, or from an agent with setGrade and fablecut_scopes.",
+    lede: "Grade a clip with wheels, exposure, white balance and tone, and check it with scopes: in the Color workspace, or from an agent with setGrade and montclip_scopes.",
     parts: [["project.json schema", "Color"]],
   },
   {
@@ -80,7 +80,7 @@ const PAGES = [
   },
   {
     slug: "tracking", nav: "Tracking", title: "Motion tracking", group: "Motion",
-    lede: "Follow a point or a region through a video clip, then make a mask follow it or pin a title, sticker or another clip to it, from the Inspector or from an agent with fablecut_track.",
+    lede: "Follow a point or a region through a video clip, then make a mask follow it or pin a title, sticker or another clip to it, from the Inspector or from an agent with montclip_track.",
     parts: [["project.json schema", "Tracking"]],
   },
   {
@@ -110,7 +110,7 @@ const PAGES = [
   },
   {
     slug: "projects", nav: "Projects", title: "Projects", group: "The timeline",
-    lede: "Keep many projects in one MontClip: a dashboard to open, create from a canvas or template, duplicate, rename, take notes on, tag, archive and delete them, and fablecut_projects for agents.",
+    lede: "Keep many projects in one MontClip: a dashboard to open, create from a canvas or template, duplicate, rename, take notes on, tag, archive and delete them, and montclip_projects for agents.",
     parts: [["project.json schema", "Projects"]],
   },
   {

@@ -40,7 +40,7 @@ test('the edit link opens the section by its GitHub anchor, never a line number'
  a.equal(link(html[path.join('project-json','index.html')]),'#projectjson-schema');
  a.equal(link(html[path.join('mcp','index.html')]),'#mcp-connection-preferred--works-from-any-session-any-directory');
  a.equal(link(html[path.join('library','index.html')]),'#the-asset-library-library--default-media');
- a.equal(link(html[path.join('frames','index.html')]),'#look-at-the-footage-fablecut_frame');
+ a.equal(link(html[path.join('frames','index.html')]),'#look-at-the-footage-montclip_frame');
  for(const [f,s] of Object.entries(html)){
   if(!s.includes('Edit this in CLAUDE.md'))continue;
   a.match(link(s)||'',/^#[\p{L}\p{N}_-]+$/u,f);

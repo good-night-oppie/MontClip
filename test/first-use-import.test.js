@@ -86,7 +86,7 @@ test('POST /api/upload with a ticket sends the tidy progress for that ticket ove
  const dir=makeDataDir(t),src=path.join(dir,'lavfi.mp4');
  execFileSync(FF.path('ffmpeg'),['-v','error','-f','lavfi','-i','testsrc=size=320x180:rate=30:duration=2','-f','lavfi','-i','sine=frequency=440:duration=2',
   '-c:v','mpeg4','-c:a','aac','-shortest',src],{windowsHide:true});
- const {port}=await startServer(t,dir,{FABLECUT_NO_FS_WATCH:'1'});
+ const {port}=await startServer(t,dir,{MONTCLIP_NO_FS_WATCH:'1'});
  const events=[];let sse;
  await new Promise((resolve)=>{sse=http.get({host:'127.0.0.1',port,path:'/api/events'},(res)=>{let buf='';res.on('error',()=>{});
   res.on('data',(c)=>{buf+=c;let i;while((i=buf.indexOf('\n\n'))>=0){const block=buf.slice(0,i);buf=buf.slice(i+2);

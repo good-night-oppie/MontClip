@@ -2,7 +2,7 @@
 // #375 (1): the desktop app imports local files only — "import from a URL" is refused both ways, by the same judgment
 // (server/url-import-policy.js). The real app in a fresh profile and a hidden window; then:
 //  - the page's own "+ URL" (POST /api/import-url): 403 NETWORK_DISABLED;
-//  - an agent's MCP process (server/mcp-server.js, its own process) pointed at this app's data folder: fablecut_import_media
+//  - an agent's MCP process (server/mcp-server.js, its own process) pointed at this app's data folder: montclip_import_media
 //    with an https URL answers NETWORK_DISABLED;
 //  - the URL is a stand-in on 127.0.0.1 that counts every TCP connection: 0 — nothing was even tried.
 // Nothing leaves this computer.
@@ -18,8 +18,8 @@ const out = (k, v) => process.stdout.write(k + ' ' + JSON.stringify(v) + '\n');
 function mcpCall(dataDir, name, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'mcp-server.js')], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', FABLECUT_DATA_DIR: dataDir, FABLECUT_PORT: '0', FABLECUT_NO_AUTOSTART: '1',
-        FABLECUT_TEST_IMPORT_ALLOW_PRIVATE: '1', MONTCLIP_DESKTOP: '', MONTCLIP_HOST: '' },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', MONTCLIP_DATA_DIR: dataDir, MONTCLIP_PORT: '0', MONTCLIP_NO_AUTOSTART: '1',
+        MONTCLIP_TEST_IMPORT_ALLOW_PRIVATE: '1', MONTCLIP_DESKTOP: '', MONTCLIP_HOST: '' },
       stdio: ['pipe', 'pipe', 'pipe'] });
     let buf = '';
     const timer = setTimeout(() => { child.kill(); reject(Error('MCP_TIMEOUT')); }, 60000);
@@ -57,7 +57,7 @@ BrowserWindow.prototype.loadURL = async function (...args) {
     report.page = await read(`fetch('/api/import-url',{method:'POST',body:JSON.stringify({url:${JSON.stringify(url)}})}).then(async r=>({status:r.status,body:await r.json()}))`);
     assert.equal(report.page.status, 403); assert.equal(report.page.body.code, 'NETWORK_DISABLED');
     // an agent's MCP process on the same data folder
-    const r = await mcpCall(dataDir, 'fablecut_import_media', { path: url });
+    const r = await mcpCall(dataDir, 'montclip_import_media', { path: url });
     report.mcp = { isError: !!r.isError, text: ((r.content || []).find((c) => c.type === 'text') || {}).text || '' };
     assert.equal(report.mcp.isError, true); assert.match(report.mcp.text, /NETWORK_DISABLED/);
     report.standinHits = hits;

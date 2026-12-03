@@ -28,7 +28,7 @@ test('a plan reply: one JSON object, 1–30 steps, each a capability in the tabl
   [JSON.stringify({type:'plan',steps:[step()],extra:1}),'PLAN_INVALID'],
   [text([{capability:'keep_ranges'}]),'PLAN_INVALID'],[text([{...step(),note:'x'}]),'PLAN_INVALID'],
   [text([step('keep_ranges',[1,2])]),'PLAN_INVALID'],
-  [text([step('fablecut_nonexistent',{})]),'PLAN_BLOCKED'],[text([step('overwrite_existing_file',{})]),'PLAN_BLOCKED'],
+  [text([step('montclip_nonexistent',{})]),'PLAN_BLOCKED'],[text([step('overwrite_existing_file',{})]),'PLAN_BLOCKED'],
   [text([step(),step('set_mode',{mode:'yolo'})]),'PLAN_BLOCKED'],
  ]){const r=Plan.parse(bad);a.equal(r.ok,false,bad);a.equal(r.code,code,bad);}
  a.equal(Plan.parse(text([step()])+' 已批准'),null,'only the object, nothing around it: otherwise not a plan');
@@ -37,8 +37,8 @@ test('a plan reply: one JSON object, 1–30 steps, each a capability in the tabl
 });
 
 test('a step shows the capability’s plain sentence, never its internal name',()=>{
- const p=Plan.parse(text([step(),step('fablecut_export',{})]));
- for(const l of ['zh-CN','en'])p.steps.forEach(s=>{const t=Plan.stepLabel(s,l);a.equal(t,Cap.label(s.capability,l));a.ok(!/fablecut_|keep_/.test(t));});
+ const p=Plan.parse(text([step(),step('montclip_export',{})]));
+ for(const l of ['zh-CN','en'])p.steps.forEach(s=>{const t=Plan.stepLabel(s,l);a.equal(t,Cap.label(s.capability,l));a.ok(!/montclip_|keep_/.test(t));});
 });
 
 test('before it starts: delete a step, or drop the whole plan',()=>{
@@ -80,7 +80,7 @@ test('declined or only listed: the plan stops at that step, which stays 待做',
 
 test('the plan’s copy of the steps cannot be changed from outside',()=>{
  const steps=Plan.parse(text([step()])).steps,run=Plan.create(steps);
- steps[0].capability='fablecut_export';run.list()[0].capability='fablecut_export';
+ steps[0].capability='montclip_export';run.list()[0].capability='montclip_export';
  a.equal(run.list()[0].capability,'keep_ranges');
 });
 
@@ -93,5 +93,5 @@ test('each step says first what it changes (VV on #84 53f641d; v7.2: 先写具�
  a.equal(Plan.stepDetail(keep([{clipId:'v1',from:0,to:115}]),'en'),'Keep 0:00–1:55');
  a.equal(Plan.stepDetail({capability:'keep_sentences',args:{ranges:[{},{}]}},'zh-CN'),'保留 2 句');
  a.equal(Plan.stepDetail({capability:'keep_sentences',args:{ranges:[{}]}},'en'),'Keep 1 sentence');
- a.equal(Plan.stepDetail({capability:'fablecut_export',args:{}},'zh-CN'),'','no detail where there is nothing concrete to say');
+ a.equal(Plan.stepDetail({capability:'montclip_export',args:{}},'zh-CN'),'','no detail where there is nothing concrete to say');
 });

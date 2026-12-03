@@ -1,6 +1,6 @@
 /* Shared harness for the MontClip test suite.
 
-   Every test runs against a throwaway FABLECUT_DATA_DIR and a private port, so
+   Every test runs against a throwaway MONTCLIP_DATA_DIR and a private port, so
    the suite never touches the developer's real project.json or collides with an
    editor they already have open on 7777. Readiness is always established by
    polling for a real response — never by sleeping for a guessed interval. */
@@ -91,7 +91,7 @@ async function startServer(t, dataDir, extraEnv = {}, { serverJs = path.join(ROO
       env: {
         ...process.env, ...extraEnv,
         PORT: String(port), HOST: "127.0.0.1",
-        FABLECUT_DATA_DIR: dataDir,
+        MONTCLIP_DATA_DIR: dataDir,
       },
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",   // POSIX: its own process group, so stop() ends what it started too
@@ -157,7 +157,7 @@ async function launch(t, dir, token, extraEnv = {}, { serverJs = path.join(ROOT,
   const child = spawn(process.execPath, [serverJs], {
     cwd: ROOT, stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", FABLECUT_DATA_DIR: dir, FABLECUT_NO_FS_WATCH: "1",
+    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_FS_WATCH: "1",
       MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: token, ...extraEnv },
   });
   let out = "", gone = null;
@@ -204,7 +204,7 @@ function startMcp(t, dataDir, env = {}) {
     cwd: ROOT,
     // Standalone MCP tests must not reach an editor someone happens to have open on port 7777.
     // Server-backed tests explicitly supply their own temporary server's port.
-    env: { ...process.env, FABLECUT_DATA_DIR: dataDir, FABLECUT_PORT: "0", FABLECUT_NO_AUTOSTART: "1", ...env },
+    env: { ...process.env, MONTCLIP_DATA_DIR: dataDir, MONTCLIP_PORT: "0", MONTCLIP_NO_AUTOSTART: "1", ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const pending = new Map();
@@ -313,7 +313,7 @@ function startHostWorker(t, dataDir, env = {}) {
     }`;
   const child = spawn(process.execPath, ["-e", code], {
     cwd: ROOT, stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, FABLECUT_DATA_DIR: dataDir, FABLECUT_PORT: "0", FABLECUT_NO_AUTOSTART: "1", ...env },
+    env: { ...process.env, MONTCLIP_DATA_DIR: dataDir, MONTCLIP_PORT: "0", MONTCLIP_NO_AUTOSTART: "1", ...env },
   });
   const pending = new Map();
   let buf = "", stderr = "", next = 1;

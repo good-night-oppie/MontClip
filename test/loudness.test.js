@@ -1,5 +1,5 @@
 /* loudness.js — the BS.1770 / EBU R128 meter behind Normalize (editor) and
-   fablecut_normalize_audio (MCP). Reference values come from EBU Tech 3341:
+   montclip_normalize_audio (MCP). Reference values come from EBU Tech 3341:
    a 1 kHz sine at −23 dBFS on both channels reads −23 LUFS. */
 "use strict";
 const test = require("node:test");

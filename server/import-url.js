@@ -1,5 +1,5 @@
 /* Download a remote HTTPS file into ./media with SSRF guards.
-   Used by POST /api/import-url and fablecut_import_media. The stored src is
+   Used by POST /api/import-url and montclip_import_media. The stored src is
    always a local /media/… path — the URL is not kept as the playback source.
    Remote SVG is refused (same-origin image/svg+xml would be a script sink).
    allowLoopback is a test-only carve-out for HTTP(S) to 127.0.0.1. */

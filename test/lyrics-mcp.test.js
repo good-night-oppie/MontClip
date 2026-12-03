@@ -1,4 +1,4 @@
-/* fablecut_lyrics / fablecut_lyrics_apply over MCP (docs/decisions/2026-11-05-lyrics-align-agent-tool.md). The transcript is
+/* montclip_lyrics / montclip_lyrics_apply over MCP (docs/decisions/2026-11-05-lyrics-align-agent-tool.md). The transcript is
    what the local engine would have heard from a TTS voice over an accompaniment (test/lyrics-synth.js), saved as the tab
    saves one; the test plays the editor tab for the card (claims the "lyrics" job and answers it), so the protocol is
    covered without a browser. The page's own apply is test/lyrics-track.test.js. */
@@ -46,11 +46,11 @@ async function boot(t) {
   }));
   fs.mkdirSync(path.join(dir, "media"), { recursive: true });
   fs.writeFileSync(path.join(dir, "media", "song.wav"), Buffer.alloc(4096));
-  const srv = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   // what the engine heard: the harbour song, 15 % misheard
   const words = sing(SONGS.harbour, { err: 0.15, seed: 11 }).map((w) => [w.w, w.s, w.e]);
   assert.equal((await post(srv.base, "/api/transcript?src=/media/song.wav", { model: "paraformer-zh", language: "zh", duration: 120, words })).status, 200);
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(srv.port), FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(srv.port), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
   return { dir, ...srv, mcp };
 }
@@ -60,7 +60,7 @@ test("the proposal changes nothing; each case answers in the streamer's words", 
   const { dir, mcp } = await boot(t);
   const before = bytes(dir);
   const lyrics = [...SONGS.harbour]; lyrics.splice(4, 0, "这一句根本没有唱过");
-  const ok = await mcp.callTool("fablecut_lyrics", { lyrics: text(lyrics), clipIds: ["c_s"] });
+  const ok = await mcp.callTool("montclip_lyrics", { lyrics: text(lyrics), clipIds: ["c_s"] });
   assert.equal(ok.isError, false, ok.text);
   const r = JSON.parse(ok.text);
   assert.equal(r.code, "OK"); assert.equal(r.n, 11); assert.equal(r.k, 10); assert.equal(r.m, 1);
@@ -70,29 +70,29 @@ test("the proposal changes nothing; each case answers in the streamer's words", 
   assert.equal(r.lines[4].matched, false); assert.equal(r.lines[4].start, null);
   assert.equal(bytes(dir), before, "a proposal does not touch the project");
 
-  const other = JSON.parse((await mcp.callTool("fablecut_lyrics", { lyrics: text(SONGS.garden) })).text);
+  const other = JSON.parse((await mcp.callTool("montclip_lyrics", { lyrics: text(SONGS.garden) })).text);
   assert.equal(other.code, "TOO_FEW"); assert.equal(other.proposalId, undefined);
   assert.match(other.message["zh-CN"], /^只对上了 \d+\/10 行，可能不是这首歌/);
-  const none = JSON.parse((await mcp.callTool("fablecut_lyrics", { lyrics: " \n " })).text);
+  const none = JSON.parse((await mcp.callTool("montclip_lyrics", { lyrics: " \n " })).text);
   assert.equal(none.code, "NO_LYRICS"); assert.equal(none.message["zh-CN"], "还没有歌词。把歌词粘贴进来，一行一句。");
-  const quiet = JSON.parse((await mcp.callTool("fablecut_lyrics", { lyrics: text(SONGS.harbour), from: 100, to: 120 })).text);
+  const quiet = JSON.parse((await mcp.callTool("montclip_lyrics", { lyrics: text(SONGS.harbour), from: 100, to: 120 })).text);
   assert.equal(quiet.code, "NO_VOCALS"); assert.equal(quiet.message.en, "No singing was heard in this part, so the lyrics can't be lined up. Try another part.");
   assert.equal(bytes(dir), before);
 });
 
 test("apply: the open editor asks on its card; the agent hears what she chose; no window, no change", async (t) => {
   const { dir, base, mcp } = await boot(t);
-  const r = JSON.parse((await mcp.callTool("fablecut_lyrics", { lyrics: text(SONGS.harbour) })).text);
+  const r = JSON.parse((await mcp.callTool("montclip_lyrics", { lyrics: text(SONGS.harbour) })).text);
   assert.equal(r.code, "OK");
 
   // no editor window: nobody to ask, so nothing is done
   const before = bytes(dir);
-  const alone = await mcp.callTool("fablecut_lyrics_apply", { proposalId: r.proposalId });
+  const alone = await mcp.callTool("montclip_lyrics_apply", { proposalId: r.proposalId });
   assert.equal(alone.isError, true); assert.match(alone.text, /no editor window is open/);
   assert.equal(bytes(dir), before);
 
   const tab = fakeTab(t, base); await tab.connected();
-  const pending = mcp.callTool("fablecut_lyrics_apply", { proposalId: r.proposalId });
+  const pending = mcp.callTool("montclip_lyrics_apply", { proposalId: r.proposalId });
   const ticket = await tab.next();
   assert.equal(ticket.kind, "lyrics");
   assert.equal(ticket.lyrics.id, r.proposalId); assert.equal(ticket.lyrics.k, 10);
@@ -103,7 +103,7 @@ test("apply: the open editor asks on its card; the agent hears what she chose; n
   assert.equal(done.message["zh-CN"], "歌词放到了一条新的字幕轨上，原来的字幕没动。按 ⟨Ctrl⟩+⟨Z⟩ 可以撤销。");
 
   // 〔先不用〕
-  const p2 = mcp.callTool("fablecut_lyrics_apply", { proposalId: r.proposalId });
+  const p2 = mcp.callTool("montclip_lyrics_apply", { proposalId: r.proposalId });
   const t2 = await tab.next();
   await post(base, "/api/export/job/claim?id=" + t2.id);
   await post(base, "/api/export/job/report?id=" + t2.id, { status: "done", result: { applied: false, reason: "DECLINED" } });
@@ -113,8 +113,8 @@ test("apply: the open editor asks on its card; the agent hears what she chose; n
   // the singing clip moved since the proposal: refused before anyone is asked
   const doc = JSON.parse(bytes(dir)); doc.clips[0].start = 2; doc.revision++;
   fs.writeFileSync(path.join(dir, "project.json"), JSON.stringify(doc));
-  const moved = await mcp.callTool("fablecut_lyrics_apply", { proposalId: r.proposalId });
+  const moved = await mcp.callTool("montclip_lyrics_apply", { proposalId: r.proposalId });
   assert.equal(moved.isError, true); assert.match(moved.text, /changed since this proposal/);
-  const bad = await mcp.callTool("fablecut_lyrics_apply", { proposalId: "../project" });
+  const bad = await mcp.callTool("montclip_lyrics_apply", { proposalId: "../project" });
   assert.equal(bad.isError, true);
 });

@@ -39,7 +39,7 @@ test('the box for a data folder in use: a holder that is not known, or another s
 
 test("the plugin's engine first: the desktop app sees the live lock before it starts its own", async (t) => {
   const dir = makeDataDir(t);
-  const engine = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1', MONTCLIP_SHELL: 'cindy' });
+  const engine = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_SHELL: 'cindy' });
   const e = dataDirInUse(dir, WriterLock.holder);
   a.equal(e.textKey, 'dataDirInUse');
   a.deepEqual([e.holder.shell, e.holder.port], ['cindy', engine.port]);
@@ -49,9 +49,9 @@ test("the plugin's engine first: the desktop app sees the live lock before it st
 
 test('both at the same moment: the server refuses with DATA_DIR_IN_USE, and its stderr is told apart', async (t) => {
   const dir = makeDataDir(t);
-  await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1', MONTCLIP_SHELL: 'cindy' });
+  await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_SHELL: 'cindy' });
   const second = spawnSync(process.execPath, [path.join(ROOT, 'server/server.js')], { cwd: ROOT, encoding: 'utf8', timeout: 20000,
-    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', FABLECUT_DATA_DIR: dir, FABLECUT_NO_FS_WATCH: '1' } });
+    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_FS_WATCH: '1' } });
   a.notEqual(second.status, 0);
   const e = exitedAtStart(second.stderr);
   a.equal(e.textKey, 'dataDirInUse');
@@ -64,10 +64,10 @@ test('both at the same moment: the server refuses with DATA_DIR_IN_USE, and its 
 
 test('the other one is the desktop app: told apart the same way, before the start and from the server\'s stderr', async (t) => {
   const dir = makeDataDir(t);
-  await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1', MONTCLIP_SHELL: 'desktop' });
+  await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_SHELL: 'desktop' });
   a.equal(startFailureBox(dataDirInUse(dir, WriterLock.holder), N.nativeText('zh-CN')).message, JJ['zh-CN'].desktop);
   const second = spawnSync(process.execPath, [path.join(ROOT, 'server/server.js')], { cwd: ROOT, encoding: 'utf8', timeout: 20000,
-    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', FABLECUT_DATA_DIR: dir, FABLECUT_NO_FS_WATCH: '1', MONTCLIP_SHELL: 'cindy' } });
+    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_SHELL: 'cindy' } });
   const e = exitedAtStart(second.stderr);
   a.equal(e.holder.shell, 'desktop');
   a.equal(startFailureBox(e, N.nativeText('en')).message, JJ.en.desktop);
@@ -77,7 +77,7 @@ test('the other one is the desktop app: told apart the same way, before the star
 
 test('main.js: checks the lock before starting the server, reads its stderr when it stops, and shows the box for the key', () => {
   const start = main.slice(main.indexOf('async function start()'));
-  const check = start.indexOf('dataDirInUse(env.FABLECUT_DATA_DIR, require("../server/writer-lock").holder)');
+  const check = start.indexOf('dataDirInUse(env.MONTCLIP_DATA_DIR, require("../server/writer-lock").holder)');
   a.ok(check > 0 && check < start.indexOf('utilityProcess.fork('), 'before the fork');
   a.ok(start.includes('if (inUse) throw inUse;'));
   a.ok(start.includes('setTimeout(() => reject(exitedAtStart(startErr)), 100)'));

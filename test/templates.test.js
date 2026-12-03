@@ -137,7 +137,7 @@ test("agent: applyPreset, addTemplate, setTemplate, savePreset, saveTemplate", a
   const dir = makeDataDir(t, project());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("fablecut_patch_project", { ops });
+  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
   const doc = () => readProject(dir);
   const clip = (id) => doc().clips.find((c) => c.id === id);
 
@@ -162,7 +162,7 @@ test("agent: applyPreset, addTemplate, setTemplate, savePreset, saveTemplate", a
   assert.equal(doc().comps.find((c) => c.id === "lt").clips.find((c) => c.id === "rule").props.shapes[0].stroke, "#00ff88");
   assert.equal(clip("c_lt").duration, 4, "the clip follows the template's new length");
 
-  const compact = await mcp.callTool("fablecut_get_project", { compact: true });
+  const compact = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(compact.text, /template lower-third-underline — fields \(setTemplate\): name="Kim Lee" title="Editor" accent="#00ff88"/);
 
   // saving to the library, then using it by name in a later patch

@@ -41,7 +41,7 @@ const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.9
 const ratio = (fg, bg) => { const a = lum(fg), b = lum(bg); return Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 100) / 100; };
 
 async function titles(t, theme) {
-  const { base } = await startServer(t, makeDataDir(t, project), { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, makeDataDir(t, project), { MONTCLIP_NO_FS_WATCH: "1" });
   return withPage({ browser, url: base + "/?host=cindy&theme=" + theme, width: 1280, height: 800, settleMs: 1200 }, async ({ evaluate }) => {
     await evaluate(OPEN);
     await new Promise((r) => setTimeout(r, 400));

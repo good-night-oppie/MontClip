@@ -22,23 +22,23 @@ const post = (url, body, method = "POST") => fetch(url, { method, headers: { "Co
 test("mcp-server.js required by another shell hands over its tools and leaves stdin alone", (t) => {
   const dir = makeDataDir(t);
   const code = `const m = require(${JSON.stringify(path.join(ROOT, "server/mcp-server.js"))});
-    m.callTool("fablecut_get_project", { compact: true }).then((r) => {
+    m.callTool("montclip_get_project", { compact: true }).then((r) => {
       process.stdout.write(JSON.stringify({ tools: m.TOOLS.length, call: typeof m.callTool, ensure: typeof m.ensureUIServer,
         names: m.TOOLS.map((x) => x.name), text: typeof r === "string" ? r : JSON.stringify(r) }));
     });`;
   // stdin stays open (a pipe nobody closes): a module that read it would keep the process alive or eat the input
   const r = spawnSync(process.execPath, ["-e", code], { cwd: ROOT, input: "not json\n",
-    env: { ...process.env, FABLECUT_DATA_DIR: dir, FABLECUT_NO_AUTOSTART: "1", FABLECUT_NO_FS_WATCH: "1" }, encoding: "utf8", timeout: 20000 });
+    env: { ...process.env, MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_AUTOSTART: "1", MONTCLIP_NO_FS_WATCH: "1" }, encoding: "utf8", timeout: 20000 });
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.equal(out.call, "function");
   assert.equal(out.ensure, "function");
-  assert.ok(out.tools >= 20 && out.names.includes("fablecut_patch_project"));
+  assert.ok(out.tools >= 20 && out.names.includes("montclip_patch_project"));
   assert.match(out.text, /Test Project/);
 });
 
 test("mcp-server.js run as a program still speaks MCP on stdio", async (t) => {
-  const mcp = startMcp(t, makeDataDir(t), { FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, makeDataDir(t), { MONTCLIP_NO_AUTOSTART: "1" });
   const res = await mcp.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } });
   assert.equal(res.result.serverInfo.name, "fablecut");
 });
@@ -72,7 +72,7 @@ async function fakeTab(t, base, answer) {
 }
 
 test("ui commands reach the open tab and its answer comes back", async (t) => {
-  const { base } = await startServer(t, makeDataDir(t), { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, makeDataDir(t), { MONTCLIP_NO_FS_WATCH: "1" });
   let undo = 2;
   const seen = await fakeTab(t, base, (c) => {
     if (c.cmd === "undo") undo--;
@@ -87,7 +87,7 @@ test("ui commands reach the open tab and its answer comes back", async (t) => {
 });
 
 test("ui commands are checked, and without a tab the answer is NO_EDITOR", async (t) => {
-  const { base } = await startServer(t, makeDataDir(t), { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, makeDataDir(t), { MONTCLIP_NO_FS_WATCH: "1" });
   assert.equal((await post(base + "/api/ui/command", { cmd: "format-disk" })).status, 400);
   assert.equal((await post(base + "/api/ui/command", { cmd: "seek" })).status, 400);
   assert.equal((await post(base + "/api/ui/command", { cmd: "seek", t: -1 })).status, 400);
@@ -127,7 +127,7 @@ test("undo stacks: kept per project, trimmed to the editor's 100 steps, the play
 
 test("undo stacks over HTTP: written, read back, the playhead kept on leave, removed with the project", async (t) => {
   const dir = makeDataDir(t);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   assert.deepEqual(await json(await fetch(base + "/api/ui/undo-stack?project=default")), { stack: null });
   const put = await post(base + "/api/ui/undo-stack?project=default", { revision: 3, current: '{"clips":[]}', undo: ['{"clips":[1]}'], redo: [], time: 4 }, "PUT");
   assert.equal(put.status, 200);
@@ -173,12 +173,12 @@ test("writer lock: one holder; a lock left by a process that is gone is taken ov
 
 test("a second engine on the same data folder refuses to start and names the first", async (t) => {
   const dir = makeDataDir(t);
-  const first = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", MONTCLIP_SHELL: "desktop" });
+  const first = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_SHELL: "desktop" });
   const holder = WriterLock.holder(dir);
   assert.equal(holder.shell, "desktop");
   assert.equal(holder.port, first.port);
   const second = spawnSync(process.execPath, [path.join(ROOT, "server/server.js")], { cwd: ROOT, encoding: "utf8", timeout: 20000,
-    env: { ...process.env, PORT: "0", HOST: "127.0.0.1", FABLECUT_DATA_DIR: dir, FABLECUT_NO_FS_WATCH: "1", MONTCLIP_SHELL: "cindy" } });
+    env: { ...process.env, PORT: "0", HOST: "127.0.0.1", MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_SHELL: "cindy" } });
   assert.notEqual(second.status, 0);
   assert.match(second.stderr, /Another MontClip \(desktop, pid \d+ on port \d+\) is already editing/);
   assert.equal((await fetch(first.base + "/api/project")).status, 200, "the first one keeps going");
@@ -200,10 +200,10 @@ test("import link:true hard-links a local file; the default is still a copy", as
   h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write("data", 36); h.writeUInt32LE(pcm.length, 40);
   fs.writeFileSync(src, Buffer.concat([h, pcm]));
   const before = sha(src);
-  const mcp = startMcp(t, dir, { FABLECUT_NO_AUTOSTART: "1", FABLECUT_NO_FS_WATCH: "1" });
-  const linked = await mcp.callTool("fablecut_import_media", { path: src, link: true });
+  const mcp = startMcp(t, dir, { MONTCLIP_NO_AUTOSTART: "1", MONTCLIP_NO_FS_WATCH: "1" });
+  const linked = await mcp.callTool("montclip_import_media", { path: src, link: true });
   assert.ok(!linked.isError, linked.text);
-  const copied = await mcp.callTool("fablecut_import_media", { path: src });
+  const copied = await mcp.callTool("montclip_import_media", { path: src });
   assert.ok(!copied.isError, copied.text);
   const files = fs.readdirSync(path.join(dir, "media")).filter((f) => f.endsWith(".wav")).sort();
   assert.deepEqual(files, ["tone.wav", "tone_1.wav"]);

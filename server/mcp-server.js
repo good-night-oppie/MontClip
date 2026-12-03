@@ -5,11 +5,11 @@
    Register once for all Claude Code sessions, from a clone:
      claude mcp add -s user fablecut -- node "<path-to>/MontClip/server/mcp-server.js"
 
-    Tools: fablecut_status, fablecut_docs, fablecut_get_project,
-           fablecut_set_project, fablecut_patch_project, fablecut_import_media,
-           fablecut_analyze_reference, fablecut_frame, fablecut_encode_profiles,
-           fablecut_normalize_audio, fablecut_auto_duck, fablecut_export,
-           fablecut_scopes
+    Tools: montclip_status, montclip_docs, montclip_get_project,
+           montclip_set_project, montclip_patch_project, montclip_import_media,
+           montclip_analyze_reference, montclip_frame, montclip_encode_profiles,
+           montclip_normalize_audio, montclip_auto_duck, montclip_export,
+           montclip_scopes
    ═══════════════════════════════════════════════════════════════════════════ */
 "use strict";
 const fs = require("fs");
@@ -51,10 +51,10 @@ const { findProxies } = require("./proxy");
 const savedItems = (kind) => readSaved(kind).map((x) => (kind === "presets" ? Templates.normalizePreset(x.data) : Templates.normalizeTemplate(x.data))).filter(Boolean);
 
 /* ROOT is where the code lives (server.js, CLAUDE.md); the user's timeline and
-   media live under DATA_DIR. Identical unless FABLECUT_DATA_DIR is set. */
+   media live under DATA_DIR. Identical unless MONTCLIP_DATA_DIR is set. */
 const ROOT = APP_DIR;
 ensureDirs();
-const PORT = process.env.FABLECUT_PORT || 7777;
+const PORT = process.env.MONTCLIP_PORT || 7777;
 const BASE = `http://localhost:${PORT}`;
 // Requests go to the address the server binds: on Node 18, "localhost" can
 // resolve to ::1 first and is not retried on 127.0.0.1.
@@ -80,7 +80,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const publicError = value => require('./tool-error').toolError(value, { dataDir: DATA_DIR });
 const callScope = new AsyncLocalStorage();
 const toolTasks = require('./tool-tasks').createToolTasks({ dir: path.join(ANALYSIS_DIR, 'tool-tasks') });
-const LONG_TOOLS = new Set(['fablecut_transcribe', 'fablecut_captions', 'fablecut_songs', 'fablecut_highlights']);
+const LONG_TOOLS = new Set(['montclip_transcribe', 'montclip_captions', 'montclip_songs', 'montclip_highlights']);
 const taskProjects = createProjects({ dataDir: DATA_DIR, projectFile: PROJECT_FILE, libraryDir: LIBRARY_DIR });
 function scopedProjectFile() {
   const id = callScope.getStore()?.projectId;
@@ -178,11 +178,11 @@ function apiJSON(method, urlPath, payload, headers) {
 }
 async function ensureUIServer() {
   if (await httpOk(API + "/api/project")) return true;
-  /* Tests (and nothing else) may set FABLECUT_NO_AUTOSTART=1: the auto-start
+  /* Tests (and nothing else) may set MONTCLIP_NO_AUTOSTART=1: the auto-start
      below spawns a detached server.js the test harness cannot stop — it
      inherits the test's port and data dir and keeps running after the test.
      With the flag set, report the missing server instead of starting one. */
-  if (process.env.FABLECUT_NO_AUTOSTART === "1") return false;
+  if (process.env.MONTCLIP_NO_AUTOSTART === "1") return false;
   spawn(process.execPath, [path.join(ROOT, "server", "server.js")],
     { cwd: ROOT, detached: true, stdio: "ignore" }).unref();
   for (let i = 0; i < 12; i++) {
@@ -203,7 +203,7 @@ const uid = () => Math.random().toString(36).slice(2, 9);
  *  at once, the rest queue), the caller waits at most BACKFILL_WAIT_MS, and whatever takes longer is written when it
  *  is done, in the background. One pass at a time; a call while one runs waits on the same pass (up to the same wait).
  *  Written back as an edit only when something changed, onto the latest document, re-checked just before the write
- *  (as fablecut_patch_project does): an editor save that lands meanwhile is re-read and kept. → the pass's promise */
+ *  (as montclip_patch_project does): an editor save that lands meanwhile is re-read and kept. → the pass's promise */
 const BACKFILL_WAIT_MS = 1500;
 let backfillPass = null;
 function backfillDurations({ wait = BACKFILL_WAIT_MS } = {}) {
@@ -262,7 +262,7 @@ async function backfillNow() {
   }
   return updates;   // the project kept changing: the next call writes them (probeFile has them cached)
 }
-/** What fablecut_import_media says about the length it found (europa P3, 2026-11-05: "no ffprobe" was said whenever
+/** What montclip_import_media says about the length it found (europa P3, 2026-11-05: "no ffprobe" was said whenever
  *  the header had no length, though ffprobe had run). Say what actually happened. */
 function importNote(entry, probed) {
   const timed = entry.kind === "video" || entry.kind === "audio";
@@ -278,20 +278,20 @@ function importNote(entry, probed) {
   return "Note: nothing in this file says how long it is — not the header, the streams or the packets' times. With no length it can't be placed or cut; the original file is unchanged.";
 }
 
-/** A recording with several audio streams: which one is read, and how to pick another (fablecut_audio_track). */
+/** A recording with several audio streams: which one is read, and how to pick another (montclip_audio_track). */
 function audioTracksNote(m) {
   if (!Array.isArray(m.audioTracks) || m.audioTracks.length < 2) return "";
   return `\nIt has ${m.audioTracks.length} audio tracks: ` +
     m.audioTracks.map((t, i) => `${i}: ${t.channels} ch${t.title ? ` "${t.title}"` : ""}${t.default ? " (default)" : ""}`).join(" · ") +
     `. Songs, loudness and the transcript listen to track ${MediaLib.audioTrackOf(m)}; the export always uses track 0. If the streamer's voice is on another one, ` +
-    `ask the streamer which (fablecut_audio_track {mediaId, listen} cuts a few seconds of each to play), then fablecut_audio_track {mediaId, track}.`;
+    `ask the streamer which (montclip_audio_track {mediaId, listen} cuts a few seconds of each to play), then montclip_audio_track {mediaId, track}.`;
 }
-/* fablecut_audio_track: list a recording's audio streams, cut a few seconds of each to listen to, or pick the one
+/* montclip_audio_track: list a recording's audio streams, cut a few seconds of each to listen to, or pick the one
    every reader uses (setAudioTrack, one undo step). */
 async function audioTrackTool(args) {
   const doc = readProject(), readRev = doc.revision || 0;
   const m = doc.media.find((x) => x.id === String(args.mediaId || ""));
-  if (!m) throw new Error("`mediaId` must name a media entry (fablecut_get_project {compact:true} lists them)");
+  if (!m) throw new Error("`mediaId` must name a media entry (montclip_get_project {compact:true} lists them)");
   if (m.kind !== "video" && m.kind !== "audio") throw new Error(`${m.id} is ${m.kind} — it has no sound`);
   const file = mediaFile(m.src);
   if (!file) throw new Error(`${m.id}: the file is missing (offline)`);
@@ -315,7 +315,7 @@ async function audioTrackTool(args) {
   if (args.track == null) return `${m.id} "${m.name}" — ${n} audio track${n === 1 ? "" : "s"}:\n${list()}` +
     (n > 1 ? "\nPick the streamer's voice with {mediaId, track}; listen first with {mediaId, listen: <seconds>}." : "");
   const proj = readProject();
-  if ((proj.revision || 0) !== readRev) throw new Error(`the project changed meanwhile (revision ${readRev} → ${proj.revision}) — nothing changed; run fablecut_audio_track again`);
+  if ((proj.revision || 0) !== readRev) throw new Error(`the project changed meanwhile (revision ${readRev} → ${proj.revision}) — nothing changed; run montclip_audio_track again`);
   const pm = proj.media.find((x) => x.id === m.id);
   if (tracks) pm.audioTracks = tracks;   // an entry probed before audio tracks were read
   const { notes } = ProjectOps.applyPatch(proj, [{ op: "setAudioTrack", id: m.id, track: args.track }], { savedItems });
@@ -324,14 +324,14 @@ async function audioTrackTool(args) {
   writeProject(proj);
   revisionState.value = proj.revision;
   return `${notes.join(" ")} — songs, loudness, the transcript, beats and silences of ${m.id} now listen to audio track ${args.track}; the export keeps track 0 (revision ${proj.revision}; one undo step). ` +
-    `Songs found from the other track were dropped: run fablecut_songs / fablecut_transcribe again for this one.` + (verWarn || "");
+    `Songs found from the other track were dropped: run montclip_songs / montclip_transcribe again for this one.` + (verWarn || "");
 }
 
 /* ── Tool definitions ── */
 const TOOLS = require("./mcp-tools");
 const { timelineLength } = require("./export-jobs");
 
-/* ── Loudness normalize (fablecut_normalize_audio) ──
+/* ── Loudness normalize (montclip_normalize_audio) ──
    Decodes each clip's source window with ffmpeg and measures it with the same
    loudness.js the editor uses, so agent and UI land on identical gains. */
 const DEFAULT_TRACKS = [
@@ -449,7 +449,7 @@ function speechGroups(proj, ids) {
 }
 const fmtClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}`;
 const fmtDur = (s) => { const t = Math.round(s); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
-/* fablecut_silence: silence.js on the clips' sound, then (cut:true) its extract ops. */
+/* montclip_silence: silence.js on the clips' sound, then (cut:true) its extract ops. */
 async function silenceTool(args) {
   const S = require("../silence.js");
   const ids = Array.isArray(args.clipIds) ? args.clipIds.map(String) : [];
@@ -485,7 +485,7 @@ async function silenceTool(args) {
   // the timeline must be the one that was listened to
   const proj = readProject();
   if ((proj.revision || 0) !== readRev)
-    throw new Error(`the project changed while listening (revision ${readRev} → ${proj.revision}) — nothing cut; run fablecut_silence again`);
+    throw new Error(`the project changed while listening (revision ${readRev} → ${proj.revision}) — nothing cut; run montclip_silence again`);
   const end = (p) => p.clips.reduce((m, c) => Math.max(m, c.start + c.duration), 0);
   const before = end(proj);
   ProjectOps.applyPatch(proj, S.cutOps(spans, { tracks: args.tracks, force: args.force === true }), { savedItems });
@@ -494,14 +494,14 @@ async function silenceTool(args) {
   try { createHistory({ projects: createProjects({ dataDir: DATA_DIR, projectFile: PROJECT_FILE, libraryDir: LIBRARY_DIR }) }).beforeAgent("Before cutting silences"); }
   catch (e) { verWarn = ` Warning: no version was saved before the cut (${publicError(e.message)}).`; }
   const diskRev = readProject().revision || 0;   // a failed read stops it: never write over what we can't see
-  if (diskRev !== readRev) throw new Error(`the project changed while cutting (revision ${readRev} → ${diskRev}) — nothing cut; run fablecut_silence again`);
+  if (diskRev !== readRev) throw new Error(`the project changed while cutting (revision ${readRev} → ${diskRev}) — nothing cut; run montclip_silence again`);
   proj.revision = readRev + 1;
   writeProject(proj);
   revisionState.value = proj.revision;
   return `Cut ${head} — timeline ${fmtDur(before)} → ${fmtDur(end(proj))} (revision ${proj.revision}). UI hot-reloaded.` +
-    (verWarn || ` The project as it was is kept as a version (fablecut_versions lists it; restore undoes the cut).`);
+    (verWarn || ` The project as it was is kept as a version (montclip_versions lists it; restore undoes the cut).`);
 }
-/* fablecut_songs (P2 「找出每首歌」): song-scan.js reads each file in segments (kept as read, so a stopped call carries
+/* montclip_songs (P2 「找出每首歌」): song-scan.js reads each file in segments (kept as read, so a stopped call carries
    on), songs.js finds the songs; they are kept in the project (setSongs, one revision). */
 async function songsTool(args) {
   const Songs = require("../songs"), scanner = require("./song-scan").createSongScan({ dir: path.join(ANALYSIS_DIR, "songs"), ffmpeg: FF.path("ffmpeg") });
@@ -510,7 +510,7 @@ async function songsTool(args) {
     : [...new Set(doc.clips.filter((c) => c.kind === "video" || c.kind === "audio").map((c) => c.mediaId))];
   const media = wanted.map((id) => doc.media.find((m) => m.id === id) || id);
   const missing = media.filter((m) => typeof m === "string");
-  if (missing.length) throw new Error(`no media ${missing.join(", ")} in the project (fablecut_get_project {compact:true} lists them)`);
+  if (missing.length) throw new Error(`no media ${missing.join(", ")} in the project (montclip_get_project {compact:true} lists them)`);
   const files = media.filter((m) => m.kind === "video" || m.kind === "audio");
   if (!files.length) throw new Error("no video or audio file to read — name the recordings with mediaIds");
   const ops = [], lines = [];
@@ -532,21 +532,21 @@ async function songsTool(args) {
   if (args.store === false || !ops.length) return lines.join("\n") + (ops.length ? "\nNot kept in the project (store:false)." : "");
   const proj = readProject();
   if ((proj.revision || 0) !== readRev)
-    throw new Error(`the project changed while reading (revision ${readRev} → ${proj.revision}) — nothing kept; run fablecut_songs again (what was read is kept, so it is quick)`);
+    throw new Error(`the project changed while reading (revision ${readRev} → ${proj.revision}) — nothing kept; run montclip_songs again (what was read is kept, so it is quick)`);
   ProjectOps.applyPatch(proj, ops, { savedItems });
   proj.revision = readRev + 1;
   writeProject(proj);
   revisionState.value = proj.revision;
   return lines.join("\n") + `\nKept in the project as project.songs (revision ${proj.revision}); times are seconds of each file.`;
 }
-/* fablecut_beats: beats.js on the music clip's sound, then its ops (markers, snap, retime). */
+/* montclip_beats: beats.js on the music clip's sound, then its ops (markers, snap, retime). */
 const BEATS_MAX_SECS = 20 * 60;
 async function beatsTool(args) {
   const Bt = require("../beats.js");
   const doc = readProject();
   const readRev = doc.revision || 0;
   const clip = doc.clips.find((c) => c.id === String(args.clipId || ""));
-  if (!clip) throw new Error("`clipId` must name the music clip on the timeline (fablecut_get_project {compact:true} lists them)");
+  if (!clip) throw new Error("`clipId` must name the music clip on the timeline (montclip_get_project {compact:true} lists them)");
   if (clip.kind !== "audio" && clip.kind !== "video") throw new Error(`clip ${clip.id} is ${clip.kind} — no sound to find a beat in`);
   if (Bt.ramped(clip)) throw new Error(`clip ${clip.id} has a speed ramp — beats follow music playing at a steady speed`);
   const sp = Math.min(8, Math.max(0.1, +clip.props?.speed || 1));
@@ -565,7 +565,7 @@ async function beatsTool(args) {
   if (!r.ops.length) return Bt.describe(r);
   const proj = readProject();
   if ((proj.revision || 0) !== readRev)
-    throw new Error(`the project changed while listening (revision ${readRev} → ${proj.revision}) — nothing changed; run fablecut_beats again`);
+    throw new Error(`the project changed while listening (revision ${readRev} → ${proj.revision}) — nothing changed; run montclip_beats again`);
   ProjectOps.applyPatch(proj, r.ops, { savedItems });
   let verWarn = "";
   if (acts.snap || acts.retime) {
@@ -573,14 +573,14 @@ async function beatsTool(args) {
     catch (e) { verWarn = ` Warning: no version was saved first (${publicError(e.message)}).`; }
   }
   const diskRev = readProject().revision || 0;   // a failed read stops it: never write over what we can't see
-  if (diskRev !== readRev) throw new Error(`the project changed meanwhile (revision ${readRev} → ${diskRev}) — nothing changed; run fablecut_beats again`);
+  if (diskRev !== readRev) throw new Error(`the project changed meanwhile (revision ${readRev} → ${diskRev}) — nothing changed; run montclip_beats again`);
   proj.revision = readRev + 1;
   writeProject(proj);
   revisionState.value = proj.revision;
   return Bt.describe(r, { applied: true }) + ` (revision ${proj.revision}; UI hot-reloaded.)` +
-    (acts.snap || acts.retime ? verWarn || " The project as it was is kept as a version (fablecut_versions; restore undoes it)." : "");
+    (acts.snap || acts.retime ? verWarn || " The project as it was is kept as a version (montclip_versions; restore undoes it)." : "");
 }
-/* fablecut_reframe: a new sequence on the canvas asked for (or the open one), then reframe.js on frames
+/* montclip_reframe: a new sequence on the canvas asked for (or the open one), then reframe.js on frames
    ffmpeg samples from each full-frame shot's window. */
 const REFRAME_MAX_SECS = 15 * 60;
 /** → {frames, times}: SAMPLE_FPS a second, then the clip's last frame (reframe.js sampleTimes), read once more. */
@@ -674,21 +674,21 @@ async function reframeTool(args) {
   if (!lines.length) throw new Error("nothing could be reframed: " + skip.map((x) => `${x.id}: ${publicError(x.why)}`).join("; "));
   const proj = readProject();
   if ((proj.revision || 0) !== readRev)
-    throw new Error(`the project changed while looking at the footage (revision ${readRev} → ${proj.revision}) — nothing changed; run fablecut_reframe again`);
+    throw new Error(`the project changed while looking at the footage (revision ${readRev} → ${proj.revision}) — nothing changed; run montclip_reframe again`);
   let verWarn = "";
   try { createHistory({ projects: createProjects({ dataDir: DATA_DIR, projectFile: PROJECT_FILE, libraryDir: LIBRARY_DIR }) }).beforeAgent("Before reframing"); }
   catch (e) { verWarn = ` Warning: no version was saved first (${publicError(e.message)}).`; }
   const diskRev = readProject().revision || 0;   // a failed read stops it: never write over what we can't see
-  if (diskRev !== readRev) throw new Error(`the project changed meanwhile (revision ${readRev} → ${diskRev}) — nothing changed; run fablecut_reframe again`);
+  if (diskRev !== readRev) throw new Error(`the project changed meanwhile (revision ${readRev} → ${diskRev}) — nothing changed; run montclip_reframe again`);
   ProjectOps.applyPatch(proj, ops, { savedItems });
   proj.revision = readRev + 1;
   writeProject(proj);
   revisionState.value = proj.revision;
   return `${made}Reframed ${lines.length} shot${lines.length === 1 ? "" : "s"} for ${canvas.width}×${canvas.height} (revision ${proj.revision}):\n` + lines.join("\n") +
-    (skip.length ? `\nLeft as they were: ${skip.map((x) => `${x.id} (${publicError(x.why)})`).join(", ")} — check them on the new canvas with fablecut_frame {time}.` : "") +
-    (verWarn || "\nThe project as it was is kept as a version (fablecut_versions; restore undoes it).");
+    (skip.length ? `\nLeft as they were: ${skip.map((x) => `${x.id} (${publicError(x.why)})`).join(", ")} — check them on the new canvas with montclip_frame {time}.` : "") +
+    (verWarn || "\nThe project as it was is kept as a version (montclip_versions; restore undoes it).");
 }
-/* fablecut_highlights: highlights.js on the frames and sound ffmpeg streams from each source
+/* montclip_highlights: highlights.js on the frames and sound ffmpeg streams from each source
    (frame by frame, without holding the server), then a new sequence holding the best moments. */
 function streamPicture(file, from, len, w, h, push) {
   const H = require("../highlights.js");
@@ -766,12 +766,12 @@ async function highlightsTool(args) {
   const ops = H.ops(doc, picks, { name: seqName, ...canvas });
   const proj = readProject();
   if ((proj.revision || 0) !== readRev)
-    throw new Error(`the project changed while looking at the footage (revision ${readRev} → ${proj.revision}) — nothing changed; run fablecut_highlights again`);
+    throw new Error(`the project changed while looking at the footage (revision ${readRev} → ${proj.revision}) — nothing changed; run montclip_highlights again`);
   let verWarn = "";
   try { createHistory({ projects: createProjects({ dataDir: DATA_DIR, projectFile: PROJECT_FILE, libraryDir: LIBRARY_DIR }) }).beforeAgent("Before making highlights", callScope.getStore()?.projectId); }
   catch (e) { verWarn = ` Warning: no version was saved first (${publicError(e.message)}).`; }
   const diskRev = readProject().revision || 0;   // a failed read stops it: never write over what we can't see
-  if (diskRev !== readRev) throw new Error(`the project changed meanwhile (revision ${readRev} → ${diskRev}) — nothing changed; run fablecut_highlights again`);
+  if (diskRev !== readRev) throw new Error(`the project changed meanwhile (revision ${readRev} → ${diskRev}) — nothing changed; run montclip_highlights again`);
   ProjectOps.applyPatch(proj, ops, { savedItems });
   proj.revision = readRev + 1;
   writeProject(proj);
@@ -779,9 +779,9 @@ async function highlightsTool(args) {
   const reshaped = canvas.width && canvas.width * doc.height !== canvas.height * doc.width;
   return H.describe(picks, { duration: opts.duration, seqName, made: true }) + `\n(revision ${proj.revision}; UI hot-reloaded.)` +
     (skip.length ? `\nNot looked at: ${why()}.` : "") +
-    (reshaped ? "\nThe shots are letterboxed on the new canvas: fablecut_reframe {} fits them and follows the subject." : "") +
-    "\nCheck a moment with fablecut_frame {time}; with music under it, fablecut_beats {clipId, retime:{every:2}} cuts it on the beat." +
-    (verWarn || "\nThe project as it was is kept as a version (fablecut_versions; restore undoes it).");
+    (reshaped ? "\nThe shots are letterboxed on the new canvas: montclip_reframe {} fits them and follows the subject." : "") +
+    "\nCheck a moment with montclip_frame {time}; with music under it, montclip_beats {clipId, retime:{every:2}} cuts it on the beat." +
+    (verWarn || "\nThe project as it was is kept as a version (montclip_versions; restore undoes it).");
 }
 /** What words are placed by and cuts land on: where each clip sits and plays from, the track
  *  switches and the frame rate. An editor saving probed media details while a transcription runs
@@ -794,7 +794,7 @@ function timelineSig(doc) {
 const LONG_FILE_S = 600;
 /* The words said on the timeline (or in whole files, mediaIds): transcribes what has no
    transcript yet as a job in an open tab, else headless, then lays the words out. Shared by
-   fablecut_transcribe and fablecut_captions. */
+   montclip_transcribe and montclip_captions. */
 async function speechWords(args, fileMode) {
   const T = require("../transcribe.js");
   const model = T.model(args.model), language = T.language(args.language);
@@ -902,7 +902,7 @@ async function speechWords(args, fileMode) {
   }
   return { doc, readRev, sig: timelineSig(doc), words, scope, note, langs, without, rampedN };
 }
-/* fablecut_transcribe: transcripts from the editor (a job), read on the timeline, found, cut. */
+/* montclip_transcribe: transcripts from the editor (a job), read on the timeline, found, cut. */
 async function transcribeTool(args) {
   const T = require("../transcribe.js");
   const model = T.model(args.model), language = T.language(args.language);
@@ -945,7 +945,7 @@ async function transcribeTool(args) {
   if (!spans.length) return [head + ".", ...report, "Nothing to cut."].join("\n");
   const proj = readProject(), readRev = proj.revision || 0;
   if (timelineSig(proj) !== sig)
-    throw new Error("the timeline changed while transcribing (a clip was moved, trimmed or cut) — nothing cut; run fablecut_transcribe again");
+    throw new Error("the timeline changed while transcribing (a clip was moved, trimmed or cut) — nothing cut; run montclip_transcribe again");
   const end = (p) => p.clips.reduce((m, c) => Math.max(m, c.start + c.duration), 0);
   const before = end(proj);
   ProjectOps.applyPatch(proj, T.cutOps(spans, { tracks: args.tracks, force: args.force === true }), { savedItems });
@@ -953,15 +953,15 @@ async function transcribeTool(args) {
   try { createHistory({ projects: createProjects({ dataDir: DATA_DIR, projectFile: PROJECT_FILE, libraryDir: LIBRARY_DIR }) }).beforeAgent("Before cutting words", callScope.getStore()?.projectId); }
   catch (e) { verWarn = ` Warning: no version was saved before the cut (${publicError(e.message)}).`; }
   const diskRev = readProject().revision || 0;   // a failed read stops it: never write over what we can't see
-  if (diskRev !== readRev) throw new Error(`the project changed while cutting (revision ${readRev} → ${diskRev}) — nothing cut; run fablecut_transcribe again`);
+  if (diskRev !== readRev) throw new Error(`the project changed while cutting (revision ${readRev} → ${diskRev}) — nothing cut; run montclip_transcribe again`);
   proj.revision = readRev + 1;
   writeProject(proj);
   revisionState.value = proj.revision;
   return [head + ".", ...report,
     `Cut ${spans.length} span${spans.length === 1 ? "" : "s"}, ${T.total(spans).toFixed(1)} s — timeline ${fmtDur(before)} → ${fmtDur(end(proj))} (revision ${proj.revision}). UI hot-reloaded.` +
-    (verWarn || " The project as it was is kept as a version (fablecut_versions lists it; restore undoes the cut).")].join("\n");
+    (verWarn || " The project as it was is kept as a version (montclip_versions lists it; restore undoes the cut).")].join("\n");
 }
-/* fablecut_captions: caption clips from the transcripts (captions.js), subtitle files out and in. */
+/* montclip_captions: caption clips from the transcripts (captions.js), subtitle files out and in. */
 async function captionsTool(args) {
   const C = require("../captions.js");
   const st = C.style(args.style);
@@ -999,7 +999,7 @@ async function captionsTool(args) {
   if (args.export != null) {
     if (args.export !== "srt" && args.export !== "vtt") throw new Error("export must be srt or vtt");
     const proj = readProject(), list = C.fromClips(proj.clips, proj.disabledTracks);
-    if (!list.length) throw new Error("there are no captions on the timeline to export — make them first (fablecut_captions {})");
+    if (!list.length) throw new Error("there are no captions on the timeline to export — make them first (montclip_captions {})");
     fs.mkdirSync(EXPORTS_DIR, { recursive: true });
     const base = Delivery.fileSafeName(String(proj.name || ""), "captions", { max: 80 });
     let file = path.join(EXPORTS_DIR, `${base}.${args.export}`);
@@ -1043,7 +1043,7 @@ async function captionsTool(args) {
   }
   const proj = readProject(), readRev = proj.revision || 0;
   if (timelineSig(proj) !== sig)
-    throw new Error("the timeline changed while transcribing (a clip was moved, trimmed or cut) — nothing added; run fablecut_captions again");
+    throw new Error("the timeline changed while transcribing (a clip was moved, trimmed or cut) — nothing added; run montclip_captions again");
   const old = args.replace === false ? [] : proj.clips.filter(C.isCaption);
   const lockedOld = old.filter((c) => ownLocks(proj, c));
   if (lockedOld.length && args.force !== true) throw new Error(`${lockedOld.length} existing caption(s) are locked — nothing changed (pass replace:false to keep them, or force:true if the user asked)`);
@@ -1064,7 +1064,7 @@ async function captionsTool(args) {
   const sample = list.slice(0, 3).map((c) => `  [${fmtClock(c.start)}] ${c.text.replace(/\n/g, " / ")}`);
   return note + `Added ${list.length} caption${list.length === 1 ? "" : "s"} (${C.STYLES[st].label}, ${m.fontSize} px) on ${lane.track}${lane.add ? " (a new lane)" : ""}, ${fmtClock(from)} → ${fmtClock(to)}` +
     (old.length ? `, replacing ${old.length}` : "") + ` (revision ${proj.revision}). UI hot-reloaded.\n` + sample.join("\n") +
-    (list.length > 3 ? `\n  … ${list.length - 3} more` : "") + "\nfablecut_frame {time} shows how one looks; export:\"srt\" writes a subtitle file.";
+    (list.length > 3 ? `\n  … ${list.length - 3} more` : "") + "\nmontclip_frame {time} shows how one looks; export:\"srt\" writes a subtitle file.";
 }
 /** The clips that sound for a selection: a linked group's audio stems, else the clip. */
 function normalizeGroups(proj, ids) {
@@ -1082,7 +1082,7 @@ function normalizeGroups(proj, ids) {
   return [...groups.values()];
 }
 
-/* ── Noise reduction (fablecut_denoise) — denoise.js, as the editor's Noise control ── */
+/* ── Noise reduction (montclip_denoise) — denoise.js, as the editor's Noise control ── */
 async function denoiseTool(args) {
   const ids = Array.isArray(args.clipIds) ? args.clipIds.map(String) : [];
   if (!ids.length) throw new Error("`clipIds` must list at least one clip");
@@ -1141,7 +1141,7 @@ async function denoiseTool(args) {
     (report.length ? ":\n" + report.join("\n") : "");
 }
 
-/* ── Export (fablecut_export) ── */
+/* ── Export (montclip_export) ── */
 /** Saved delivery presets (library/delivery/), as the server lists them. */
 function savedDeliveryPresets() { return Delivery.savedPresets(readSaved("delivery")); }
 function describeExportJob(j) {
@@ -1165,14 +1165,14 @@ function describeExportJobText(j) {
     return `Export ${j.id} done → ${file}${size}${j.result && j.result.summary ? `\n${j.result.summary}` : ""}` +
       `${rep ? `\n${rep.ok ? "Checks passed" : "CHECK"}: ${publicError(rep.line)}` : ""}\nServed at ${BASE}${j.src}`;
   }
-  // fablecut_export {cancel} also frees the queue of a scope reading, frame, tracking or transcription job
+  // montclip_export {cancel} also frees the queue of a scope reading, frame, tracking or transcription job
   const noun = { scopes: "Scope reading / frame", track: "Tracking job", transcribe: "Transcription" }[j.kind] || "Export";
   if (j.status === "failed" || j.status === "cancelled") return `${noun} ${j.id} ${j.status}${j.code ? ` (${publicError(j.code)})` : ""}: ${publicError(j.error || "no reason given")}`;
   return `Export ${j.id} ${j.status}${j.status === "running" ? ` — ${pct}%` : ""} (in ${j.via === "headless" ? "a headless browser" : "the open editor tab"}). ` +
-    `Check again with fablecut_export {job:"${j.id}"}, or stop it with {cancel:"${j.id}"}.`;
+    `Check again with montclip_export {job:"${j.id}"}, or stop it with {cancel:"${j.id}"}.`;
 }
-/* fablecut_proxy: the server makes proxies (proxy.js); this asks it, and waits. */
-/* fablecut_projects: through the editor server, so it is the only process that
+/* montclip_proxy: the server makes proxies (proxy.js); this asks it, and waits. */
+/* montclip_projects: through the editor server, so it is the only process that
    switches ./project.json and its tabs hear about it at once. */
 function describeProject(p) {
   const dur = p.duration == null ? "?" : `${Math.floor(p.duration / 60)}:${String(Math.round(p.duration % 60)).padStart(2, "0")}`;
@@ -1201,10 +1201,10 @@ async function projectsTool(args) {
   if (action === "delete_template") return `Deleted template ${out.template}.`;
   if (action === "delete") return `Deleted project ${out.id} (its media stay in media/).`;
   if (out.already) return `${describeProject(out.project)}\nAlready open.`;
-  if (out.from) return `Opened ${describeProject(out.project)}\nThe editor switched to it (${out.from} was saved first). Read it with fablecut_get_project {compact:true} before editing.`;
+  if (out.from) return `Opened ${describeProject(out.project)}\nThe editor switched to it (${out.from} was saved first). Read it with montclip_get_project {compact:true} before editing.`;
   return describeProject(out.project);
 }
-/* fablecut_versions: through the editor server, like fablecut_projects. */
+/* montclip_versions: through the editor server, like montclip_projects. */
 const KIND_LABEL = { manual: "", auto: " (auto)", agent: " (before agent edits)", restore: " (before a restore)" };
 function describeVersion(e) {
   const when = e.created ? e.created.slice(0, 16).replace("T", " ") : "?";
@@ -1228,8 +1228,8 @@ async function versionsTool(args) {
   if (action === "delete") return `Deleted v${out.deleted}.`;
   if (action === "restore") return `Restored v${out.restored.v} "${out.restored.name}". What was there is kept as v${out.saved.v} "${out.saved.name}" (restore it to undo). ` +
     (out.open === false
-      ? `${out.project} is not the open project, so the editor didn't change; open it (fablecut_projects {action:"open", id:"${out.project}"}) before reading or editing it.`
-      : `The editor reloaded; re-read the project (fablecut_get_project {compact:true}) before editing.`);
+      ? `${out.project} is not the open project, so the editor didn't change; open it (montclip_projects {action:"open", id:"${out.project}"}) before reading or editing it.`
+      : `The editor reloaded; re-read the project (montclip_get_project {compact:true}) before editing.`);
   if (action === "diff") return out.same
     ? `No difference between ${out.from === "current" ? "now" : "v" + String(out.from).replace(/^v/, "")} and ${out.to === "current" ? "now" : "v" + String(out.to).replace(/^v/, "")}.`
     : [`From v${String(out.from).replace(/^v/, "")} to ${out.to === "current" ? "now" : "v" + String(out.to).replace(/^v/, "")}:`, ...out.lines.map((l) => "- " + l)].join("\n");
@@ -1248,14 +1248,14 @@ function versionBeforeAgent(rewrite) {
     lastAgentVersion = Date.now();
     return "";
   } catch (e) {
-    return ` Warning: no version was saved before this edit (${publicError(e.message)}) — fablecut_versions {action:"save"} keeps one.`;
+    return ` Warning: no version was saved before this edit (${publicError(e.message)}) — montclip_versions {action:"save"} keeps one.`;
   }
 }
-/* fablecut_repair_media (JJ, P3, 2026-11-05): 〔帮我修好〕 for agents — repairs and the general conversion, one path (the old 〔帮我转〕 — any
+/* montclip_repair_media (JJ, P3, 2026-11-05): 〔帮我修好〕 for agents — repairs and the general conversion, one path (the old 〔帮我转〕 — any
    video, FLV or not, without allowTranscode. A background job (the long-operation convention, MontClip-Cindy #3):
    {mediaId} answers at once with the job; {job} says how far it got and, once done, the new mediaId; {cancel} stops
    it; the same {mediaId} again while it runs joins that job. Done: the new MP4 takes the entry's place (MediaLib.swapMedia),
-   a version of the project kept first, so the swap can be undone (fablecut_versions; in the editor, Ctrl+Z). */
+   a version of the project kept first, so the swap can be undone (montclip_versions; in the editor, Ctrl+Z). */
 const repairJobs = MakeEditable.createJobs({ prefix: "r_" });
 const repairNames = new Map();   // job → the file's name, for the words when it fails
 const REPAIR_WORDS = {
@@ -1300,7 +1300,7 @@ async function repairTool(args) {
     const entry = { id: "m_" + uid(), name, kind: "video", src: "/media/" + encodeURIComponent(name), duration: r.duration, preparation: r.preparation };
     Object.assign(entry, infoForEntry(await probeFile(r.file), entry));
     versionBeforeAgent(true);
-    // re-read: the project may have changed while it ran; re-checked just before the write (as fablecut_patch_project
+    // re-read: the project may have changed while it ran; re-checked just before the write (as montclip_patch_project
     // does), so an editor save that lands meanwhile is re-read and kept
     let proj, clips = 0, replaced = id;
     for (let attempt = 0; ; attempt++) {
@@ -1358,7 +1358,7 @@ async function proxyTool(args) {
     if (s.state === "failed") return `${m.id} "${m.name}": proxy FAILED — ${publicError(s.error)}`;
     return `${m.id} "${m.name}": no proxy${m.height ? ` (source ${m.width}×${m.height})` : ""}`;
   };
-  return list.map(line).join("\n") + (busy() ? "\nStill working — call fablecut_proxy again (without create) to check." : "");
+  return list.map(line).join("\n") + (busy() ? "\nStill working — call montclip_proxy again (without create) to check." : "");
 }
 async function exportTool(args) {
   if (!(await ensureUIServer())) throw new Error(`the editor server is not running and could not be started on port ${PORT}`);
@@ -1388,7 +1388,7 @@ async function exportTool(args) {
         const g = await apiJSON("GET", `/api/review/gate?start=${a}&end=${b}`);
         if (!(g.status === 200 && g.body && g.body.passed)) {
           const why = typeof args.bypassReason === "string" ? args.bypassReason.trim() : "";
-          if (why.length < 5) throw new Error(`this export is ${Math.round(b - a)} s long and has not passed a video check over its whole length (fablecut_review {action:"check"}, stretch by stretch, then check again with {action:"gate"}). If the owner told you to export it anyway, pass bypassReason with their instruction in a few words.`);
+          if (why.length < 5) throw new Error(`this export is ${Math.round(b - a)} s long and has not passed a video check over its whole length (montclip_review {action:"check"}, stretch by stretch, then check again with {action:"gate"}). If the owner told you to export it anyway, pass bypassReason with their instruction in a few words.`);
           await apiJSON("POST", "/api/review/bypass", { start: a, end: b });   // recorded: when and which stretch, not the words
           startNote += `Gate bypassed for ${Math.round(b - a)} s (recorded; the reason is not stored).
 `;
@@ -1408,7 +1408,7 @@ async function exportTool(args) {
   return startNote + describeExportJob(job);
 }
 
-/* ── Frames (fablecut_frame) ──
+/* ── Frames (montclip_frame) ──
    The tool is the only one that answers with an image, so it returns content
    blocks rather than a string. Text comes FIRST: it carries the coordinates of
    what is in the picture (src, timestamp, dimensions), which is the part an
@@ -1487,7 +1487,7 @@ Image ${res.imageSize.w}x${res.imageSize.h} px = the whole ${res.frame.w}x${res.
   const raw = String(args.path);
   const served = /^\/(media|library)\//i.test(raw);
   // A served src is resolved by the server against its own data dir, which may
-  // be somewhere this process cannot see (FABLECUT_DATA_DIR) — so let it decide
+  // be somewhere this process cannot see (MONTCLIP_DATA_DIR) — so let it decide
   // and report the 404. A filesystem path we can check ourselves is checked.
   if (!served && (!fs.existsSync(raw) || !fs.statSync(raw).isFile()))
     throw new Error("File not found: " + raw);
@@ -1558,7 +1558,7 @@ async function scopesTool(args) {
   return describeScopes(job);
 }
 
-/* ── Checking a stretch with the video bridge (fablecut_review; #321). The server does the work: /api/review/* ── */
+/* ── Checking a stretch with the video bridge (montclip_review; #321). The server does the work: /api/review/* ── */
 async function reviewTool(args) {
   const action = args.action || "check";
   if (!(await ensureUIServer())) throw new Error(`the editor server is not running and could not be started on port ${PORT}`);
@@ -1568,7 +1568,7 @@ async function reviewTool(args) {
     return r.body;
   };
   const q = (o) => Object.entries(o).filter(([, v]) => v != null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
-  const need = (k) => { if (args[k] == null) throw new Error(`fablecut_review ${action} needs ${k}`); return args[k]; };
+  const need = (k) => { if (args[k] == null) throw new Error(`montclip_review ${action} needs ${k}`); return args[k]; };
   const out = (o) => JSON.stringify(o, null, 2);
   switch (action) {
     case "check": case "prepare": {
@@ -1579,7 +1579,7 @@ async function reviewTool(args) {
         const s = await call("GET", "/api/review/status?" + q({ id: first.reviewId }));
         if (s.state === "done") return out(s.result);
         if (s.state === "failed" || s.state === "cancelled") return out({ reviewId: s.reviewId, status: "no_result", reason: s.reason || s.state.toUpperCase() });
-        if (Date.now() > limit) return out({ reviewId: s.reviewId, status: "pending", state: s.state, note: `still running; check again with fablecut_review {action:"status", id:"${s.reviewId}"} or stop it with {action:"cancel", id:"${s.reviewId}"}` });
+        if (Date.now() > limit) return out({ reviewId: s.reviewId, status: "pending", state: s.state, note: `still running; check again with montclip_review {action:"status", id:"${s.reviewId}"} or stop it with {action:"cancel", id:"${s.reviewId}"}` });
         await new Promise((r) => setTimeout(r, 1000));
       }
     }
@@ -1593,13 +1593,13 @@ async function reviewTool(args) {
     case "taste": return out(await call("GET", "/api/review/taste"));
     case "taste_add": return out(await call("POST", "/api/review/taste/add", { kind: need("kind"), aspect: args.aspect, text: need("text") }));
     case "taste_remove": return out(await call("POST", "/api/review/taste/remove", { id: need("id") }));
-    default: throw new Error(`fablecut_review: unknown action "${action}"`);
+    default: throw new Error(`montclip_review: unknown action "${action}"`);
   }
 }
 
-/* ── Tracking (fablecut_track): runs in the editor, which saves the result ── */
+/* ── Tracking (montclip_track): runs in the editor, which saves the result ── */
 async function trackTool(args) {
-  if (typeof args.clip !== "string") throw new Error("fablecut_track needs clip");
+  if (typeof args.clip !== "string") throw new Error("montclip_track needs clip");
   const proj = readProject(), c = proj.clips.find((x) => x.id === args.clip);
   if (!c) throw new Error("no clip " + args.clip);
   if (c.kind !== "video") throw new Error(`${c.id} is a ${c.kind} clip — tracking follows a video clip's picture`);
@@ -1616,7 +1616,7 @@ async function trackTool(args) {
   return ProjectOps.describeTrack(job.result || {});
 }
 
-/* fablecut_lyrics / fablecut_lyrics_apply (JJ, 2026-11-05; docs/decisions/2026-11-05-lyrics-align-agent-tool.md): the
+/* montclip_lyrics / montclip_lyrics_apply (JJ, 2026-11-05; docs/decisions/2026-11-05-lyrics-align-agent-tool.md): the
    pasted lyrics lined up with the transcript on this computer (lyrics-track.js), first as a proposal that changes nothing,
    then — only after the streamer agrees on the editor's card — on a new caption track, one undo step. Proposals are kept
    in analysis/lyrics-proposals/ (the newest 50), so the apply can come from another session. */
@@ -1630,7 +1630,7 @@ function lyricsReply(p, extra = {}) {
   const body = { ...extra, ...LT.forAgent(p) };
   if (!p.ok) body.code = p.code;
   body.message = lyricsMessage(LT.messageKey(p), p.ok ? { k: p.k, n: p.n, m: p.m } : {});
-  if (p.code === "OK") body.next = "Show the user the message and a few lines (never the whole lyrics), then call fablecut_lyrics_apply {proposalId} — the editor asks the user on a card before anything is placed.";
+  if (p.code === "OK") body.next = "Show the user the message and a few lines (never the whole lyrics), then call montclip_lyrics_apply {proposalId} — the editor asks the user on a card before anything is placed.";
   return JSON.stringify(body, null, 1);
 }
 async function lyricsTool(args) {
@@ -1683,12 +1683,12 @@ async function confirmUrlImport(url) {
 async function lyricsApplyTool(args) {
   const LT = require("../lyrics-track.js");
   const id = String(args.proposalId || "");
-  if (!/^ly_[a-z0-9]{6,40}$/.test(id)) throw new Error("proposalId must be the id fablecut_lyrics returned");
+  if (!/^ly_[a-z0-9]{6,40}$/.test(id)) throw new Error("proposalId must be the id montclip_lyrics returned");
   let p;
   try { p = JSON.parse(fs.readFileSync(path.join(LYRICS_DIR, id + ".json"), "utf8")); }
-  catch { throw new Error("no such proposal " + id + " — run fablecut_lyrics again"); }
+  catch { throw new Error("no such proposal " + id + " — run montclip_lyrics again"); }
   if (p.code !== "OK") return lyricsReply(p, { proposalId: id, applied: false });
-  if (LT.scopeSig(readProject(), p.clipIds) !== p.sig) throw new Error("the clips with the singing changed since this proposal (moved, trimmed or cut) — nothing placed; run fablecut_lyrics again");
+  if (LT.scopeSig(readProject(), p.clipIds) !== p.sig) throw new Error("the clips with the singing changed since this proposal (moved, trimmed or cut) — nothing placed; run montclip_lyrics again");
   if (!(await ensureUIServer())) throw new Error(`the editor server is not running and could not be started on port ${PORT}`);
   const r0 = await apiJSON("POST", "/api/lyrics/request", { proposal: p });
   if (r0.status !== 200) throw new Error(r0.body?.error || `lyrics request failed (${r0.status})`);
@@ -1737,47 +1737,47 @@ async function dispatchTool(name, args, opts = {}) {
 }
 async function runTool(name, args, attempt = 0) {
   switch (name) {
-    case "fablecut_track":
+    case "montclip_track":
       return trackTool(args);
-    case "fablecut_export":
+    case "montclip_export":
       return exportTool(args);
-    case "fablecut_scopes":
+    case "montclip_scopes":
       return scopesTool(args);
-    case "fablecut_review":
+    case "montclip_review":
       return reviewTool(args);
-    case "fablecut_frame":
+    case "montclip_frame":
       return frameTool(args);
-    case "fablecut_silence":
+    case "montclip_silence":
       return silenceTool(args);
-    case "fablecut_beats":
+    case "montclip_beats":
       return beatsTool(args);
-    case "fablecut_reframe":
+    case "montclip_reframe":
       return reframeTool(args);
-    case "fablecut_highlights":
+    case "montclip_highlights":
       return highlightsTool(args);
-    case "fablecut_songs":
+    case "montclip_songs":
       return songsTool(args);
-    case "fablecut_audio_track":
+    case "montclip_audio_track":
       return audioTrackTool(args);
-    case "fablecut_transcribe":
+    case "montclip_transcribe":
       return transcribeTool(args);
-    case "fablecut_lyrics":
+    case "montclip_lyrics":
       return lyricsTool(args);
-    case "fablecut_lyrics_apply":
+    case "montclip_lyrics_apply":
       return lyricsApplyTool(args);
-    case "fablecut_captions":
+    case "montclip_captions":
       return captionsTool(args);
-    case "fablecut_denoise":
+    case "montclip_denoise":
       return denoiseTool(args);
-    case "fablecut_repair_media":
+    case "montclip_repair_media":
       return repairTool(args);
-    case "fablecut_proxy":
+    case "montclip_proxy":
       return proxyTool(args);
-    case "fablecut_projects":
+    case "montclip_projects":
       return projectsTool(args);
-    case "fablecut_versions":
+    case "montclip_versions":
       return versionsTool(args);
-    case "fablecut_status": {
+    case "montclip_status": {
       const up = await ensureUIServer();
       backfillDurations({ wait: 0 });   // status only reports: the lengths are written when they are read
       const proj = readProject();
@@ -1811,12 +1811,12 @@ async function runTool(name, args, attempt = 0) {
       if (proj.delivery) {
         try {
           const { spec } = Delivery.normalize(proj.delivery, { presets: savedDeliveryPresets() });
-          encLine = `Export: project.delivery — ${spec.preset} · ${Delivery.describe(spec)} (fablecut_export uses it unless you pass profile or preset)`;
+          encLine = `Export: project.delivery — ${spec.preset} · ${Delivery.describe(spec)} (montclip_export uses it unless you pass profile or preset)`;
         } catch { }
       }
       if (Array.isArray(proj.outputs) && proj.outputs.length) {
         const on = proj.outputs.filter((o) => o.on !== false);
-        encLine += `\nBatch outputs (fablecut_export {outputs:true}): ${on.length} of ${proj.outputs.length} checked — ` +
+        encLine += `\nBatch outputs (montclip_export {outputs:true}): ${on.length} of ${proj.outputs.length} checked — ` +
           on.map((o) => Delivery.projectFilename(o, proj)).join(", ");
       }
       return [
@@ -1842,14 +1842,14 @@ async function runTool(name, args, attempt = 0) {
             if (!pj.peekActive()) return [];
             const { projects: all } = pj.list();
             const nv = createHistory({ projects: pj }).list(pj.peekActive()).versions.length;
-            return [`Projects: ${all.length} (fablecut_projects lists, opens and creates them; this one is ${pj.peekActive()}, with ${nv} saved version(s): fablecut_versions)`];
+            return [`Projects: ${all.length} (montclip_projects lists, opens and creates them; this one is ${pj.peekActive()}, with ${nv} saved version(s): montclip_versions)`];
           } catch { return []; }
         })(),
         `Project file: ${PROJECT_FILE}`,
-        `Tips: fablecut_docs (use \`section\`) for the schema · fablecut_get_project {compact:true} to see the timeline · fablecut_patch_project for edits (cheapest) · fablecut_encode_profiles for export presets.`,
+        `Tips: montclip_docs (use \`section\`) for the schema · montclip_get_project {compact:true} to see the timeline · montclip_patch_project for edits (cheapest) · montclip_encode_profiles for export presets.`,
       ].join("\n");
     }
-    case "fablecut_docs": {
+    case "montclip_docs": {
       const md = fs.readFileSync(path.join(ROOT, "CLAUDE.md"), "utf8");
       if (!args.section) return md;
       const q = args.section.toLowerCase();
@@ -1859,7 +1859,7 @@ async function runTool(name, args, attempt = 0) {
         `No '## ' section matches "${args.section}". Headings: ` +
         parts.filter((s) => s.startsWith("## ")).map((s) => s.slice(3, s.indexOf("\n"))).join(" · ");
     }
-    case "fablecut_get_project": {
+    case "montclip_get_project": {
       const filled = await backfillDurations();
       const doc = readProject();
       // read just now, maybe not saved yet (an open editor saves them a moment later): shown already
@@ -1871,11 +1871,11 @@ async function runTool(name, args, attempt = 0) {
         proxy: (m) => { const f = mediaFile(m.src); const p = f && findProxies(PROXIES_DIR, f)[0]; return p ? p.height : null; },
       });
     }
-    case "fablecut_patch_project": {
+    case "montclip_patch_project": {
       if (!Array.isArray(args.ops) || !args.ops.length) throw new Error("`ops` must be a non-empty array");
       const base = args.baseRevision;
       if (base != null && !Number.isInteger(base))
-        throw new Error("`baseRevision` must be an integer revision (from fablecut_get_project, fablecut_status or the last patch result)");
+        throw new Error("`baseRevision` must be an integer revision (from montclip_get_project, montclip_status or the last patch result)");
       // ops get filled in as they apply (auto ids …); a retry must start from the originals
       const ops = structuredClone(args.ops);
       const filled = base == null ? await backfillDurations() : null;   // with a baseRevision, a write here would itself be the conflict
@@ -1886,7 +1886,7 @@ async function runTool(name, args, attempt = 0) {
       const conflict = (rev) => new Error(
         `CONFLICT — not saved. project.json is at revision ${rev}, but this patch was based on ` +
         `revision ${base ?? readRev}: the project changed in between (the user probably edited in the UI). ` +
-        `Re-read the clips you touch (fablecut_get_project {compact:true}), then retry with baseRevision:${rev} — ` +
+        `Re-read the clips you touch (montclip_get_project {compact:true}), then retry with baseRevision:${rev} — ` +
         `or omit baseRevision to apply on top of the latest anyway.`);
       if (base != null && readRev !== base) throw conflict(readRev);
       const { notes, toSave } = ProjectOps.applyPatch(proj, ops, {
@@ -1911,7 +1911,7 @@ async function runTool(name, args, attempt = 0) {
       for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
       return `Patched (revision ${proj.revision}): ${notes.join(" ")}. Now ${proj.clips.length} clip(s), ${proj.media.length} media. UI hot-reloaded.${verWarn}`;
     }
-    case "fablecut_set_project": {
+    case "montclip_set_project": {
       const doc = args.project;
       if (!doc || typeof doc !== "object") throw new Error("`project` must be an object");
       if (!Array.isArray(doc.clips) || !Array.isArray(doc.media))
@@ -1931,7 +1931,7 @@ async function runTool(name, args, attempt = 0) {
           `CONFLICT — not saved. project.json is at revision ${curRev}, but this edit was based on ` +
           `revision ${revisionState.value ?? (doc.revision || 0)}: the project changed in between ` +
           `(the user probably tweaked something in the editor UI). ` +
-          `Call fablecut_get_project, re-apply your edit on top of the latest document, then save again. ` +
+          `Call montclip_get_project, re-apply your edit on top of the latest document, then save again. ` +
           `Pass force:true only if the user explicitly wants those changes discarded.`);
       }
       doc.revision = Math.max(curRev + 1, (doc.revision || 0));
@@ -1942,7 +1942,7 @@ async function runTool(name, args, attempt = 0) {
       revisionState.value = doc.revision;
       return `Saved (revision ${doc.revision}). ${doc.clips.length} clip(s). The editor UI (if open at ${BASE}) has hot-reloaded.${verWarn}`;
     }
-    case "fablecut_normalize_audio": {
+    case "montclip_normalize_audio": {
       const ids = Array.isArray(args.clipIds) ? args.clipIds.map(String) : [];
       if (!ids.length) throw new Error("`clipIds` must list at least one clip");
       const mode = args.mode === "peak" ? "peak" : "lufs";
@@ -1980,7 +1980,7 @@ async function runTool(name, args, attempt = 0) {
       }
       return `Normalize to ${target} ${mode === "peak" ? "dBFS peak" : "LUFS"}${changed ? ` (revision ${proj.revision})` : " — nothing changed"}:\n` + report.join("\n");
     }
-    case "fablecut_auto_duck": {
+    case "montclip_auto_duck": {
       const ids = Array.isArray(args.clipIds) ? args.clipIds.map(String) : [];
       if (!ids.length) throw new Error("`clipIds` must list the music clip(s) to duck");
       const amount = args.amount == null ? -12 : +args.amount;
@@ -2049,7 +2049,7 @@ async function runTool(name, args, attempt = 0) {
       const head = amount ? `Auto-duck under ${lanes.join(", ")} — ${regions.length} voice span${regions.length === 1 ? "" : "s"}` : "Ducking cleared";
       return `${head}${changed ? ` (revision ${proj.revision})` : " — nothing changed"}:\n` + report.join("\n");
     }
-    case "fablecut_analyze_reference": {
+    case "montclip_analyze_reference": {
       let src = args.path || "";
       let file = /^\/media\//i.test(src)
         ? path.join(MEDIA_DIR, decodeURIComponent(src.replace(/^\/media\//i, "")))
@@ -2077,7 +2077,7 @@ async function runTool(name, args, attempt = 0) {
       let musicNote = "Reference has no audio track — no music extracted.";
       if (bp.music) {
         bp.music.src = "/media/" + encodeURIComponent(bp.music.name);
-        // merge-safe append, same protocol as fablecut_import_media
+        // merge-safe append, same protocol as montclip_import_media
         const entry = {
           id: "m_" + uid(), name: bp.music.name, kind: "audio",
           src: bp.music.src, duration: bp.duration,
@@ -2097,10 +2097,10 @@ async function runTool(name, args, attempt = 0) {
         JSON.stringify(bp, null, 2));
       return JSON.stringify(bp, null, 2) + "\n\n" + [
         musicNote,
-        `REMAKE RECIPE: 1) set project width/height/fps to ${bp.width}x${bp.height} @ ${bp.fps} — 2) write beats[] into project markers — 3) extracted music on A1 — 4) one clip per shots[] entry at the same start/duration on V1 (hard cuts; footage energy should track each shot's energy value) — 5) biggest moment on drop (${bp.drop}s)${bp.bpm ? ` — tempo ${bp.bpm} BPM` : ""}. Full recipe: fablecut_docs → "Remake a reference video".`,
+        `REMAKE RECIPE: 1) set project width/height/fps to ${bp.width}x${bp.height} @ ${bp.fps} — 2) write beats[] into project markers — 3) extracted music on A1 — 4) one clip per shots[] entry at the same start/duration on V1 (hard cuts; footage energy should track each shot's energy value) — 5) biggest moment on drop (${bp.drop}s)${bp.bpm ? ` — tempo ${bp.bpm} BPM` : ""}. Full recipe: montclip_docs → "Remake a reference video".`,
       ].join("\n");
     }
-    case "fablecut_danmaku": {
+    case "montclip_danmaku": {
       const doc0 = readProject();
       const listText = (doc) => {
         const list = Danmaku.normalize(doc.danmaku, (doc.media || []).map((m) => m.id));
@@ -2131,7 +2131,7 @@ async function runTool(name, args, attempt = 0) {
       const sk = Object.entries(entry.skipped).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(", ");
       return `Imported ${entry.count} danmaku (${entry.format}) for ${mediaId} (revision ${proj.revision}).` + (sk ? ` Not kept: ${sk}.` : "");
     }
-    case "fablecut_import_media": {
+    case "montclip_import_media": {
       const src = args.path;
       if (!src) throw new Error("path is required");
       let target, kind;
@@ -2142,7 +2142,7 @@ async function runTool(name, args, attempt = 0) {
         if (refused) throw Object.assign(new Error(`${refused.code}: ${refused.error} Nothing was downloaded.`), { code: refused.code });
         // #375 (PG 6937788935): embedded in Cindy, the streamer says yes to this URL first, on her editor window
         if (UrlImportPolicy.confirmNeeded()) await confirmUrlImport(src);
-        const got = await downloadImportUrl(src, MEDIA_DIR, { allowLoopback: process.env.FABLECUT_TEST_IMPORT_ALLOW_PRIVATE === "1" });
+        const got = await downloadImportUrl(src, MEDIA_DIR, { allowLoopback: process.env.MONTCLIP_TEST_IMPORT_ALLOW_PRIVATE === "1" });
         target = got.target;
         kind = kindFromName(got.name);
         await maybeFaststart(target);
@@ -2193,7 +2193,7 @@ async function runTool(name, args, attempt = 0) {
       return `Imported → ${JSON.stringify(entry)}\n` +
         importNote(entry, probed) + audioTracksNote(entry);
     }
-    case "fablecut_encode_profiles": {
+    case "montclip_encode_profiles": {
       if (args.preset) {
         const saved = savedDeliveryPresets();
         const id = String(args.preset);
@@ -2259,7 +2259,7 @@ async function handle(msg) {
       if (isRequest) inFlight.set(id, ac);
       try {
         const out = await callTool(params.name, params.arguments || {}, { signal: ac.signal });
-        /* A tool may answer with ready-made content blocks (fablecut_frame
+        /* A tool may answer with ready-made content blocks (montclip_frame
            returns an image); everything else answers with a string. */
         const content = Array.isArray(out) ? out : [{ type: "text", text: String(out) }];
         send({ jsonrpc: "2.0", id, result: { content } });

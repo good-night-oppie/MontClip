@@ -41,7 +41,7 @@ function run(cmd, args, { binary = false } = {}) {
 
 /* ── ffprobe: container + stream facts ── */
 /* Rea (#152): kept per file version (path, size, modification time), so a truncated recording's packets are read
-   once, not on every fablecut_frame. */
+   once, not on every montclip_frame. */
 const probeCache = new Map();
 async function probe(file) {
   let key = null;
@@ -108,7 +108,7 @@ async function decodePCM(file) {
   return new Int16Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 2));
 }
 
-/* beats, BPM, energy curve and drop: beats.js, shared with the editor's Beats section and fablecut_beats */
+/* beats, BPM, energy curve and drop: beats.js, shared with the editor's Beats section and montclip_beats */
 function analyzeAudio(pcm) {
   return Beats.analyze(pcm, { scale: 1 / 32768 });
 }

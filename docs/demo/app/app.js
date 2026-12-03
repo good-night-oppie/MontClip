@@ -3646,7 +3646,7 @@ async function listenAudioTrack(m, track, btn) {
  *  else the streamer is offered 〔按这条轨重做字幕〕 (captionsEdited). */
 function setAudioTrack(m, track) {
   if (MediaLib.audioTrackOf(m) === track) return;
-  pushUndo(JSON.stringify({ clips: project.clips, markers: project.markers || [], comps: project.comps || [], media: project.media, seqClips: otherSequenceClips() }), { capability: "fablecut_audio_track", args: { mediaId: m.id, track } });
+  pushUndo(JSON.stringify({ clips: project.clips, markers: project.markers || [], comps: project.comps || [], media: project.media, seqClips: otherSequenceClips() }), { capability: "montclip_audio_track", args: { mediaId: m.id, track } });
   const hadSongs = !!(project.songs && project.songs[m.id]);
   if (track) m.audioTrack = track; else delete m.audioTrack;
   runtime.trackNotice = (runtime.trackNotice || []).filter((id) => id !== m.id);   // picked: the import notice has done its job
@@ -3677,7 +3677,7 @@ async function redoTrackAnalysisNow(m, track, hadSongs, still) {
     for (let i = 0; i < 7200 && still(); i++) {
       const g = await (await fetch(`/api/songs?src=${encodeURIComponent(m.src)}&track=${track}`)).json();
       if (g.state === "done") {
-        // songs the project kept (fablecut_songs) come back from the new track
+        // songs the project kept (montclip_songs) come back from the new track
         if (hadSongs && still() && typeof MontClipSongs !== "undefined") {
           project.songs = { ...(project.songs || {}), [m.id]: MontClipSongs.entry({ key: g.key, complete: g.complete, scanned: g.scanned, songs: g.songs }) };
           scheduleSave();
@@ -3934,7 +3934,7 @@ function pickFilesForRelink({ folder = false, accept = els.fileInput.accept } = 
 /* 〔帮我修好〕 (JJ, P3, 2026-11-05): the server writes a new MP4 beside the original (make-editable.js:
    a quick remux first, a re-encode only when that doesn't hold; the original is never touched), and it takes this
    entry's place — every clip, composition and sequence that used it — as one undo step. Progress and Cancel sit on the
-   file in the bin. The same swap as fablecut_repair_media's (MediaLib.swapMedia). */
+   file in the bin. The same swap as montclip_repair_media's (MediaLib.swapMedia). */
 const repairing = new Map();   // media id → {job, progress}
 async function repairMediaFile(m) {
   if (!m || repairing.has(m.id)) return;
@@ -10360,7 +10360,7 @@ function muteClipChain(chain) {
 }
 
 /* ── Normalize: measure what each clip feeds its gain stage over its source
-   window (loudness.js — same math as fablecut_normalize_audio) and set clip
+   window (loudness.js — same math as montclip_normalize_audio) and set clip
    gain to hit the target. Linked stems are measured together and share one
    gain, so a stereo pair stays balanced. Volume keyframes are left alone. ── */
 const NORMALIZE_TARGETS = [
@@ -10504,7 +10504,7 @@ async function denoiseClips(clips, level) {
 }
 /* ── Auto-duck: find where the voice tracks have sound (ducking.js) and
    write `duck` keyframes on the selected music clips — the same pipeline as
-   fablecut_auto_duck. The duck rides on top of volume, so the music's own
+   montclip_auto_duck. The duck rides on top of volume, so the music's own
    level and fades are left alone and a re-run simply replaces the dips. ── */
 const DUCK_KEY = "fablecut-duck-amount";
 function duckAmount() {
@@ -10550,7 +10550,7 @@ async function voiceRegions(voices, threshold, minLen, heard, { analysis = false
 
 /* ── Silence (silence.js): find the pauses in speech, mark them on the
    timeline, cut them out with Extract — the same spans and ops as
-   fablecut_silence. ── */
+   montclip_silence. ── */
 const SILENCE_KEY = "fablecut-silence";
 function silenceOptions() {
   try { return MontClipSilence.options(JSON.parse(localStorage.getItem(SILENCE_KEY) || "{}")); }
@@ -10637,7 +10637,7 @@ function cutSilences() {
    sherpa-onnx Paraformer zh after the silero VAD), kept per file by the server (analysis/transcripts/).
    The Transcript tab shows the timeline's words: click one to go there, select
    some and press Delete (or Cut) to extract them, find a phrase and cut every
-   time it is said — the same spans and extract ops as fablecut_transcribe. ── */
+   time it is said — the same spans and extract ops as montclip_transcribe. ── */
 const TRANSCRIBE_KEY = "fablecut-transcribe";
 const trState = { open: false, built: false, busy: null, sig: "", words: [], sel: null, anchor: null, drag: false, query: "", hits: [], now: -1 };
 const transcriptCache = new Map();   // audioKey (src, + "#a<track>" for another audio stream) → validated transcript | false (none) | Promise while asking the server
@@ -11325,7 +11325,7 @@ function transcriptTick() {
 /* ── Captions (captions.js): the transcript's words become caption clips — text
    clips with wordTimes, so karaoke / highlight / word pop follow the speech —
    on a video lane above the edit; subtitle files out and in. The same clips as
-   fablecut_captions. ── */
+   montclip_captions. ── */
 function addCaptionsFromTranscript(styleKey) {
   const C = MontClipCaptions;
   if (transcriptWordsSig() !== trState.wsig) renderTranscript(true);
@@ -12707,7 +12707,7 @@ function downloadCaptions(kind) {
   saveDownload(url, name, { kind: "captions", savedMsg: `Saved ${list.length} caption${list.length === 1 ? "" : "s"} as ${name}` });
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
-/* fablecut_transcribe: transcribe the job's files in this tab, save them, report. */
+/* montclip_transcribe: transcribe the job's files in this tab, save them, report. */
 async function runTranscribeJob(ticket, fail) {
   const spec = ticket.transcribe || {};
   if (typeof MontClipTranscribe === "undefined") return fail("the transcript module is missing — reload the editor");
@@ -12743,7 +12743,7 @@ function clearSilences() {
 
 /* ── Beats (beats.js): the music's tempo and beat grid, ticks on the timeline, and
    edits on it — mark, snap the cuts, re-cut a track. The same plan and ops as
-   fablecut_beats; here each action is one undo step. ── */
+   montclip_beats; here each action is one undo step. ── */
 const BEATS_KEY = "fablecut-beats";
 function beatsSettings() {
   let o = {};
@@ -14826,7 +14826,7 @@ function activeGrade(c, p, t) {
 }
 /** Where the clip's picture landed on the monitor (masks are drawn and
  *  dragged in its 0…1 space): canvas transform + the drawn rect. */
-/** fablecut_scopes matte: the clip's own picture as the compositor grades it,
+/** montclip_scopes matte: the clip's own picture as the compositor grades it,
  *  so the matte is measured alone (no other clips, adjustments or transforms). */
 function captureGradeInput(c, args) {
   const cap = runtime.gradeCapture;
@@ -16505,7 +16505,7 @@ function cutByMasks(c, layer, g, masks, W, H) {
     view.ready = true;
   }
 }
-/** fablecut_scopes mask: how much of the clip's own picture its masks keep
+/** montclip_scopes mask: how much of the clip's own picture its masks keep
  *  (rasterized alone, box-aligned) and how much of the frame the cut clip covers. */
 function measureMaskCoverage(cap, masks, g, layerCanvas, W, H) {
   const mean = (cv, w, h) => {
@@ -16625,7 +16625,7 @@ function seekFrame(el, t) {
 }
 /* ── Reframe (reframe.js): fit each full-frame shot to the canvas and key its position to keep
    the subject in view. The frames come from a private <video>, small, 5 a second — the same
-   samples, plan and keys as fablecut_reframe. One undo step. ── */
+   samples, plan and keys as montclip_reframe. One undo step. ── */
 const Reframe = self.MontClipReframe;
 const reframeRun = { busy: false, cancel: false, done: 0, of: 0 };
 /** RGB frames of clip c (SAMPLE_FPS across its window; one for a still), w×h each. With `onRgb`,
@@ -16764,7 +16764,7 @@ async function reframeClips(clips, { follow = true, smooth = 0.5 } = {}) {
 }
 /* ── Highlights: the best moments of the timeline's video, cut into a new sequence. The frames
    come from a private <video> (2 a second, small), the sound from the decoded file — the same
-   reading, scores and picks as fablecut_highlights. ── */
+   reading, scores and picks as montclip_highlights. ── */
 const Highlights = self.MontClipHighlights;
 const highlightRun = { busy: false, cancel: false };
 const HL_AUDIO_MAX_SECS = 30 * 60;
@@ -21891,7 +21891,7 @@ function onBatchListClick(e) {
   }
 }
 
-/* ── Agent-requested export (fablecut_export · POST /api/export/request) ──
+/* ── Agent-requested export (montclip_export · POST /api/export/request) ──
    The server hands a job to an open tab over SSE, or opens a headless one on
    ?exportJob=<id>. The first tab to claim it waits until it has loaded the
    revision the agent asked for, then runs Fast export with the job's range
@@ -22004,11 +22004,11 @@ async function runClaimedJob(ticket) {
     exportRangeForced = null;
   }
 }
-/* fablecut_track: follow a region of a clip in this tab, store the track,
+/* montclip_track: follow a region of a clip in this tab, store the track,
    optionally bake it into a mask or another clip, save, and report. */
-/* fablecut_lyrics_apply (JJ, 2026-11-05; docs/decisions/2026-11-05-lyrics-align-agent-tool.md): the agent's lyrics proposal
+/* montclip_lyrics_apply (JJ, 2026-11-05; docs/decisions/2026-11-05-lyrics-align-agent-tool.md): the agent's lyrics proposal
    (lyrics-track.js) is put on the timeline only when the streamer agrees on this card — 〔放到时间线上〕 / 〔先不用〕 under
-   「AI 想做这一步」. The host's permission mode is asked first (fablecut_lyrics_apply is undoable in capabilities.js): plan
+   「AI 想做这一步」. The host's permission mode is asked first (montclip_lyrics_apply is undoable in capabilities.js): plan
    mode only lists it, a refused step is refused; in every other mode the card is shown, because asking before changing
    is this feature's own rule. Agreed, the lines go on a NEW caption track — existing captions are not touched — the
    lines that didn't match grey (disabled) for her to drag, in one undo step. */
@@ -22043,14 +22043,14 @@ async function runLyricsJob(ticket, fail) {
   if (!LT) return fail("the lyrics module is missing — reload the editor");
   if (!p || p.code !== "OK" || !Array.isArray(p.lines)) return fail("not a lyrics proposal that can be placed");
   const changed = () => LT.scopeSig(projectJSON(), p.clipIds) !== p.sig;
-  if (changed()) return fail("the clips with the singing changed since the proposal (moved, trimmed or cut) — nothing placed; run fablecut_lyrics again");
+  if (changed()) return fail("the clips with the singing changed since the proposal (moved, trimmed or cut) — nothing placed; run montclip_lyrics again");
   if (!LT.newTrack(projectJSON())) return fail(`there are ${MAX_TRACKS_PER_KIND} video tracks already — no room for a new caption track`);
   const done = (result) => reportExportJob(ticket.id, { status: "done", result }, true);
   // the host's permission mode first (desktop only): plan mode lists the step, a refused step is refused. The step comes
   // from MCP, not from a chat, so it has the fixed session "mcp" (the card offers only once / deny, never 「都批准」)
   let d = null;
   if (window.montclipAgentPolicy) {
-    try { d = await window.montclipAgentPolicy.decide({ sessionId: "mcp", capability: "fablecut_lyrics_apply", target: { kind: "project", value: runtime.projectId } }); } catch { d = null; }
+    try { d = await window.montclipAgentPolicy.decide({ sessionId: "mcp", capability: "montclip_lyrics_apply", target: { kind: "project", value: runtime.projectId } }); } catch { d = null; }
     if (!d || !d.ok || d.action === "refuse") { toast(d && d.ok ? agentRefusalText(d) : uiText("own.ap-refused-mode")); return done({ applied: false, reason: "REFUSED" }); }
     if (d.action === "list") { toast(uiText("own.ap-listed")); return done({ applied: false, reason: "LISTED" }); }
   }
@@ -22065,13 +22065,13 @@ async function runLyricsJob(ticket, fail) {
   if (renderCancelled) return;
   if (answer !== "place") { toast(uiText("own.lt-not-placed")); return done({ applied: false, reason: "DECLINED" }); }
   // the CAS: nothing the proposal rests on changed while the card was open
-  if (changed()) { toast(uiText("own.ap-stale")); return fail("the clips with the singing changed while the card was open — nothing placed; run fablecut_lyrics again"); }
+  if (changed()) { toast(uiText("own.ap-stale")); return fail("the clips with the singing changed while the card was open — nothing placed; run montclip_lyrics again"); }
   const snap = undoSnapshot();
   const tr = addTimelineTrack("video");
   if (!tr) return fail("no room for a new caption track");
   const list = LT.clips(p, { track: tr.id, width: project.width, height: project.height, id: () => "c_" + uid() });
   project.clips.push(...list);
-  pushUndo(snap, { capability: "fablecut_lyrics_apply", args: { proposalId: p.id } });
+  pushUndo(snap, { capability: "montclip_lyrics_apply", args: { proposalId: p.id } });
   const depth = runtime.undo.length;
   state.dirtyTimeline = true; scheduleSave(); renderTranscript(true); renderInspector(); drawFrame();
   toastAction(uiText("own.lt-done"), uiText("own.as-undo"), () => { if (runtime.undo.length === depth) undo(); });
@@ -22213,7 +22213,7 @@ async function runTrackJob(ticket, fail) {
     fail("tracking failed: " + (err && err.message || err));
   }
 }
-/* fablecut_scopes: render one still exactly as export would (graded, all
+/* montclip_scopes: render one still exactly as export would (graded, all
    tracks), then measure it with color.js scopeStats. The user's playhead
    stays where it is. */
 async function renderStillAt(t) {
@@ -22311,7 +22311,7 @@ async function runScopesJob(ticket, fail) {
       else if (!kcap || kcap.coverage == null) mask.error = "the clip is not on screen at that time (or its masks are all off)";
       else Object.assign(mask, { masks: Mask.describe(clipMasks(kClip)), coverage: kcap.coverage, frameCoverage: kcap.frameCoverage });
     }
-    /* fablecut_frame {time} with no src: hand back the same graded still as a
+    /* montclip_frame {time} with no src: hand back the same graded still as a
        JPEG so the agent can see what it is measuring. toDataURL can throw on a
        canvas tainted by a cross-origin src — the numbers still stand. */
     let image = null;
@@ -25197,7 +25197,7 @@ async function onAgentReply(result){
  mcAgent.render();
 }
 /* The assistant's reframe (Deja, 2026-11-05): {"type":"reframe","aspect"} → a copy of the open sequence on that shape whose
-   shots follow the subject (reframe.js, as the editor's New sequence… and fablecut_reframe), opened. The streamer confirms
+   shots follow the subject (reframe.js, as the editor's New sequence… and montclip_reframe), opened. The streamer confirms
    it every time, in every mode (capabilities.js CONFIRM_EVERY_TIME). The footage is read first, with a progress line and
    〔取消〕 that stay on screen (Yolo too); nothing is made until it has all been read, so 〔取消〕, a failure or an edit
    meanwhile leave no half-made sequence. Then, at once: the copy is added and opened, the plans written to its clips, and

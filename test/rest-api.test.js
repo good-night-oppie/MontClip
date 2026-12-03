@@ -15,7 +15,7 @@ const { makeDataDir, readProject, seedProject, startServer, rawGet } = require("
 
 // None of these need live reload; on Windows, fs.watch on a short-name (8.3)
 // temp dir can abort the server mid-request.
-const NO_WATCH = { FABLECUT_NO_FS_WATCH: "1" };
+const NO_WATCH = { MONTCLIP_NO_FS_WATCH: "1" };
 
 const boot = async (t, project) => {
   const dir = makeDataDir(t, project);
@@ -156,11 +156,11 @@ test("POST /api/import-url downloads into media and returns a same-origin src", 
   t.after(() => fixture.server.close());
   const { base } = await startServer(t, dir, {
     // HTTP to 127.0.0.1 only — LAN / metadata stay blocked (see SECURITY.md).
-    FABLECUT_TEST_IMPORT_ALLOW_PRIVATE: "1",
+    MONTCLIP_TEST_IMPORT_ALLOW_PRIVATE: "1",
     // libuv fs.watch on Windows aborts the process when a file is created under
     // a Temp data dir (uv assertion in fs-event.c). This test only needs the
     // HTTP handler to finish writing the file.
-    FABLECUT_NO_FS_WATCH: "1",
+    MONTCLIP_NO_FS_WATCH: "1",
   });
   const res = await fetch(base + "/api/import-url", {
     method: "POST", headers: { "Content-Type": "application/json" },

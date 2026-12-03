@@ -18,7 +18,7 @@ const HELPERS = path.join(__dirname, "helpers.js");
 
 const STAND_IN_SERVER = String.raw`"use strict";
 const http = require("node:http"), fs = require("node:fs"), path = require("node:path"), { spawn } = require("node:child_process");
-const dir = process.env.FABLECUT_DATA_DIR, bin = path.join(dir, "bin");
+const dir = process.env.MONTCLIP_DATA_DIR, bin = path.join(dir, "bin");
 fs.mkdirSync(bin, { recursive: true });
 // a long-running program started from a file inside the data folder (server.js starting the ffmpeg.exe a user chose)
 const [src, args] = process.platform === "win32"

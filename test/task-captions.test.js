@@ -5,8 +5,8 @@ const path = require('node:path');
 const { makeDataDir, readProject } = require('./helpers');
 test('MC-12: actual captions tool replay after process exit creates only one revision and caption', t => {
   const dir = makeDataDir(t);
-  const script = `const m=require('./server/mcp-server'); (async()=>{ const r=await m.callTool('fablecut_captions', {import:'1\\n00:00:00,000 --> 00:00:01,000\\nhello',replace:false,idempotency_key:'one',wait_ms:1000}); console.log(r); })().catch(e=>{console.error(e);process.exitCode=1});`;
-  const run = () => JSON.parse(execFileSync(process.execPath, ['-e', script], { cwd: path.join(__dirname, '..'), encoding: 'utf8', env: { ...process.env, FABLECUT_DATA_DIR: dir } }));
+  const script = `const m=require('./server/mcp-server'); (async()=>{ const r=await m.callTool('montclip_captions', {import:'1\\n00:00:00,000 --> 00:00:01,000\\nhello',replace:false,idempotency_key:'one',wait_ms:1000}); console.log(r); })().catch(e=>{console.error(e);process.exitCode=1});`;
+  const run = () => JSON.parse(execFileSync(process.execPath, ['-e', script], { cwd: path.join(__dirname, '..'), encoding: 'utf8', env: { ...process.env, MONTCLIP_DATA_DIR: dir } }));
   const first = run(), again = run();
   a.equal(first.status, 'complete'); a.deepEqual(again, first);
   a.equal(readProject(dir).revision, 2);
@@ -21,14 +21,14 @@ test('MC-04: a completed task in A cannot authorize a stale full-document edit i
     (async()=>{
       const origin=p.activeId(); p.create({name:'B'});
       const old=p.readRoot(); old.revision=2; fs.writeFileSync(paths.PROJECT_FILE,JSON.stringify(old));
-      await m.callTool('fablecut_get_project',{});
+      await m.callTool('montclip_get_project',{});
       fs.writeFileSync(paths.PROJECT_FILE,JSON.stringify({...old,revision:3,name:'B updated'}));
-      const r=JSON.parse(await m.callTool('fablecut_captions',{import:'1\\n00:00:00,000 --> 00:00:01,000\\nhello',idempotency_key:'background-a',wait_ms:1000},{project:origin}));
+      const r=JSON.parse(await m.callTool('montclip_captions',{import:'1\\n00:00:00,000 --> 00:00:01,000\\nhello',idempotency_key:'background-a',wait_ms:1000},{project:origin}));
       a.equal(r.status,'complete',r.error);
-      await a.rejects(m.callTool('fablecut_set_project',{project:old}),/CONFLICT/);
+      await a.rejects(m.callTool('montclip_set_project',{project:old}),/CONFLICT/);
       a.equal(p.readRoot().name,'B updated');
     })().catch(e=>{console.error(e);process.exitCode=1});`;
-  execFileSync(process.execPath, ['-e', script], { cwd: path.join(__dirname, '..'), encoding: 'utf8', env: { ...process.env, FABLECUT_DATA_DIR: dir } });
+  execFileSync(process.execPath, ['-e', script], { cwd: path.join(__dirname, '..'), encoding: 'utf8', env: { ...process.env, MONTCLIP_DATA_DIR: dir } });
 });
 
 test('MC-12: crash after caption mutation but before receipt commit never repeats the mutation', t => {
@@ -39,9 +39,9 @@ test('MC-12: crash after caption mutation but before receipt commit never repeat
       if(process.env.CRASH_RECEIPT==='1' && String(to).includes('tool-tasks') && JSON.parse(fs.readFileSync(from,'utf8')).status==='complete') process.exit(17);
       return rename.apply(this,arguments);
     };
-    m.callTool('fablecut_captions',{import:'1\\n00:00:00,000 --> 00:00:01,000\\nkept',replace:false,idempotency_key:'crash',wait_ms:1000}).then(console.log);`;
+    m.callTool('montclip_captions',{import:'1\\n00:00:00,000 --> 00:00:01,000\\nkept',replace:false,idempotency_key:'crash',wait_ms:1000}).then(console.log);`;
   const run = crash => require('node:child_process').spawnSync(process.execPath, ['-e', script], {
-    cwd: path.join(__dirname, '..'), encoding: 'utf8', env: { ...process.env, FABLECUT_DATA_DIR: dir, CRASH_RECEIPT: crash ? '1' : '0' },
+    cwd: path.join(__dirname, '..'), encoding: 'utf8', env: { ...process.env, MONTCLIP_DATA_DIR: dir, CRASH_RECEIPT: crash ? '1' : '0' },
   });
   a.equal(run(true).status, 17);
   a.equal(readProject(dir).revision, 2);

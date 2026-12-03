@@ -7,7 +7,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path");
 const { makeDataDir, startServer } = require("./helpers");
 
-const NO_WATCH = { FABLECUT_NO_FS_WATCH: "1" };
+const NO_WATCH = { MONTCLIP_NO_FS_WATCH: "1" };
 const get = async (base, p, headers) => { const r = await fetch(base + p, headers ? { headers } : undefined); const body = Buffer.from(await r.arrayBuffer()); return { r, body }; };
 
 test("the editor page has a script policy in browser mode: own scripts only, no inline script, no eval, nothing from other sites but fonts and MediaPipe", async (t) => {

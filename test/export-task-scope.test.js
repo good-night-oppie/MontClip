@@ -111,8 +111,8 @@ async function embedded(t) {
   const dir = makeDataDir(t);
   const child = spawn(process.execPath, [path.join(ROOT, "server/server.js")], {
     cwd: ROOT, stdio: "ignore",
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", FABLECUT_DATA_DIR: dir, FABLECUT_NO_FS_WATCH: "1",
-      FABLECUT_CHROME: path.join(dir, "no-such-browser"), MONTCLIP_DESKTOP: "", MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: token },
+    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_FS_WATCH: "1",
+      MONTCLIP_CHROME: path.join(dir, "no-such-browser"), MONTCLIP_DESKTOP: "", MONTCLIP_HOST: "cindy", MONTCLIP_EMBED_TOKEN: token },
   });
   const exited = new Promise((r) => child.on("exit", r));
   stop = async () => { endTree(child); await exited; };
@@ -221,7 +221,7 @@ test("opening another project mid-export ends the job with EXPORT_PROJECT_CHANGE
 
 test("standalone (not embedded): a body session is not taken either; the job still names the open project", { skip }, async (t) => {
   const dir = makeDataDir(t);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   const { active } = await projects(base, {});
   await tab(t, base, {});
   const r = await call(base, "/api/export/request", { where: "tab", session: "task-B" });

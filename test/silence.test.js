@@ -1,5 +1,5 @@
 /* silence.js — the spans the inspector's Silence section and
-   fablecut_silence cut: gaps between sound inside the clips, padding kept
+   montclip_silence cut: gaps between sound inside the clips, padding kept
    beside speech, whole frames, and the extract ops that remove them. */
 "use strict";
 const test = require("node:test");

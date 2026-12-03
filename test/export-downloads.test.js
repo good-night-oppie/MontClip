@@ -111,7 +111,7 @@ test('saving onto the copy itself, or a blob download, removes nothing', async (
 
 test('main.js: the page names its export before the download, the server is asked, and the page hears the outcome', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'desktop', 'main.js'), 'utf8');
-  a.match(main, /require\("\.\/export-downloads"\)\.attach\(item, \{ origin, exportsDir: path\.join\(env\.FABLECUT_DATA_DIR, "exports"\), language: languageOf\(settings\.get\(\)\), downloadsDir: app\.getPath\("downloads"\),/);
+  a.match(main, /require\("\.\/export-downloads"\)\.attach\(item, \{ origin, exportsDir: path\.join\(env\.MONTCLIP_DATA_DIR, "exports"\), language: languageOf\(settings\.get\(\)\), downloadsDir: app\.getPath\("downloads"\),/);
   a.match(main, /take: \(n\) => expectedExports\.delete\(n\)/, 'one expectation per export, used up by its download');
   a.match(main, /busy: exportDownloads,/, 'one download of an export at a time');
   a.match(main, /if \(!require\("\.\/export-downloads"\)\.attach\(item, \{/, 'a refused download is cancelled');

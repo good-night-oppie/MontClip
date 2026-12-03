@@ -98,7 +98,7 @@ test("the busy refusal names the job, its kind and the exact cancel call", () =>
     assert.equal(e.errorCode, "JOB_BUSY");
     assert.deepEqual({ id: e.busy.id, kind: e.busy.kind, status: e.busy.status }, { id: busy.id, kind: "scopes", status: "pending" });
     assert.match(e.message, /still pending/, "the old wording stays, for callers that match it");
-    assert.ok(e.message.includes(`fablecut_export {cancel:"${busy.id}"}`), e.message);
+    assert.ok(e.message.includes(`montclip_export {cancel:"${busy.id}"}`), e.message);
     assert.ok(e.message.includes(`POST /api/export/job/cancel?id=${busy.id}`), e.message);
     assert.ok(!/[一-鿿]/.test(e.message), "English for agents and logs");
   } finally { q.done(); }
@@ -163,7 +163,7 @@ async function until(fn, ms = 10_000) {
 }
 async function boot(t) {
   const dir = makeDataDir(t, seedProject({ revision: 3 }));
-  const srv = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1", FABLECUT_CHROME: path.join(dir, "no-such-browser") });
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1", MONTCLIP_CHROME: path.join(dir, "no-such-browser") });
   const tab = fakeTab(t, srv.base);
   await tab.connected();
   return { dir, tab, ...srv };
@@ -182,14 +182,14 @@ test("the server's 409 carries the code, the busy job and the cancel hint", asyn
     assert.equal(r.body.busy.id, ticket.id);
     assert.equal(r.body.busy.kind, "scopes");
     assert.equal(r.body.busy.status, "running");
-    assert.ok(r.body.error.includes(`fablecut_export {cancel:"${ticket.id}"}`), r.body.error);
+    assert.ok(r.body.error.includes(`montclip_export {cancel:"${ticket.id}"}`), r.body.error);
   }
   assert.equal((await post(base, "/api/export/job/cancel?id=" + ticket.id)).body.status, "cancelled", "the hint works");
   assert.equal((await post(base, "/api/scopes/request", { where: "tab" })).status, 200, "and the slot is free");
 });
 
 async function mcpOn(t, dir, port) {
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(port), FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });   // id 1; the next request is id 2
   return mcp;
 }
@@ -197,7 +197,7 @@ async function mcpOn(t, dir, port) {
 test("a scopes reading whose MCP wait times out is cancelled", async (t) => {
   const { dir, base, port, tab } = await boot(t);
   const mcp = await mcpOn(t, dir, port);
-  const call = mcp.callTool("fablecut_scopes", { time: 1, timeout: 1 });
+  const call = mcp.callTool("montclip_scopes", { time: 1, timeout: 1 });
   const ticket = await tab.next();
   await post(base, "/api/export/job/claim?id=" + ticket.id);   // the tab takes it and goes quiet
   const res = await call;
@@ -206,7 +206,7 @@ test("a scopes reading whose MCP wait times out is cancelled", async (t) => {
   assert.equal((await getJob(base, ticket.id)).status, "cancelled");
 });
 
-for (const [tool, args] of [["fablecut_scopes", { time: 1 }], ["fablecut_frame", { time: 1 }]]) {
+for (const [tool, args] of [["montclip_scopes", { time: 1 }], ["montclip_frame", { time: 1 }]]) {
   test(`the caller cancelling ${tool} cancels its job`, async (t) => {
     const { dir, base, port, tab } = await boot(t);
     const mcp = await mcpOn(t, dir, port);
@@ -226,10 +226,10 @@ for (const [tool, args] of [["fablecut_scopes", { time: 1 }], ["fablecut_frame",
    file runs in its own process, so the module may be loaded here pointed at this test's server. */
 test("a host giving up on callTool (its AbortSignal) cancels the job, and a later export is accepted", async (t) => {
   const { dir, base, port, tab } = await boot(t);
-  Object.assign(process.env, { FABLECUT_PORT: String(port), FABLECUT_DATA_DIR: dir, FABLECUT_NO_AUTOSTART: "1" });
+  Object.assign(process.env, { MONTCLIP_PORT: String(port), MONTCLIP_DATA_DIR: dir, MONTCLIP_NO_AUTOSTART: "1" });
   const { callTool } = require("../server/mcp-server.js");
   const ac = new AbortController();
-  const call = callTool("fablecut_frame", { time: 1 }, { signal: ac.signal }).then(() => null, (e) => e);
+  const call = callTool("montclip_frame", { time: 1 }, { signal: ac.signal }).then(() => null, (e) => e);
   const ticket = await tab.next();
   await post(base, "/api/export/job/claim?id=" + ticket.id);
   ac.abort();

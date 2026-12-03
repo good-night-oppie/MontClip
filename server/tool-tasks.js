@@ -27,7 +27,16 @@ function createToolTasks({ dir, dataDir = path.resolve(dir, '../..') }) {
   async function call({ scope, name, args, key, taskId, wait_ms = 6000, waitForCompletion = false }, run) {
     if (key != null && (typeof key !== 'string' || !key.length || key.length > 256)) throw new Error('idempotency_key must be 1–256 characters');
     const fingerprint = hash(canonical(args));
-    const id = taskId || 't_' + hash(canonical([scope, name, key || fingerprint]));
+    // Keep the original claim namespace across upgrades, including concurrent old/new owners.
+    const receiptName = name.replace(/^montclip_/, 'fablecut_'); // fablecut-keep: durable receipt identity only
+    const claimId = tool => 't_' + hash(canonical([scope, tool, key || fingerprint]));
+    let id = taskId || claimId(receiptName);
+    if (!taskId && receiptName !== name) {
+      // Pre-release builds also issued claims using the renamed tool.
+      const renamedId = claimId(name);
+      try { fs.statSync(path.join(dir, renamedId + '.json')); id = renamedId; }
+      catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
     if (!/^t_[a-f0-9]{64}$/.test(id)) throw new Error('invalid taskId');
     let entry = live.get(id), record = entry?.record;
     if (!record) {
@@ -35,7 +44,7 @@ function createToolTasks({ dir, dataDir = path.resolve(dir, '../..') }) {
       catch (e) { if (e.code !== 'ENOENT') throw e; }
     }
     if (record) {
-      if (record.scope !== scope || record.name !== name) throw new Error('task scope does not match');
+      if (record.scope !== scope || (record.name !== name && record.name !== receiptName)) throw new Error('task scope does not match');
       if (!taskId && record.fingerprint !== fingerprint) throw new Error('idempotency key already used with different arguments');
       if (record.privacyVersion !== 1) {
         // Old successful envelopes can contain warnings too. Scrub before any replay,
@@ -97,7 +106,7 @@ function createToolTasks({ dir, dataDir = path.resolve(dir, '../..') }) {
       try { await Promise.race([entry.finished, new Promise(r => { timer = setTimeout(r, wait); })]); }
       finally { clearTimeout(timer); }
     }
-    return view(record);
+    return { ...view(record), name };
   }
   return { call };
 }

@@ -21,7 +21,7 @@ test('GET /api/signals/loudness streams one file once and answers dBFS per 0.5 s
   const dir = makeDataDir(t);
   fs.mkdirSync(path.join(dir, 'media'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'media', '合成 响度.wav'), wav(20, [[10, 14]]));
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1' });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
   const get = async () => (await fetch(base + '/api/signals/loudness?src=' + encodeURIComponent('/media/合成 响度.wav'))).json();
   const r = await get();
   a.equal(r.step, 0.5);

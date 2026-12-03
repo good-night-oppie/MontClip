@@ -34,7 +34,7 @@ test('server: /api/audio-window decodes only the asked part, sample-accurately, 
   execFileSync(FF.path('ffmpeg'), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=30:d=10',
     '-f', 'lavfi', '-i', "aevalsrc='if(gte(t,5),0.5*sin(2*PI*1000*t),0)|0':s=48000:d=10",
     '-c:v', 'mpeg4', '-c:a', 'pcm_s16le', '-shortest', path.join(dir, 'media', 'beep.mov')]);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1' });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
   const r = await fetch(base + '/api/audio-window?src=/media/beep.mov&from=4&to=6');
   a.equal(r.status, 200, await r.clone().text()); a.match(r.headers.get('content-type'), /audio\/wav/);
   const w = readWav(Buffer.from(await r.arrayBuffer()));
@@ -136,7 +136,7 @@ test('server: audio starting 80 ms late lands on the container clock, from 0 and
   const make = (name, vcodec, acodec) => execFileSync(FF.path('ffmpeg'), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=30:d=10',
     '-itsoffset', '0.08', '-f', 'lavfi', '-i', beep, '-map', '0:v', '-map', '1:a', '-c:v', vcodec, '-c:a', acodec, path.join(dir, 'media', name)]);
   make('late.flv', 'flv', 'aac'); make('late.mkv', 'mpeg4', 'flac');
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1' });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
   for (const name of ['late.flv', 'late.mkv']) for (const [from, to] of [[0, 10], [4, 6]]) {
     const r = await fetch(`${base}/api/audio-window?src=/media/${name}&from=${from}&to=${to}`);
     a.equal(r.status, 200, name);
@@ -176,7 +176,7 @@ test('server: a short and a long FLV with audio 80 ms late put the beep at the s
     '-itsoffset', '0.08', '-f', 'lavfi', '-i', `aevalsrc='${beeps.map((b) => `gte(t,${b})*lt(t,${b + 0.2})`).join('+')}*0.5*sin(2*PI*1000*t)|0':s=48000:d=${d}`,
     '-map', '0:v', '-map', '1:a', '-c:v', 'flv', '-c:a', 'aac', path.join(dir, 'media', name)]);
   make('short.flv', 10, [5]); make('long.flv', 600, [5, 595]);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1' });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
   const beepAt = async (name, from, to) => {
     const r = await fetch(`${base}/api/audio-window?src=/media/${name}&from=${from}&to=${to}`);
     a.equal(r.status, 200, name);
@@ -222,7 +222,7 @@ test('server: audio 59 / 80 ms late, clip from 0 s, 0.3 s or mid-file — the wi
     const j = JSON.parse(execFileSync(FF.path('ffprobe'), ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=start_time', '-of', 'json', path.join(media, f)], { encoding: 'utf8' }));
     return +j.streams[0].start_time;
   };
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1' });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
   const PAD = 0.5, fromFor = (m0) => Math.max(0, Math.floor((m0 - PAD) * 1000) / 1000);   // app.js exportAudioSource
   a.match(app, /const AUDIO_WINDOW_PAD = 0\.5;/); a.match(app, /const from = Math\.max\(0, Math\.floor\(\(m0 - AUDIO_WINDOW_PAD\) \* 1000\) \/ 1000\)/);
   a.match(app, /return \{ buf, at: from, m0, m1 \};/, 'the page plays sample 0 of the window at container time `from`');
@@ -257,7 +257,7 @@ test('server: a timestamp gap in the audio leaves the sound after it on time (±
   const gaps = [0.05, 0.1, 0.5];
   for (const g of gaps) execFileSync(FF.path('ffmpeg'), ['-v', 'error', '-y', '-f', 'lavfi', '-i', tone,
     '-af', `asetpts='PTS+if(gte(T,6),${g}/TB,0)'`, '-c:a', 'pcm_s16le', path.join(media, `gap${g}.mkv`)]);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1' });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
   const seen = [];
   for (const g of gaps) {
     const from = 2, to = 12;
@@ -292,7 +292,7 @@ test('server: a window from 0, from 0.3, from 2.9 or the whole file puts the sam
     ['mp3-late55.flv', 0, 0.055, 'flv', 'libmp3lame'], ['aac-late500.mkv', 0, 0.5, 'mpeg4', 'aac'], ['aac-late500.mp4', 0, 0.5, 'mpeg4', 'aac'],
     ['aac0.mkv', 0, 0, 'mpeg4', 'aac']];
   for (const s of samples) make(...s);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: '1' });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
   const beepNear = async (name, from, to, want) => {
     const r = await fetch(`${base}/api/audio-window?src=/media/${name}&from=${from}&to=${to}`);
     a.equal(r.status, 200, name);

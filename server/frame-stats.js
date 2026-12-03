@@ -1,14 +1,14 @@
 /* ═══════════════════════════════════════════════════════════════════════════
    Frame statistics — describe a frame in words, for anyone who can't see it.
 
-   `fablecut_frame` hands a multimodal model an actual image, which is the point.
+   `montclip_frame` hands a multimodal model an actual image, which is the point.
    But not every MCP client, and not every model behind it, can read one: a
    text-only agent gets the coordinates of the picture and nothing else, so it
    learns nothing about the footage it was asked to judge.
 
    This closes that gap with measurements instead of pixels — brightness, the
    dominant colours, and how much a moment differs from the one before it — the
-   same numbers `fablecut_scopes` reports for the composed picture, applied to a
+   same numbers `montclip_scopes` reports for the composed picture, applied to a
    source frame. Deliberately NOT a caption: no zero-dependency way to describe
    what is in the picture honestly. What it gives instead is enough to rank and
    route footage ("bright outdoor, high motion, dominant green") without a
@@ -19,7 +19,7 @@
 "use strict";
 
 /* Rec. 709 luma weights — the same coefficients the browser uses, so a number
-   here means the same thing as a number from fablecut_scopes. */
+   here means the same thing as a number from montclip_scopes. */
 /* Every luma field below is 0–1, rounded to 3 decimals — the same convention
    as color.js scopeStats, so the two readings can sit side by side without a
    conversion nobody remembers to do. */

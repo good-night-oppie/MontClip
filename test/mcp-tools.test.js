@@ -1,6 +1,6 @@
 /* MCP tool semantics: the editing contract agents actually drive — patch ops,
    validation, and the optimistic-concurrency rules documented in CLAUDE.md.
-   fablecut_status is deliberately not exercised: it spawns the editor server as
+   montclip_status is deliberately not exercised: it spawns the editor server as
    a side effect, which is covered directly in rest-api.test.js instead. */
 "use strict";
 const test = require("node:test");
@@ -16,12 +16,12 @@ const boot = async (t, project) => {
   return { dir, mcp };
 };
 
-test("fablecut_docs returns the manual, and can slice it by section", async (t) => {
+test("montclip_docs returns the manual, and can slice it by section", async (t) => {
   const { mcp } = await boot(t);
-  const full = await mcp.callTool("fablecut_docs");
+  const full = await mcp.callTool("montclip_docs");
   assert.match(full.text, /# MontClip/);
 
-  const section = await mcp.callTool("fablecut_docs", { section: "schema" });
+  const section = await mcp.callTool("montclip_docs", { section: "schema" });
   assert.ok(section.text.length < full.text.length, "a section must be smaller than the manual");
   assert.match(section.text, /^## /, "a section slice starts at its heading");
   assert.match(section.text, /props reference/i);
@@ -29,35 +29,35 @@ test("fablecut_docs returns the manual, and can slice it by section", async (t) 
   // Every section name the manual advertises as an example must resolve —
   // only `## ` headings are searched, so a `###`-only example is a dead end.
   for (const name of ["schema", "Recipes", "Remake", "Export", "REST API"]) {
-    const hit = await mcp.callTool("fablecut_docs", { section: name });
+    const hit = await mcp.callTool("montclip_docs", { section: name });
     assert.match(hit.text, /^## /, `the manual advertises section "${name}" but it matches nothing`);
   }
 
   // An unmatched section is a helpful listing, not an error or a crash.
-  const miss = await mcp.callTool("fablecut_docs", { section: "no-such-section" });
+  const miss = await mcp.callTool("montclip_docs", { section: "no-such-section" });
   assert.equal(miss.isError, false);
   assert.match(miss.text, /No '## ' section matches/);
 });
 
-test("fablecut_get_project returns the document, and compact hides default props", async (t) => {
+test("montclip_get_project returns the document, and compact hides default props", async (t) => {
   const project = seedProject();
   // Defaults the UI persists on every clip; the compact view should drop them.
   project.clips[0].props = { scale: 1, opacity: 1, volume: 1, filterPreset: "noir" };
   const { mcp } = await boot(t, project);
 
-  const full = JSON.parse((await mcp.callTool("fablecut_get_project")).text);
+  const full = JSON.parse((await mcp.callTool("montclip_get_project")).text);
   assert.equal(full.revision, 1);
   assert.equal(full.clips[0].props.scale, 1, "the full document keeps every prop");
 
-  const { text } = await mcp.callTool("fablecut_get_project", { compact: true });
+  const { text } = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(text, /c_a V1 0s\+5s video/, "compact lists the clip");
   assert.match(text, /filterPreset/, "a non-default prop must survive");
   assert.doesNotMatch(text, /"scale"/, "default-valued props must be hidden");
 });
 
-test("fablecut_patch_project applies a batch atomically and bumps the revision once", async (t) => {
+test("montclip_patch_project applies a batch atomically and bumps the revision once", async (t) => {
   const { dir, mcp } = await boot(t);
-  const { text, isError } = await mcp.callTool("fablecut_patch_project", {
+  const { text, isError } = await mcp.callTool("montclip_patch_project", {
     ops: [
       { op: "addMedia", media: { id: "m_b", kind: "audio", src: "/library/sfx/whoosh.mp3" } },
       { op: "addClip", clip: { id: "c_b", mediaId: "m_b", kind: "audio", track: "A1", start: 2, duration: 3 } },
@@ -82,7 +82,7 @@ test("updateClip merges into props, and null deletes a key", async (t) => {
   project.clips[0].props = { filterPreset: "noir", scale: 2 };
   const { dir, mcp } = await boot(t, project);
 
-  await mcp.callTool("fablecut_patch_project", {
+  await mcp.callTool("montclip_patch_project", {
     ops: [{ op: "updateClip", id: "c_a", set: { props: { opacity: 0.5, filterPreset: null } } }],
   });
   const props = readProject(dir).clips[0].props;
@@ -107,11 +107,11 @@ test("patch ops reject edits that would corrupt the timeline", async (t) => {
     [{ op: "frobnicate" }, /Unknown op/i],
   ];
   for (const [op, expected] of cases) {
-    const { text, isError } = await mcp.callTool("fablecut_patch_project", { ops: [op] });
+    const { text, isError } = await mcp.callTool("montclip_patch_project", { ops: [op] });
     assert.ok(isError, `${op.op} should have been rejected, got: ${text}`);
     assert.match(text, expected);
   }
-  const empty = await mcp.callTool("fablecut_patch_project", { ops: [] });
+  const empty = await mcp.callTool("montclip_patch_project", { ops: [] });
   assert.ok(empty.isError, "an empty op list is a mistake, not a no-op");
 
   // Nothing above may have touched the document.
@@ -141,7 +141,7 @@ test("patch refuses to change locked clips and tracks unless forced", async (t) 
     [{ op: "addClip", clip: { mediaId: "m_m", kind: "audio", track: "A3", start: 12, duration: 2 } }, /track A3 is locked/],
   ];
   for (const [op, expected] of refused) {
-    const { text, isError } = await mcp.callTool("fablecut_patch_project", { ops: [op] });
+    const { text, isError } = await mcp.callTool("montclip_patch_project", { ops: [op] });
     assert.ok(isError, `${op.op} on locked material should be refused, got: ${text}`);
     assert.match(text, expected);
     assert.match(text, /force:true/, "the error must say how to override");
@@ -149,8 +149,8 @@ test("patch refuses to change locked clips and tracks unless forced", async (t) 
   assert.deepEqual(readProject(dir), project, "refused patches must not write");
 
   // Moving an unlocked clip onto a locked track is refused too.
-  await mcp.callTool("fablecut_patch_project", { ops: [{ op: "setProject", set: { lockedTracks: ["A3", "V2"] } }] });
-  const move = await mcp.callTool("fablecut_patch_project", {
+  await mcp.callTool("montclip_patch_project", { ops: [{ op: "setProject", set: { lockedTracks: ["A3", "V2"] } }] });
+  const move = await mcp.callTool("montclip_patch_project", {
     ops: [{ op: "addClip", clip: { id: "c_t", kind: "text", track: "V3", start: 0, duration: 1 } },
       { op: "updateClip", id: "c_t", set: { track: "V2" } }],
   });
@@ -158,7 +158,7 @@ test("patch refuses to change locked clips and tracks unless forced", async (t) 
   assert.match(move.text, /track V2 is locked/);
 
   // force:true overrides, and toggling `locked` itself is always allowed.
-  const forced = await mcp.callTool("fablecut_patch_project", {
+  const forced = await mcp.callTool("montclip_patch_project", {
     ops: [
       { op: "updateClip", id: "c_m", set: { start: 1 }, force: true },
       { op: "updateClip", id: "c_a", set: { locked: null } },
@@ -176,7 +176,7 @@ test("compact view shows locked tracks and clip flags", async (t) => {
   const project = seedProject({ lockedTracks: ["A3"], untargetedTracks: ["V2"] });
   Object.assign(project.clips[0], { locked: true, disabled: true, unlinked: true });
   const { mcp } = await boot(t, project);
-  const { text } = await mcp.callTool("fablecut_get_project", { compact: true });
+  const { text } = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(text, /lockedTracks:\[A3\]/);
   assert.match(text, /untargetedTracks:\[V2\]/);
   assert.match(text, /c_a V1 .*\[locked\] \[disabled\] \[unlinked\]/);
@@ -184,7 +184,7 @@ test("compact view shows locked tracks and clip flags", async (t) => {
 
 test("text and adjust clips need no media, unlike footage clips", async (t) => {
   const { dir, mcp } = await boot(t);
-  const { isError, text } = await mcp.callTool("fablecut_patch_project", {
+  const { isError, text } = await mcp.callTool("montclip_patch_project", {
     ops: [
       { op: "addClip", clip: { id: "c_t", mediaId: null, kind: "text", track: "V2", start: 0, duration: 2, props: { text: "Hi" } } },
       { op: "addClip", clip: { id: "c_j", mediaId: null, kind: "adjust", track: "V3", start: 0, duration: 1, props: { shake: 18 } } },
@@ -194,21 +194,21 @@ test("text and adjust clips need no media, unlike footage clips", async (t) => {
   assert.equal(readProject(dir).clips.length, 3);
 });
 
-test("fablecut_set_project refuses to clobber an edit made behind its back", async (t) => {
+test("montclip_set_project refuses to clobber an edit made behind its back", async (t) => {
   const { dir, mcp } = await boot(t);
-  const doc = JSON.parse((await mcp.callTool("fablecut_get_project")).text);
+  const doc = JSON.parse((await mcp.callTool("montclip_get_project")).text);
 
   // The user drags a clip in the UI while the agent is thinking.
   writeProject(dir, { ...readProject(dir), revision: 7, name: "Edited in the UI" });
 
   doc.name = "Agent edit";
-  const conflict = await mcp.callTool("fablecut_set_project", { project: doc });
+  const conflict = await mcp.callTool("montclip_set_project", { project: doc });
   assert.ok(conflict.isError, "a stale save must be refused");
   assert.match(conflict.text, /CONFLICT/);
   assert.equal(readProject(dir).name, "Edited in the UI", "the user's work must survive");
 
   // force is the documented escape hatch.
-  const forced = await mcp.callTool("fablecut_set_project", { project: doc, force: true });
+  const forced = await mcp.callTool("montclip_set_project", { project: doc, force: true });
   assert.equal(forced.isError, false, forced.text);
   const after = readProject(dir);
   assert.equal(after.name, "Agent edit");
@@ -222,7 +222,7 @@ test("patch with a stale baseRevision is refused instead of landing on a newer e
   // The user edits in the UI while the agent is planning its ops.
   writeProject(dir, { ...readProject(dir), revision: base + 3, name: "Edited in the UI" });
 
-  const stale = await mcp.callTool("fablecut_patch_project", {
+  const stale = await mcp.callTool("montclip_patch_project", {
     baseRevision: base,
     ops: [{ op: "updateClip", id: "c_a", set: { start: 2 } }],
   });
@@ -233,7 +233,7 @@ test("patch with a stale baseRevision is refused instead of landing on a newer e
   assert.equal(readProject(dir).name, "Edited in the UI");
 
   // Retrying against the revision from the error goes through.
-  const ok = await mcp.callTool("fablecut_patch_project", {
+  const ok = await mcp.callTool("montclip_patch_project", {
     baseRevision: base + 3,
     ops: [{ op: "updateClip", id: "c_a", set: { start: 2 } }],
   });
@@ -244,42 +244,42 @@ test("patch with a stale baseRevision is refused instead of landing on a newer e
   assert.equal(doc.name, "Edited in the UI", "the user's edit survives");
 
   // Without baseRevision a patch still applies on top of whatever is latest.
-  const loose = await mcp.callTool("fablecut_patch_project", { ops: [{ op: "setProject", set: { name: "Agent" } }] });
+  const loose = await mcp.callTool("montclip_patch_project", { ops: [{ op: "setProject", set: { name: "Agent" } }] });
   assert.equal(loose.isError, false, loose.text);
 
-  const bad = await mcp.callTool("fablecut_patch_project", { baseRevision: "7", ops: [{ op: "setProject", set: { name: "x" } }] });
+  const bad = await mcp.callTool("montclip_patch_project", { baseRevision: "7", ops: [{ op: "setProject", set: { name: "x" } }] });
   assert.ok(bad.isError);
   assert.match(bad.text, /baseRevision/);
 });
 
-test("fablecut_encode_profiles lists shipped presets and rejects an unknown id", async (t) => {
+test("montclip_encode_profiles lists shipped presets and rejects an unknown id", async (t) => {
   const { mcp } = await boot(t);
 
   const listed = await mcp.request("tools/list");
   const names = listed.result.tools.map((x) => x.name);
-  assert.ok(names.includes("fablecut_encode_profiles"), "tools/list must advertise the new tool");
+  assert.ok(names.includes("montclip_encode_profiles"), "tools/list must advertise the new tool");
 
-  const summary = JSON.parse((await mcp.callTool("fablecut_encode_profiles")).text);
+  const summary = JSON.parse((await mcp.callTool("montclip_encode_profiles")).text);
   assert.equal(summary.default, "delivery");
   assert.ok(summary.profiles.delivery, "the shipped delivery profile must be listed");
   assert.equal(summary.profiles.delivery.args, undefined, "the compact list omits the ffmpeg args array");
   assert.ok(summary.profiles.delivery.summary, "the compact list still has a summary string");
 
-  const detailed = JSON.parse((await mcp.callTool("fablecut_encode_profiles", { detail: true })).text);
+  const detailed = JSON.parse((await mcp.callTool("montclip_encode_profiles", { detail: true })).text);
   assert.ok(Array.isArray(detailed.profiles.delivery.args), "detail:true includes the args array");
   assert.ok(detailed.profiles.delivery.args.includes("-c:v"), "shipped args look like ffmpeg flags");
 
-  const one = JSON.parse((await mcp.callTool("fablecut_encode_profiles", { profile: "delivery" })).text);
+  const one = JSON.parse((await mcp.callTool("montclip_encode_profiles", { profile: "delivery" })).text);
   assert.equal(one.profile, "delivery");
   assert.equal(one.extension, ".mp4");
   assert.ok(Array.isArray(one.args) && one.args.length, "a known id returns its args");
 
-  const miss = await mcp.callTool("fablecut_encode_profiles", { profile: "no-such-profile" });
+  const miss = await mcp.callTool("montclip_encode_profiles", { profile: "no-such-profile" });
   assert.ok(miss.isError, "an unknown profile id must be flagged isError");
   assert.match(miss.text, /Unknown encoding profile/i);
 });
 
-test("fablecut_set_project validates the document before writing it", async (t) => {
+test("montclip_set_project validates the document before writing it", async (t) => {
   const { dir, mcp } = await boot(t);
   const before = readProject(dir);
   const cases = [
@@ -290,18 +290,18 @@ test("fablecut_set_project validates the document before writing it", async (t) 
       /unknown mediaId/i],
   ];
   for (const [args, expected] of cases) {
-    const { text, isError } = await mcp.callTool("fablecut_set_project", args);
+    const { text, isError } = await mcp.callTool("montclip_set_project", args);
     assert.ok(isError, `should have been rejected: ${JSON.stringify(args)}`);
     assert.match(text, expected);
   }
   assert.deepEqual(readProject(dir), before, "an invalid save must leave the file untouched");
 });
 
-test("fablecut_import_media copies a local file and registers it", async (t) => {
+test("montclip_import_media copies a local file and registers it", async (t) => {
   const { dir, mcp } = await boot(t);
   const src = path.join(dir, "take.mp4");
   fs.writeFileSync(src, "clip-bytes");
-  const { text, isError } = await mcp.callTool("fablecut_import_media", { path: src });
+  const { text, isError } = await mcp.callTool("montclip_import_media", { path: src });
   assert.equal(isError, false, text);
   const entry = JSON.parse(text.replace(/^Imported → /, "").split("\n")[0]);
   assert.equal(entry.kind, "video");
@@ -312,12 +312,12 @@ test("fablecut_import_media copies a local file and registers it", async (t) => 
   assert.equal(doc.revision, 2);
 });
 
-test("fablecut_import_media rejects http and loopback https URLs", async (t) => {
+test("montclip_import_media rejects http and loopback https URLs", async (t) => {
   const { dir, mcp } = await boot(t);
-  const http = await mcp.callTool("fablecut_import_media", { path: "http://example.com/a.mp4" });
+  const http = await mcp.callTool("montclip_import_media", { path: "http://example.com/a.mp4" });
   assert.ok(http.isError);
   assert.match(http.text, /https/i);
-  const loop = await mcp.callTool("fablecut_import_media", { path: "https://127.0.0.1/a.mp4" });
+  const loop = await mcp.callTool("montclip_import_media", { path: "https://127.0.0.1/a.mp4" });
   assert.ok(loop.isError);
   assert.match(loop.text, /blocked/i);
   assert.equal(readProject(dir).media.length, 1, "a rejected import must not add media");
@@ -325,7 +325,7 @@ test("fablecut_import_media rejects http and loopback https URLs", async (t) => 
 
 test("setTrack sets an audio lane's fader / pan; setProject master sets the master fader", async (t) => {
   const { dir, mcp } = await boot(t);
-  const ok = await mcp.callTool("fablecut_patch_project", {
+  const ok = await mcp.callTool("montclip_patch_project", {
     ops: [
       { op: "setTrack", id: "A2", set: { gain: -6, pan: -0.5 } },
       { op: "setProject", set: { master: { gain: -1.5 } } },
@@ -337,11 +337,11 @@ test("setTrack sets an audio lane's fader / pan; setProject master sets the mast
   assert.equal(doc.tracks.length, 7, "a project with no tracks list gets the default lanes");
   assert.deepEqual(doc.master, { gain: -1.5 });
 
-  const { text } = await mcp.callTool("fablecut_get_project", { compact: true });
+  const { text } = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(text, /MIX: A2 -6dB pan:-0\.5 · master -1\.5dB/);
 
   // 0 / null reset, out-of-range and video lanes are refused (and nothing is saved)
-  await mcp.callTool("fablecut_patch_project", { ops: [{ op: "setTrack", id: "A2", set: { gain: 0, pan: null } }] });
+  await mcp.callTool("montclip_patch_project", { ops: [{ op: "setTrack", id: "A2", set: { gain: 0, pan: null } }] });
   assert.deepEqual(readProject(dir).tracks.find((x) => x.id === "A2"), { id: "A2", kind: "audio" });
   const before = readProject(dir);
   for (const [op, re] of [
@@ -350,14 +350,14 @@ test("setTrack sets an audio lane's fader / pan; setProject master sets the mast
     [{ op: "setTrack", id: "A1", set: { mute: true } }, /not settable/],
     [{ op: "setProject", set: { master: { gain: "loud" } } }, /master is \{gain\}/],
   ]) {
-    const bad = await mcp.callTool("fablecut_patch_project", { ops: [op] });
+    const bad = await mcp.callTool("montclip_patch_project", { ops: [op] });
     assert.ok(bad.isError, JSON.stringify(op));
     assert.match(bad.text, re);
   }
   assert.deepEqual(readProject(dir), before);
 });
 
-test("fablecut_normalize_audio measures with ffmpeg and sets one gain per linked group", async (t) => {
+test("montclip_normalize_audio measures with ffmpeg and sets one gain per linked group", async (t) => {
   const { spawnSync } = require("node:child_process");
   const has = (b) => require("../server/ffmpeg-path").available(b);
   if (!has("ffmpeg") || !has("ffprobe")) { t.skip("ffmpeg / ffprobe not installed"); return; }
@@ -380,7 +380,7 @@ test("fablecut_normalize_audio measures with ffmpeg and sets one gain per linked
     "-c:a", "pcm_f32le", path.join(dir, "media", "tone.wav")]);
   assert.equal(gen.status, 0, String(gen.stderr));
 
-  const res = await mcp.callTool("fablecut_normalize_audio", { clipIds: ["c_l", "c_s", "c_x"], target: -14 });
+  const res = await mcp.callTool("montclip_normalize_audio", { clipIds: ["c_l", "c_s", "c_x"], target: -14 });
   assert.equal(res.isError, false, res.text);
   const doc = readProject(dir);
   const gain = (id) => doc.clips.find((c) => c.id === id).props.gain;
@@ -391,16 +391,16 @@ test("fablecut_normalize_audio measures with ffmpeg and sets one gain per linked
   assert.match(res.text, /c_x.*locked/);
   assert.equal(doc.revision, 2);
 
-  const peak = await mcp.callTool("fablecut_normalize_audio", { clipIds: ["c_s"], mode: "peak", target: -1 });
+  const peak = await mcp.callTool("montclip_normalize_audio", { clipIds: ["c_s"], mode: "peak", target: -1 });
   assert.equal(peak.isError, false, peak.text);
   const pg = readProject(dir).clips.find((c) => c.id === "c_s").props.gain;
   assert.ok(Math.abs(pg - 22) <= 0.2, `peak −23 → −1 dBFS is +22 dB, got ${pg}`);
 
-  const miss = await mcp.callTool("fablecut_normalize_audio", { clipIds: ["nope"] });
+  const miss = await mcp.callTool("montclip_normalize_audio", { clipIds: ["nope"] });
   assert.ok(miss.isError);
 });
 
-test("fablecut_auto_duck writes duck keys on the music where the voice speaks, and clears them", async (t) => {
+test("montclip_auto_duck writes duck keys on the music where the voice speaks, and clears them", async (t) => {
   const { spawnSync } = require("node:child_process");
   const has = (b) => require("../server/ffmpeg-path").available(b);
   if (!has("ffmpeg") || !has("ffprobe")) { t.skip("ffmpeg / ffprobe not installed"); return; }
@@ -425,7 +425,7 @@ test("fablecut_auto_duck writes duck keys on the music where the voice speaks, a
     assert.equal(r.status, 0, String(r.stderr));
   }
 
-  const res = await mcp.callTool("fablecut_auto_duck", { clipIds: ["c_m"], amount: -10 });
+  const res = await mcp.callTool("montclip_auto_duck", { clipIds: ["c_m"], amount: -10 });
   assert.equal(res.isError, false, res.text);
   assert.match(res.text, /under A1 — 1 voice span/);
   const keys = readProject(dir).clips.find((c) => c.id === "c_m").keyframes.duck;
@@ -438,16 +438,16 @@ test("fablecut_auto_duck writes duck keys on the music where the voice speaks, a
   assert.ok(Math.abs(up.t - high.t - 0.6) < 1e-6, "0.6 s release");
   assert.equal(readProject(dir).clips.find((c) => c.id === "c_m").props.volume, 0.5, "volume untouched");
 
-  const cleared = await mcp.callTool("fablecut_auto_duck", { clipIds: ["c_m"], amount: 0 });
+  const cleared = await mcp.callTool("montclip_auto_duck", { clipIds: ["c_m"], amount: 0 });
   assert.equal(cleared.isError, false, cleared.text);
   assert.equal(readProject(dir).clips.find((c) => c.id === "c_m").keyframes, undefined, "amount 0 clears");
 
-  const none = await mcp.callTool("fablecut_auto_duck", { clipIds: ["c_m"], under: ["A2"] });
+  const none = await mcp.callTool("montclip_auto_duck", { clipIds: ["c_m"], under: ["A2"] });
   assert.ok(none.isError);
   assert.match(none.text, /nothing to duck for/);
 });
 
-test("fablecut_silence reports the pauses in speech, then cuts them with the stems in step", async (t) => {
+test("montclip_silence reports the pauses in speech, then cuts them with the stems in step", async (t) => {
   const { spawnSync } = require("node:child_process");
   const has = (b) => require("../server/ffmpeg-path").available(b);
   if (!has("ffmpeg") || !has("ffprobe")) { t.skip("ffmpeg / ffprobe not installed"); return; }
@@ -474,12 +474,12 @@ test("fablecut_silence reports the pauses in speech, then cuts them with the ste
     assert.equal(r.status, 0, String(r.stderr));
   }
 
-  const look = await mcp.callTool("fablecut_silence", { clipIds: ["c_s"], padding: 0.2 });
+  const look = await mcp.callTool("montclip_silence", { clipIds: ["c_s"], padding: 0.2 });
   assert.equal(look.isError, false, look.text);
   assert.match(look.text, /^3 silences, /, look.text);
   assert.match(look.text, /cut:true/);
   assert.equal(readProject(dir).revision, project.revision, "reporting changes nothing");
-  const loose = await mcp.callTool("fablecut_silence", { clipIds: ["c_s"], padding: 0.2, cut: "true" });
+  const loose = await mcp.callTool("montclip_silence", { clipIds: ["c_s"], padding: 0.2, cut: "true" });
   assert.equal(loose.isError, false, loose.text);
   assert.equal(readProject(dir).revision, project.revision, "only cut:true cuts");
 
@@ -492,10 +492,10 @@ test("fablecut_silence reports the pauses in speech, then cuts them with the ste
   withMute.clips.push({ id: "c_n", mediaId: "m_n", kind: "video", track: "V1", start: 12, in: 0, duration: 10, props: {} });
   withMute.revision++;
   writeProject(dir, withMute);
-  const mute = await mcp.callTool("fablecut_silence", { clipIds: ["c_s", "c_n"], padding: 0.2 });
+  const mute = await mcp.callTool("montclip_silence", { clipIds: ["c_s", "c_n"], padding: 0.2 });
   assert.equal(mute.isError, false, mute.text);
   assert.match(mute.text, /^3 silences, .*1 clip\(s\) with no audio stream left alone/, mute.text);
-  const muteOnly = await mcp.callTool("fablecut_silence", { clipIds: ["c_n"] });
+  const muteOnly = await mcp.callTool("montclip_silence", { clipIds: ["c_n"] });
   assert.ok(muteOnly.isError);
   assert.match(muteOnly.text, /no audio stream/);
   withMute.clips = withMute.clips.filter((c) => c.id !== "c_n");
@@ -503,7 +503,7 @@ test("fablecut_silence reports the pauses in speech, then cuts them with the ste
   withMute.revision++;
   writeProject(dir, withMute);
 
-  const res = await mcp.callTool("fablecut_silence", { clipIds: ["c_s"], padding: 0.2, cut: true });
+  const res = await mcp.callTool("montclip_silence", { clipIds: ["c_s"], padding: 0.2, cut: true });
   assert.equal(res.isError, false, res.text);
   assert.match(res.text, /^Cut 3 silences/);
   assert.match(res.text, /kept as a version/);
@@ -518,12 +518,12 @@ test("fablecut_silence reports the pauses in speech, then cuts them with the ste
   const bed = doc.clips.find((c) => c.id === "c_b");
   assert.deepEqual([bed.start, bed.duration], [0, 10], "the locked bed keeps running");
 
-  const bad = await mcp.callTool("fablecut_silence", { clipIds: ["c_t"] });
+  const bad = await mcp.callTool("montclip_silence", { clipIds: ["c_t"] });
   assert.ok(bad.isError);
   assert.match(bad.text, /no sound to listen to/);
 });
 
-test("fablecut_beats finds the tempo and the beat, marks it, snaps cuts to it and re-cuts a track on it", async (t) => {
+test("montclip_beats finds the tempo and the beat, marks it, snaps cuts to it and re-cuts a track on it", async (t) => {
   const { spawnSync } = require("node:child_process");
   const has = (b) => require("../server/ffmpeg-path").available(b);
   if (!has("ffmpeg") || !has("ffprobe")) { t.skip("ffmpeg / ffprobe not installed"); return; }
@@ -551,7 +551,7 @@ test("fablecut_beats finds the tempo and the beat, marks it, snaps cuts to it an
   assert.equal(r.status, 0, String(r.stderr));
   const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} vs ${b}`);
 
-  const look = await mcp.callTool("fablecut_beats", { clipId: "c_k" });
+  const look = await mcp.callTool("montclip_beats", { clipId: "c_k" });
   assert.equal(look.isError, false, look.text);
   const bpm = +/: ([\d.]+) BPM/.exec(look.text)[1];
   near(bpm, 120, 0.6, "tempo");
@@ -560,14 +560,14 @@ test("fablecut_beats finds the tempo and the beat, marks it, snaps cuts to it an
   assert.match(look.text, /Nothing changed/);
   assert.equal(readProject(dir).revision, project.revision, "reporting changes nothing");
 
-  const mark = await mcp.callTool("fablecut_beats", { clipId: "c_k", markers: true });
+  const mark = await mcp.callTool("montclip_beats", { clipId: "c_k", markers: true });
   assert.equal(mark.isError, false, mark.text);
   let doc = readProject(dir);
   const cyan = doc.markers.filter((m) => m.color === "cyan");
   assert.ok(cyan.length >= 22 && cyan.length <= 24, `${cyan.length} beat markers`);
   assert.ok(doc.markers.some((m) => m.label === "intro"), "the user's marker stays");
 
-  const snap = await mcp.callTool("fablecut_beats", { clipId: "c_k", snap: true });
+  const snap = await mcp.callTool("montclip_beats", { clipId: "c_k", snap: true });
   assert.equal(snap.isError, false, snap.text);
   assert.match(snap.text, /snapped 2 of 2 cuts on/);
   assert.match(snap.text, /kept as a version/);
@@ -584,12 +584,12 @@ test("fablecut_beats finds the tempo and the beat, marks it, snaps cuts to it an
   n1.duration += 0.15; n2.start += 0.15; n2.duration -= 0.15; n2.in = 0;
   noHead.revision++;
   writeProject(dir, noHead);
-  const blocked = await mcp.callTool("fablecut_beats", { clipId: "c_k", snap: true });
+  const blocked = await mcp.callTool("montclip_beats", { clipId: "c_k", snap: true });
   assert.equal(blocked.isError, false, blocked.text);
   assert.match(blocked.text, /1 without spare footage to reach the beat/);
   near(readProject(dir).clips.find((c) => c.id === "v2").start, n2.start, 1e-6, "that cut stays");
 
-  const re = await mcp.callTool("fablecut_beats", { clipId: "c_k", retime: { every: 2 } });
+  const re = await mcp.callTool("montclip_beats", { clipId: "c_k", retime: { every: 2 } });
   assert.equal(re.isError, false, re.text);
   assert.match(re.text, /re-cut 3 clips on V1 to 2 beats each/);
   doc = readProject(dir);
@@ -605,7 +605,7 @@ test("fablecut_beats finds the tempo and the beat, marks it, snaps cuts to it an
   short.clips.find((c) => c.id === "v3").duration = 0.2;
   short.revision++;
   writeProject(dir, short);
-  const refused = await mcp.callTool("fablecut_beats", { clipId: "c_k", retime: { every: 2 } });
+  const refused = await mcp.callTool("montclip_beats", { clipId: "c_k", retime: { every: 2 } });
   assert.ok(refused.isError);
   assert.match(refused.text, /v3 has less than one beat of footage/);
   assert.equal(readProject(dir).revision, short.revision, "nothing re-cut");
@@ -617,21 +617,21 @@ test("fablecut_beats finds the tempo and the beat, marks it, snaps cuts to it an
   locked.lockedTracks = ["V1"];
   locked.revision++;
   writeProject(dir, locked);
-  const lockedRe = await mcp.callTool("fablecut_beats", { clipId: "c_k", retime: true });
+  const lockedRe = await mcp.callTool("montclip_beats", { clipId: "c_k", retime: true });
   assert.ok(lockedRe.isError);
   assert.match(lockedRe.text, /locked/);
-  const forced = await mcp.callTool("fablecut_beats", { clipId: "c_k", retime: true, force: true });
+  const forced = await mcp.callTool("montclip_beats", { clipId: "c_k", retime: true, force: true });
   assert.equal(forced.isError, false, forced.text);
 
-  const notMusic = await mcp.callTool("fablecut_beats", { clipId: "c_t" });
+  const notMusic = await mcp.callTool("montclip_beats", { clipId: "c_t" });
   assert.ok(notMusic.isError);
   assert.match(notMusic.text, /no sound to find a beat in/);
-  const badEvery = await mcp.callTool("fablecut_beats", { clipId: "c_k", retime: { every: 3 } });
+  const badEvery = await mcp.callTool("montclip_beats", { clipId: "c_k", retime: { every: 3 } });
   assert.ok(badEvery.isError);
   assert.match(badEvery.text, /every must be one of/);
 });
 
-test("fablecut_reframe makes a 9:16 copy whose shots follow the subject", async (t) => {
+test("montclip_reframe makes a 9:16 copy whose shots follow the subject", async (t) => {
   const { spawnSync } = require("node:child_process");
   const has = (b) => require("../server/ffmpeg-path").available(b);
   if (!has("ffmpeg") || !has("ffprobe")) { t.skip("ffmpeg / ffprobe not installed"); return; }
@@ -651,7 +651,7 @@ test("fablecut_reframe makes a 9:16 copy whose shots follow the subject", async 
     "-filter_complex", "[0][1]overlay=x='60+t*260':y=285", "-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p", path.join(dir, "media", "slide.mp4")]);
   assert.equal(r.status, 0, String(r.stderr));
 
-  const res = await mcp.callTool("fablecut_reframe", { aspect: "9:16" });
+  const res = await mcp.callTool("montclip_reframe", { aspect: "9:16" });
   assert.equal(res.isError, false, res.text);
   assert.match(res.text, /New sequence ".* 9:16" 1080×1920, opened/);
   assert.match(res.text, /c_sq: follows the subject/);
@@ -670,10 +670,10 @@ test("fablecut_reframe makes a 9:16 copy whose shots follow the subject", async 
   const main = doc.sequences.find((s) => s.id !== doc.sequence);
   assert.deepEqual(main.clips.find((c) => c.id === "c_sq").props, {}, "the original sequence is untouched");
 
-  const centred = await mcp.callTool("fablecut_reframe", { clipIds: ["c_sq"], follow: false });
+  const centred = await mcp.callTool("montclip_reframe", { clipIds: ["c_sq"], follow: false });
   assert.equal(centred.isError, false, centred.text);
   assert.match(centred.text, /c_sq: centred/);
-  const none = await mcp.callTool("fablecut_reframe", { clipIds: ["c_t"] });
+  const none = await mcp.callTool("montclip_reframe", { clipIds: ["c_t"] });
   assert.ok(none.isError);
   assert.match(none.text, /no full-frame shots/);
 });
@@ -688,7 +688,7 @@ test("setFx puts validated chains or presets on clips (with their stems), tracks
     ],
   });
   const { dir, mcp } = await boot(t, project);
-  const ok = await mcp.callTool("fablecut_patch_project", { ops: [
+  const ok = await mcp.callTool("montclip_patch_project", { ops: [
     { op: "setFx", target: "clip", id: "c_l", preset: "podcast" },
     { op: "setFx", target: "track", id: "A3", fx: [{ type: "highpass", freq: 60 }] },
     { op: "setFx", target: "track", id: "A3", fx: [{ type: "limiter" }], append: true },
@@ -704,11 +704,11 @@ test("setFx puts validated chains or presets on clips (with their stems), tracks
   assert.equal(doc.master.fx[0].ceiling, -1.5);
   assert.equal(doc.master.fx[0].release, 80, "defaults filled in");
 
-  const { text } = await mcp.callTool("fablecut_get_project", { compact: true });
+  const { text } = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(text, /c_l .*fx:highpass·gate·eq·compressor·limiter/);
   assert.match(text, /MIX: A3 fx:highpass·limiter · master fx:limiter/);
 
-  await mcp.callTool("fablecut_patch_project", { ops: [{ op: "setFx", target: "clip", id: "c_r", fx: null }] });
+  await mcp.callTool("montclip_patch_project", { ops: [{ op: "setFx", target: "clip", id: "c_r", fx: null }] });
   doc = readProject(dir);
   assert.equal(fx("c_l"), undefined, "fx:null clears the whole stereo pair");
 
@@ -719,14 +719,14 @@ test("setFx puts validated chains or presets on clips (with their stems), tracks
     [{ op: "setFx", target: "clip", id: "c_v", preset: "podcast" }, /effects go on audio clips/],
     [{ op: "setFx", target: "track", id: "V1", preset: "wide" }, /audio track/],
   ]) {
-    const bad = await mcp.callTool("fablecut_patch_project", { ops: [op] });
+    const bad = await mcp.callTool("montclip_patch_project", { ops: [op] });
     assert.ok(bad.isError, JSON.stringify(op));
     assert.match(bad.text, re);
   }
   assert.deepEqual(readProject(dir), before, "a refused op saves nothing");
 });
 
-test("fablecut_highlights picks the busy and the loud moments into a new sequence", async (t) => {
+test("montclip_highlights picks the busy and the loud moments into a new sequence", async (t) => {
   const { spawnSync } = require("node:child_process");
   const has = (b) => require("../server/ffmpeg-path").available(b);
   if (!has("ffmpeg") || !has("ffprobe")) { t.skip("ffmpeg / ffprobe not installed"); return; }
@@ -744,7 +744,7 @@ test("fablecut_highlights picks the busy and the loud moments into a new sequenc
     "-map", "[v]", "-map", "3", "-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path.join(dir, "media", "day.mp4")]);
   assert.equal(r.status, 0, String(r.stderr));
 
-  const res = await mcp.callTool("fablecut_highlights", { duration: 6, shot: 2 });
+  const res = await mcp.callTool("montclip_highlights", { duration: 6, shot: 2 });
   assert.equal(res.isError, false, res.text);
   assert.match(res.text, /New sequence "Highlights 6 s", opened/);
   assert.match(res.text, /kept as a version/);
@@ -762,19 +762,19 @@ test("fablecut_highlights picks the busy and the loud moments into a new sequenc
   const main = doc.sequences.find((s) => s.id !== doc.sequence);
   assert.deepEqual(main.clips.map((c) => c.id), ["c_v"], "the timeline it came from is untouched");
 
-  const tall = await mcp.callTool("fablecut_highlights", { duration: 6, mediaIds: ["m_v"], aspect: "9:16", name: "Reel" });
+  const tall = await mcp.callTool("montclip_highlights", { duration: 6, mediaIds: ["m_v"], aspect: "9:16", name: "Reel" });
   assert.equal(tall.isError, false, tall.text);
-  assert.match(tall.text, /fablecut_reframe \{\} fits them/);
+  assert.match(tall.text, /montclip_reframe \{\} fits them/);
   assert.deepEqual([readProject(dir).width, readProject(dir).height], [1080, 1920]);
   assert.ok(readProject(dir).clips.every((c) => c.mediaId === "m_v"));
 
-  const shape = await mcp.callTool("fablecut_highlights", { aspect: "7:3" });
+  const shape = await mcp.callTool("montclip_highlights", { aspect: "7:3" });
   assert.ok(shape.isError);
   assert.match(shape.text, /aspect must be one of/);
-  const short = await mcp.callTool("fablecut_highlights", { duration: 2 });
+  const short = await mcp.callTool("montclip_highlights", { duration: 2 });
   assert.ok(short.isError);
   assert.match(short.text, /duration must be/);
-  const none = await mcp.callTool("fablecut_highlights", { clipIds: ["nope"] });
+  const none = await mcp.callTool("montclip_highlights", { clipIds: ["nope"] });
   assert.ok(none.isError);
   assert.match(none.text, /no video to make highlights from/);
 });

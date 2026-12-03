@@ -75,7 +75,7 @@ async function stopOwned(child){if(!child)return true;if(!child.pid||child.exitC
   if(vfr)check('source has variable decoded PTS intervals',new Set(pts.frames.slice(1).map((f,i)=>Math.round((+f.pts_time- +pts.frames[i].pts_time)*1e6))).size>1);
   fs.writeFileSync(path.join(DATA,'project.json'),JSON.stringify({name:'synthetic-tail',width:320,height:180,fps,revision:1,panSchema:1,media:[{id:'v',kind:'video',name:'source.mp4',src:'/media/source.mp4',duration:13,width:320,height:180,fps:vfr?0:30,audioChannels:0},{id:'a',kind:'audio',name:'tone.wav',src:'/media/tone.wav',duration:samples/48000,audioChannels:2,sampleRate:48000}],clips:[{id:'v',kind:'video',mediaId:'v',track:'V1',start:0,in:0,duration,unlinked:true,props:{}},{id:'a',kind:'audio',mediaId:'a',track:'A1',start:0,in:0,duration:samples/48000,unlinked:true,props:{volume:1,pan:0}}]}));
   server=cp.spawn(process.execPath,[path.join(ROOT,'server','server.js')],{cwd:ROOT,windowsHide:true,
-    env:{...process.env,HOST:'127.0.0.1',PORT:'0',FABLECUT_DATA_DIR:DATA,MONTCLIP_DESKTOP:'1',MONTCLIP_SESSION_TOKEN:token},stdio:['ignore','pipe','pipe','ipc']});
+    env:{...process.env,HOST:'127.0.0.1',PORT:'0',MONTCLIP_DATA_DIR:DATA,MONTCLIP_DESKTOP:'1',MONTCLIP_SESSION_TOKEN:token},stdio:['ignore','pipe','pipe','ipc']});
   receipt.pids.server=server.pid;server.stdout.resume();server.stderr.resume();
   origin=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('owned server IPC timeout')),30000);
     server.once('error',()=>{clearTimeout(timer);reject(Error('owned server spawn failed'));});

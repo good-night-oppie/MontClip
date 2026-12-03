@@ -118,9 +118,9 @@ test("an old project opened on a real offset MKV: the browser's 3620 s becomes 2
 test("MCP import of an MKV whose timestamps start at 3600 s: 20 s, the same as the editor", { skip }, async (t) => {
   const data = makeDataDir(t, seedProject({ media: [], clips: [] }));
   fs.mkdirSync(path.join(data, "media"), { recursive: true });
-  const mcp = startMcp(t, data, { FABLECUT_NO_AUTOSTART: "1" });
+  const mcp = startMcp(t, data, { MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } });
-  const r = await mcp.callTool("fablecut_import_media", { path: made("offset20.mkv") });
+  const r = await mcp.callTool("montclip_import_media", { path: made("offset20.mkv") });
   a.equal(r.isError, false, r.text);
   const m = readProject(data).media.at(-1);
   a.ok(Math.abs(m.duration - 20) <= TOL, "MCP stored " + m.duration + " s");

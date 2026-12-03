@@ -43,7 +43,7 @@ function release() {
 }
 /** → {json} or {error: ffprobe's own reason} (a file it can't open: an MP4 whose index was never written). */
 // tests only: every ffprobe run waits this long first, so a test can show what a slow disk does to the callers
-const TEST_DELAY = Math.max(0, Number(process.env.FABLECUT_TEST_PROBE_DELAY_MS) || 0);
+const TEST_DELAY = Math.max(0, Number(process.env.MONTCLIP_TEST_PROBE_DELAY_MS) || 0);
 function runProbe(file) {
   if (TEST_DELAY) return new Promise((r) => setTimeout(r, TEST_DELAY)).then(() => runProbeNow(file));
   return runProbeNow(file);

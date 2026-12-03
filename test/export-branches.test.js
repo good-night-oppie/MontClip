@@ -32,7 +32,7 @@ async function profileExport(t, { files, check, env = {} }) {
   const data = makeDataDir(t, seedProject({ revision: 1 }));
   fs.mkdirSync(path.join(data, 'media'), { recursive: true });
   for (const [name, from] of Object.entries(files)) fs.copyFileSync(from, path.join(data, 'media', name));
-  const { base } = await startServer(t, data, { FABLECUT_NO_FS_WATCH: '1', MONTCLIP_EXPORT_CHECK_TIMEOUT_MS: '120000', ...env });
+  const { base } = await startServer(t, data, { MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_EXPORT_CHECK_TIMEOUT_MS: '120000', ...env });
   const post = (route, b, json = true) => fetch(base + route, { method: 'POST', ...(json ? { headers: { 'Content-Type': 'application/json' } } : {}), body: json ? JSON.stringify(b) : b });
   const jpeg = ff(['-f', 'lavfi', '-i', 'color=c=gray:size=320x180', '-frames:v', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', '-']);
   // the mix the page sends: loud all through, as music over the whole export would be

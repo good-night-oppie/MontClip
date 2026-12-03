@@ -223,7 +223,7 @@ test("the send: no box before it (owner's decision 2026-11-15, #321 6888246693);
   assert.ok(!/confirmText/.test(h));
   assert.match(h, /st\.json\.sendToken !== v\.token \|\| w\.hash !== v\.hash/, "only the prepared check, by token and hash");
   /* QQ, #347 review 5909445232: the assistant goes only when the permission modes say run (auto is not approve-all) */
-  assert.match(h, /v\.assistant === true[\s\S]{0,120}agentPolicy\.decide\(\{ sessionId: "review", capability: "fablecut_review", target: \{ kind: "origin"/);
+  assert.match(h, /v\.assistant === true[\s\S]{0,120}agentPolicy\.decide\(\{ sessionId: "review", capability: "montclip_review", target: \{ kind: "origin"/);
   assert.match(h, /d\.action !== "run"\) return \{ ok: false, code: "NEEDS_CLICK" \}/);
   assert.ok(!/mode !== "auto"/.test(h), "the auto mode no longer lets the assistant send");
   /* every send from the page needs a real input this window got in the 2 s before, the page's own assistant flag included (#326: the flag

@@ -30,7 +30,7 @@ test('the page asks only with the capability and the project: the reply’s word
  // an approval is the host box's answer through its ticket, nothing else
  a.match(app,/window\.montclipAgentPolicy\.answer\(\{ticket:d\.ticket,choice\}\)/);
  // the plan's steps (P4, second half), the reframe reply (test/agent-reframe.test.js) and the agent's lyrics card
- // (fablecut_lyrics_apply) ask the same way: four answers, each the answer to its own ticket
+ // (montclip_lyrics_apply) ask the same way: four answers, each the answer to its own ticket
  a.equal((app.match(/montclipAgentPolicy\.answer\(/g)||[]).length,4);
  a.equal((app.match(/montclipAgentPolicy\.answer\(\{ticket:d\.ticket,choice\}\)/g)||[]).length,4);
  a.match(app,/window\.montclipAgentPolicy\.decide\(\{sessionId:result\.sessionId,capability:s\.capability,target:\{kind:'project',value:runtime\.projectId\}\}\)/);
@@ -43,7 +43,7 @@ test('the approval card shows the plain sentence and the domain or project, neve
  const say=(k,v)=>t('zh-CN',k,v),[c1,c2]=cards.view(result,say,'今晚');
  a.equal(c1.first,'保留几段');a.deepEqual(c1.more,[],'v7.2: what changes and the buttons; the project is the open one');
  a.equal(c2.first,'发给 AI');a.ok(c2.more.includes('发往：openrouter.ai'));a.equal(c2.content,'原文');a.ok(c2.more.includes(t('zh-CN','own.ap-every-time')));
- for(const c of [c1,c2])a.ok(!/keep_|fablecut_|capability/.test(JSON.stringify(c)));
+ for(const c of [c1,c2])a.ok(!/keep_|montclip_|capability/.test(JSON.stringify(c)));
 });
 test('自动 / Yolo apply only after a CAS on the project, as one undo step; per_range (exports) always opens the dialog',()=>{
  const app=read('app/app.js'),i=app.indexOf('async function onAgentReply'),body=app.slice(i,app.indexOf('function canUndoOfficialProposal',i));

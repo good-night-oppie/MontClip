@@ -31,7 +31,7 @@ test('the audition model is the official Silero v5.1.2 file, pinned, MIT, and it
 test('without the model the endpoint answers 503 {end:null}, and it refuses bodies that are not up to 5 s of float32', async (t) => {
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'montclip-noasr-'));
   t.after(() => fs.rmSync(empty, { recursive: true, force: true }));
-  const srv = await startServer(t, makeDataDir(t), { FABLECUT_NO_FS_WATCH: '1', MONTCLIP_ASR_DIR: empty });
+  const srv = await startServer(t, makeDataDir(t), { MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_ASR_DIR: empty });
   const post = (body) => fetch(srv.base + '/api/sentence-tail', { method: 'POST', body });
   let r = await post(new Float32Array(16000).buffer);
   a.equal(r.status, 503); a.deepEqual(await r.json(), { end: null });

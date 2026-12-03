@@ -1,5 +1,5 @@
 /* ducking.js — voice detection and the `duck` keyframes Auto-duck writes
-   (shared by the editor and fablecut_auto_duck). */
+   (shared by the editor and montclip_auto_duck). */
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");

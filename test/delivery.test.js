@@ -224,7 +224,7 @@ test("setProject delivery stores the complete spec; a bad preset is refused", ()
 /* ── server ── */
 async function boot(t) {
   const dir = makeDataDir(t);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   return { dir, base };
 }
 const post = (base, p, body) => fetch(base + p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

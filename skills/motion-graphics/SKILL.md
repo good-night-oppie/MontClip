@@ -16,7 +16,7 @@ applies. Three pieces do the work:
   another one. Every visual clip also has an **anchor point** (`anchorX`,
   `anchorY`) that it turns and scales around.
 
-For the full key table, read `fablecut_docs {section:"schema"}` once and see
+For the full key table, read `montclip_docs {section:"schema"}` once and see
 its "Shapes, nulls and parenting", "Motion paths, motion blur and text on a
 path", "Compositions (nested sequences)" and "Presets and templates" parts. The notes below cover how to use it well.
 
@@ -33,7 +33,7 @@ path", "Compositions (nested sequences)" and "Presets and templates" parts. The 
 
 ## Workflow
 
-1. `fablecut_get_project {compact:true}` to see the tracks and what is free.
+1. `montclip_get_project {compact:true}` to see the tracks and what is free.
    Shapes usually go on V2/V3 above the footage.
 2. Add the layer with its items in one `addClip`, or add an empty layer and
    then `setShape` items into it by name. Name every item you plan to touch
@@ -43,11 +43,11 @@ path", "Compositions (nested sequences)" and "Presets and templates" parts. The 
 4. Group things that move as one: put shapes in a `group` item inside a layer,
    or parent whole clips (titles, images, other layers) to a null with
    `setParent`.
-5. Check it: `fablecut_get_project {compact:true}` shows each layer as
+5. Check it: `montclip_get_project {compact:true}` shows each layer as
    `[3 shapes: rect #ffd166 2 keys, …]` and each child as `parent:c_…`.
 
 ```
-fablecut_patch_project {ops:[
+montclip_patch_project {ops:[
   {op:"addClip", clip:{id:"c_lt", kind:"shape", track:"V2", start:1, duration:5,
     props:{x:-330, y:230, shapes:[
       {type:"rect", name:"Bar", x:0, w:560, h:96, radius:10, fill:"#111827e6",
@@ -140,7 +140,7 @@ graphic appears more than once, or when several clips should move, fade, mask
 or grade as a unit.
 
 ```
-fablecut_patch_project {ops:[
+montclip_patch_project {ops:[
   {op:"addComp", comp:{id:"sting", name:"Logo sting", duration:2.5, clips:[
     {id:"ring", kind:"shape", track:"V1", start:0, duration:2.5, props:{shapes:[
       {type:"ellipse", w:220, h:220, fill:"none", stroke:"#ffd166", strokeWidth:10,
@@ -170,7 +170,7 @@ fablecut_patch_project {ops:[
 Reach for these before keying by hand.
 
 ```
-fablecut_patch_project {ops:[
+montclip_patch_project {ops:[
   {op:"addTemplate", template:"lower-third-bar", id:"c_lt_ava", track:"V3", start:4,
     fields:{name:"Ava Moreno", title:"Director of Photography", accent:"#22d3ee"}},
   {op:"addTemplate", template:"logo-ring", track:"V3", start:0, fields:{logo:"m_logo", brand:"NORTHWIND"}},

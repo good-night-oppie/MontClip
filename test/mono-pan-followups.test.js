@@ -138,14 +138,14 @@ test("no question when there is nothing to ask, in a comp, or in a page that onl
 test("the MCP status warns about left-ear mono stems until the question is answered", async (t) => {
   const doc = seedProject({ panSchema: 1, media: [{ ...mono, name: "mic.mp4", src: "/media/mic.mp4" }], clips: [vid(), stem("c_left", { pan: -1 })] });
   const dir = makeDataDir(t, doc);
-  const { base } = await startServer(t, dir, { FABLECUT_NO_FS_WATCH: "1" });
-  const mcp = startMcp(t, dir, { FABLECUT_PORT: String(new URL(base).port), FABLECUT_NO_AUTOSTART: "1" });
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(new URL(base).port), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const s = await mcp.callTool("fablecut_status");
+  const s = await mcp.callTool("montclip_status");
   assert.match(s.text, /WARNING — mono audio in the left ear only: c_left/);
   assert.match(s.text, /Only if the user asks/);
   fs.writeFileSync(path.join(dir, "project.json"), JSON.stringify({ ...doc, revision: 2, monoPanReviewed: true }));
-  const s2 = await mcp.callTool("fablecut_status");
+  const s2 = await mcp.callTool("montclip_status");
   assert.doesNotMatch(s2.text, /left ear only/);
 });
 
