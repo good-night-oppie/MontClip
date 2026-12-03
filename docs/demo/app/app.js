@@ -1401,7 +1401,7 @@ window.montclipDownloads?.onDone(({ state, name, removed, folder }) => {
   if (state === "completed") {
     // an export that reached the folder she picked says so by that folder's last name (#283, #248): only now, never
     // while the file is still in MontClip's own exports folder
-    const line = wasExport ? exportSavedText(folder, name) : "";
+    const line = wasExport ? exportSavedText(folder, (folder && folder.file) || name) : "";
     if (line) { for (const q of exportQueue) if (q.file === name) q.savedLine = line; renderQueue(); }
     if (line && typeof msg !== "function") toast(msg ? line + " " + msg : line);
     else if (msg) saySaved(msg);
@@ -11700,8 +11700,8 @@ function exportWaitTick() {
   else if (exportQueue.some((q) => q.status === "running")) renderQueueProgress();
   else { clearInterval(exportWaitClock); exportWaitClock = 0; }
 }
-/** After a save completed: 「已存进「切片」文件夹：file」. folder is {kind, label} from the desktop's main process — the last
- *  folder's display name only; no path and no user name ever reaches the page (#248). */
+/** After a save completed: 「已存进「切片」文件夹：file」. folder is {kind, label, file} from the desktop's main process — the last
+ *  folder's display name and the name the file was saved under; no path and no user name ever reaches the page (#248). */
 function exportSavedText(folder, file) {
   const f = folder || {};
   return f.kind === "named" && f.label ? uiText("own.saved-folder", { folder: f.label, file })
@@ -21697,16 +21697,6 @@ function renderQueue() {
         : blank ? why
           : why ? uiText("qFailed") + why
             : q.status === "cancelled" ? uiText("qStopped") : uiText("qWaiting");
-    const actions = [
-      // 保存 opens the save window again; once a save went through, 已保存
-      q.status === "done" && q.src ? (q.saved ? `<span class="dlv-q-saved">${escapeHtml(uiText("own.q-saved"))}</span>` : `<button type="button" class="btn tiny" data-q-save="${escapeHtml(q.id)}"${q.saving ? ` disabled title="${escapeHtml(uiText("own.save-busy"))}"` : ""}>${escapeHtml(uiText("own.q-save"))}</button>`) : "",
-      q.status === "done" && q.src && window.montclipReveal ? `<button type="button" class="btn tiny" data-q-reveal="${escapeHtml(q.id)}">${escapeHtml(uiText("own.q-reveal"))}</button>` : "",
-      q.bg && q.status === "running" ? `<button type="button" class="btn tiny" data-q-bgcancel="${escapeHtml(q.id)}">${escapeHtml(uiText("term.cancel"))}</button>` : "",
-      // a background export is started again from Export (a new copy of the timeline), not from here
-      !q.bg && (q.status === "failed" || q.status === "cancelled") ? `<button type="button" class="btn tiny" data-q-retry="${escapeHtml(q.id)}">${escapeHtml(uiText("btnRetryThis"))}</button>` : "",
-      blank ? `<button type="button" class="btn tiny" data-q-copy="${escapeHtml(q.id)}" title="${escapeHtml(uiText("copyProblemNote"))}">${escapeHtml(uiText("btnCopyProblem"))}</button>` : "",
-      q.status !== "running" ? `<button type="button" class="btn tiny" data-q-remove="${escapeHtml(q.id)}" title="Remove from the queue">✕</button>` : "",
-    ].join("");
     return `<li class="${escapeHtml(q.status)}" data-q="${escapeHtml(q.id)}"><div class="xq-main"><b>${escapeHtml(q.label)} — ${escapeHtml(q.name + ext)}</b>` +
       `<span class="xq-sub">${escapeHtml(sub)} · ${q.range && typeof q.range === "object" ? `${fmt(q.range.start)}–${fmt(q.range.end)}` : q.range === "in-out" ? "IN–OUT" : "entire timeline"}</span>` +
       (q.status === "running" ? `<div class="progress"><div class="progress-fill" style="width:${(q.progress * 100).toFixed(1)}%"></div></div>` : "") +
@@ -21716,7 +21706,18 @@ function renderQueue() {
       (q.note ? `<span class="xq-note">${escapeHtml(q.note)}</span>` : "") +
       (q.report && q.report.checks.some((c) => !c.ok && c.code === "AUDIO_ONE_SIDED" && oneSidedWarning(c).ids)
         ? `<button type="button" class="btn tiny" data-q-fix="${escapeHtml(q.id)}">${escapeHtml(uiText("own.export-one-sided-fix"))}</button>` : "") +
-      `</div><div class="xq-actions">${escapeHtml(actions)}</div></li>`;
+      // the buttons are markup the editor builds here from escaped text: written out as they are (escaped as text they
+      // showed as code and pushed the row off the queue; #283 needs 〔保存〕 beside 「导好了…」)
+      `</div><div class="xq-actions">${[
+      // 保存 opens the save window again; once a save went through, 已保存
+      q.status === "done" && q.src ? (q.saved ? `<span class="dlv-q-saved">${escapeHtml(uiText("own.q-saved"))}</span>` : `<button type="button" class="btn tiny" data-q-save="${escapeHtml(q.id)}"${q.saving ? ` disabled title="${escapeHtml(uiText("own.save-busy"))}"` : ""}>${escapeHtml(uiText("own.q-save"))}</button>`) : "",
+      q.status === "done" && q.src && window.montclipReveal ? `<button type="button" class="btn tiny" data-q-reveal="${escapeHtml(q.id)}">${escapeHtml(uiText("own.q-reveal"))}</button>` : "",
+      q.bg && q.status === "running" ? `<button type="button" class="btn tiny" data-q-bgcancel="${escapeHtml(q.id)}">${escapeHtml(uiText("term.cancel"))}</button>` : "",
+      // a background export is started again from Export (a new copy of the timeline), not from here
+      !q.bg && (q.status === "failed" || q.status === "cancelled") ? `<button type="button" class="btn tiny" data-q-retry="${escapeHtml(q.id)}">${escapeHtml(uiText("btnRetryThis"))}</button>` : "",
+      blank ? `<button type="button" class="btn tiny" data-q-copy="${escapeHtml(q.id)}" title="${escapeHtml(uiText("copyProblemNote"))}">${escapeHtml(uiText("btnCopyProblem"))}</button>` : "",
+      q.status !== "running" ? `<button type="button" class="btn tiny" data-q-remove="${escapeHtml(q.id)}" title="Remove from the queue">✕</button>` : "",
+    ].join("")}</div></li>`;
   }).join("");
 }
 function renderQueueProgress() {
@@ -21841,13 +21842,10 @@ function bgExportTitle(j) {
 function renderBgExport(j = bgExport && bgExport.job()) {
   const b = $("btnExport");
   if (b && j) {
-    // the top bar's button holds 「⬇ 37%」 only (VV / JJ, #283: nothing longer fits a narrow window); the words and how
-    // long is left are its tooltip and its accessible name, and the progress window and the queue show them
-    const long = j.hasProgress ? uiText("own.bg-export-btn", { pct: Math.round((j.progress || 0) * 100) }) : uiText("own.bg-export-preparing");
+    b.textContent = j.hasProgress ? uiText("own.bg-export-btn", { pct: Math.round((j.progress || 0) * 100) }) : uiText("own.bg-export-preparing");
     b.dataset.exportShort = j.hasProgress ? "⬇ " + Math.round((j.progress || 0) * 100) + "%" : "⬇ …";
-    b.textContent = b.dataset.exportShort;
-    b.title = long;
-    b.setAttribute("aria-label", long);
+    b.title = b.textContent;
+    b.setAttribute("aria-label", b.textContent);
     b.classList.add("bg-exporting");
     b.disabled = false;
   } else if (b && b.classList.contains("bg-exporting")) {

@@ -144,7 +144,7 @@ BrowserWindow.prototype.loadURL = async function (...args) {
       bgExport.receive=(m)=>{const t=window.__bgStartup;if(t&&!t.firstProgressAt){t.events.push({type:m.type,phase:m.phase,elapsedMs:Date.now()-t.clickAt});if(m.type==='progress'&&Number.isFinite(m.f))t.firstProgressAt=Date.now();}return receive(m);};
     })()`);
     await startFromDialog();
-    check('both surfaces say preparing before progress', await read(`!bgExport.job().hasProgress && document.getElementById('btnExport').textContent==='准备导出…' && els.exportTitle.textContent==='准备导出…'`));
+    check('both surfaces say preparing before progress', await read(`!bgExport.job().hasProgress && document.getElementById('btnExport').textContent==='准备导出…' && els.exportTitle.textContent.startsWith('准备导出… 长录像要等一会儿')`));   // #283: the progress window says the wait may be long
     for(let i=0;i<1200 && !(await read('window.__bgStartup.firstProgressAt'));i++) await wait(25);
     out('BG_STARTUP_OBSERVATION', await read(`({...window.__bgStartup,clickToFirstProgressMs:window.__bgStartup.firstProgressAt-window.__bgStartup.clickAt})`));
     await wait(300);

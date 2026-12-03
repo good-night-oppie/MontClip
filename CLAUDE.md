@@ -2938,9 +2938,9 @@ Export is the Export button → dialog, or `montclip_export` from an agent (belo
    (`bg-export.js`, MontClip#263): a hidden page of the editor (`/?exportWorker=<id>`)
    renders a copy of the timeline taken when Export is clicked, so the progress
    window can be closed and editing goes on; later edits are not in that file. The
-   top bar's Export button shows ⬇ … until the first progress message, then ⬇ N% (its tooltip has
-   the words); the progress title shows the wait line (see "From a long recording to the first slice").
-   The button reopens the progress window
+   top bar's Export button shows Preparing export… until the first progress message, then Exporting N%
+   (⬇ … / ⬇ N% on a narrow window); the progress title shows the wait line (see "From a long recording to the
+   first slice"). The button reopens the progress window
    (Cancel). The toast and queue name the file; only a changed timeline adds the
    click time (HH:MM) and asks to export again to include later edits. Readback
    warnings precede that message on a separate line. One background export at a time. It stays in the window
@@ -3379,7 +3379,7 @@ no outbound request. The pure logic is in `auto-slices.js`; `test/first-slice-28
   first 10 s or under 3 %; 大约还要 N 分钟 (rounded up; 大约还要 H 小时 M 分 past an hour); 不到 1 分钟; 已用 N 秒 where a stretch
   has no percentage (never a made-up rest); 还在处理，这一步比较慢 when nothing moved for 30 s. The number changes at most
   every 5 s and goes up only when the new estimate is more than 20 % above the one shown. The top bar's Export button
-  holds 「⬇ 37%」 only; the words are its tooltip and accessible name.
+  is as before (its words, and 「⬇ 37%」 alone on a narrow window); the progress window and the queue carry the line.
 - **Before it starts.** Right above 〔开始找高光〕, 「这一步在你的电脑上完成。」 is drawn by `runsHere({subs, subMode})`, the same
   judgment the search runs by: a way of making subtitles that is not listed in `SUB_WAYS` as staying on this computer
   hides the line, and the search is then not started from here. While the line holds, every request of the search goes
@@ -3395,7 +3395,9 @@ no outbound request. The pure logic is in `auto-slices.js`; `test/first-slice-28
   文件夹：{file}」. The main process works the folder out (`desktop/export-downloads.js` `savedFolder`): the last folder's
   name only, the system's Desktop / Downloads / Videos … by the name the interface language shows, 「已存进你的个人文件夹」
   for her personal folder, 「已存好：{file}」 for a drive's root. `montclip:download:done` carries `{state, name, removed,
-  folder: {kind, label}}`; no path and no user name reaches the page. There is no open-folder button with it.
+  folder: {kind, label, file}}` (file: the name it was saved under); no path and no user name reaches the page. There is
+  no open-folder button with it. The queue's buttons (保存, 重试这条 …) are written out as buttons: escaped as text they
+  had shown as code and broken the row.
 - **Round captions.** Beside the caption style, 字体：跟随样式 / 圆体（幼圆）puts the system's own round face (`YouYuan`) on
   the captions (locked ones stay; one undo step) and on captions made afterwards. Where this computer does not have the
   face the option is grey and reads 「这台电脑上没有这个字体」; nothing is drawn in another face in its place. Preview and
