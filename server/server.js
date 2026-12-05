@@ -1136,23 +1136,26 @@ function serveFile(req, res, filePath, opts = {}) {
       extra["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
       extra["X-Content-Type-Options"] = "nosniff";
     }
-    const range = req.headers.range;
+    const range = req.method === "GET" && req.headers.range;
     if (range) {
       const m = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
       let start = -1, end = -1;
-      if (m && st.size > 0 && (m[1] || m[2]) && m[1].length <= 20 && m[2].length <= 20) {
+      if (m && st.size > 0 && (m[1] || m[2])) {
+        // Keep the decimal bounds exact until they have been clipped to the file.
+        const size = BigInt(st.size);
+        const last = size - 1n;
         if (!m[1]) {
-          const suffix = Number(m[2]);
-          if (suffix > 0) {
-            start = suffix >= st.size ? 0 : st.size - suffix;
-            end = st.size - 1;
+          const suffix = BigInt(m[2]);
+          if (suffix > 0n) {
+            start = suffix >= size ? 0 : Number(size - suffix);
+            end = Number(last);
           }
         } else {
-          const rawStart = Number(m[1]);
-          const rawEnd = m[2] ? Number(m[2]) : st.size - 1;
-          if (Number.isSafeInteger(rawStart) && rawStart < st.size && rawStart <= rawEnd) {
-            start = rawStart;
-            end = Math.min(rawEnd, st.size - 1);
+          const rawStart = BigInt(m[1]);
+          const rawEnd = m[2] ? BigInt(m[2]) : last;
+          if (rawStart < size && rawStart <= rawEnd) {
+            start = Number(rawStart);
+            end = Number(rawEnd < last ? rawEnd : last);
           }
         }
       }
@@ -1167,7 +1170,6 @@ function serveFile(req, res, filePath, opts = {}) {
         "Content-Range": `bytes ${start}-${end}/${st.size}`,
         "Content-Length": end - start + 1, ...extra,
       });
-      if (req.method === "HEAD") { res.end(); return; }
       pipeFileStream(fs.createReadStream(filePath, { start, end }), res);
     } else {
       if (responseClosed(res)) return;

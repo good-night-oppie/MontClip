@@ -420,3 +420,83 @@ stream.pipeline = function(...args) {
   const ok = await fetch(`http://127.0.0.1:${port}/api/project`);
   assert.equal(ok.status, 200);
 });
+
+test("HEAD ignores valid and invalid Range headers and sends no file body", async (t) => {
+  const dir = makeDataDir(t, seedProject({ revision: 1 }));
+  const mediaDir = path.join(dir, "media");
+  fs.mkdirSync(mediaDir, { recursive: true });
+  fs.writeFileSync(path.join(mediaDir, "head-probe.mp4"), "0123456789abcdef");
+
+  const hookFile = path.join(tmpDir(t, "mc390-head-"), "hook.cjs");
+  fs.writeFileSync(hookFile, `
+    const fs = require("node:fs");
+    const createReadStream = fs.createReadStream;
+    fs.createReadStream = function (file, ...args) {
+      if (String(file).endsWith("head-probe.mp4")) throw new Error("HEAD opened a file stream");
+      return createReadStream.call(this, file, ...args);
+    };
+  `);
+  const { port } = await startServer(t, dir, { NODE_OPTIONS: `--require "${hookFile}"` });
+
+  const head = (range) => new Promise((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1", () => {
+      const header = range ? `Range: ${range}\r\n` : "";
+      socket.write(`HEAD /media/head-probe.mp4 HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n${header}\r\n`);
+    });
+    socket.setEncoding("utf8");
+    let response = "";
+    socket.on("data", (chunk) => { response += chunk; });
+    socket.on("error", reject);
+    socket.on("end", () => resolve(response));
+  });
+  const [status, ...fields] = (await head()).split("\r\n");
+  assert.match(status, /^HTTP\/1\.1 200 /);
+  assert.ok(fields.includes("Content-Length: 16"));
+  assert.ok(fields.includes("Content-Type: video/mp4"));
+  assert.ok(fields.includes("Accept-Ranges: bytes"));
+  assert.ok(fields.includes("Cache-Control: no-cache"));
+
+  for (const range of ["bytes=1-3", "bytes=16-", "bytes=oops"]) {
+    await t.test(range, async () => {
+      const response = await head(range);
+      const [headers, body] = response.split("\r\n\r\n", 2);
+      assert.match(headers, /^HTTP\/1\.1 200 /);
+      assert.deepEqual(headers.split("\r\n").slice(1).filter((line) => !line.startsWith("Date:")),
+        fields.filter((line) => line && !line.startsWith("Date:")));
+      assert.equal(body, "");
+    });
+  }
+});
+
+test("GET compares long decimal ranges by value before clipping to the file", async (t) => {
+  const dir = makeDataDir(t, seedProject({ revision: 1 }));
+  const mediaDir = path.join(dir, "media");
+  fs.mkdirSync(mediaDir, { recursive: true });
+  const sample = "0123456789abcdef";
+  fs.writeFileSync(path.join(mediaDir, "range-probe.mp4"), sample);
+  const { port } = await startServer(t, dir);
+  const zeros = "0".repeat(64);
+  const huge = "9".repeat(400);
+  for (const [range, start, end] of [
+    [`bytes=${zeros}-${zeros}3`, 0, 3],
+    [`bytes=4-${huge}`, 4, 15],
+    [`bytes=-${huge}`, 0, 15],
+    [`bytes=-${zeros}4`, 12, 15],
+    [`bytes=${huge}-`, -1, -1],
+    [`bytes=${zeros}16-`, -1, -1],
+    [`bytes=${zeros}4-${zeros}3`, -1, -1],
+    [`bytes=-${zeros}`, -1, -1],
+  ]) {
+    await t.test(range.length > 150 ? range.slice(0, 18) + "…" : range, async () => {
+      const result = await rawGet(port, "/media/range-probe.mp4", { Range: range });
+      if (start < 0) {
+        assert.equal(result.status, 416);
+        assert.equal(result.headers["content-range"], "bytes */16");
+      } else {
+        assert.equal(result.status, 206);
+        assert.equal(result.headers["content-range"], `bytes ${start}-${end}/16`);
+        assert.equal(result.body, sample.slice(start, end + 1));
+      }
+    });
+  }
+});
