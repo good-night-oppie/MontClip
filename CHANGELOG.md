@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Cancelling a static media request no longer stops the internal server. Static file HEAD requests return full resource headers, and GET byte ranges with long decimal offsets are checked against the file size (#390).
+
 - **Breaking — the tools and the launch parameters are renamed, with no alias (#383).** Every tool an agent calls is now `montclip_*` instead of `fablecut_*` (`montclip_export`, `montclip_get_project`, `montclip_patch_project`, …), and every launch parameter is `MONTCLIP_*` instead of `FABLECUT_*` (`MONTCLIP_DATA_DIR`, `MONTCLIP_PORT`, `MONTCLIP_CHROME`, `MONTCLIP_NO_FS_WATCH`, `MONTCLIP_NO_AUTOSTART`, `MONTCLIP_AUTO_VERSION_MIN`, `MONTCLIP_ALLOWED_HOSTS`). The old names are not registered and not read: update agent instructions, MCP permission lists and scripts that use them. Your work stays where it is — the desktop app, the Claude Code plugin and the Cindy plugin hand the same data folder to the server under the new name. If your own script or MCP client configuration still sets `FABLECUT_DATA_DIR`, the server refuses to start and tells you to set `MONTCLIP_DATA_DIR` to the same folder, instead of quietly opening another one; any other old-named parameter is named on stderr and not obeyed. Not renamed: the `~/FableCut` data folder, the `fablecut` command and registration name (Claude Code shows a tool as `mcp__fablecut__montclip_frame`), the `X-FableCut-*` headers and the saved browser settings. `scripts/rename-fablecut-prefix.cjs` does the rename and can be run again on a branch that merged main afterwards.
 
 - Sentence selection can audition through the following caption using local Silero VAD. The selected cut stays the same.
