@@ -130,11 +130,9 @@ function readProject() {
   const raw = fs.readFileSync(scopedProjectFile(), "utf8").replace(new RegExp("^\\uFEFF"), "");
   return JSON.parse(raw);
 }
-function writeProject(doc) {
-  // atomic tmp+rename so the UI's file watcher never sees a half-written doc
-  const file = scopedProjectFile(), tmp = file + ".mcp.tmp";
-  fs.writeFileSync(tmp, JSON.stringify(doc, null, 2));
-  fs.renameSync(tmp, file);
+function writeProject(doc, opts = {}) {
+  // official scoped save channel: checks projectId + revision CAS and writes via unique atomic tmp
+  return taskProjects.saveScoped(callScope.getStore()?.projectId || null, doc, opts);
 }
 /* Optimistic concurrency: revision of project.json when this session last read
    the full document. If the file has moved past it by write time, someone else
@@ -1874,8 +1872,10 @@ async function runTool(name, args, attempt = 0) {
     case "montclip_patch_project": {
       if (!Array.isArray(args.ops) || !args.ops.length) throw new Error("`ops` must be a non-empty array");
       const base = args.baseRevision;
-      if (base != null && !Number.isInteger(base))
-        throw new Error("`baseRevision` must be an integer revision (from montclip_get_project, montclip_status or the last patch result)");
+      if (base != null && (!Number.isSafeInteger(base) || base < 0))
+        throw new Error("`baseRevision` must be a non-negative integer revision (from montclip_get_project, montclip_status or the last patch result)");
+      if (args.batchId != null && (typeof args.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(args.batchId)))
+        throw new Error("`batchId` must be 1–128 letters, digits, _, ., : or -");
       // ops get filled in as they apply (auto ids …); a retry must start from the originals
       const ops = structuredClone(args.ops);
       const filled = base == null ? await backfillDurations() : null;   // with a baseRevision, a write here would itself be the conflict
@@ -1883,13 +1883,17 @@ async function runTool(name, args, attempt = 0) {
       // the ops see the lengths just read, and this patch's write carries them
       if (Array.isArray(filled)) MediaLib.applyBackfill(proj, filled);
       const readRev = proj.revision || 0;
-      const conflict = (rev) => new Error(
+      const plainMsg = ProjectOps.stalePlanMessage(args.language || args.lang);
+      const conflict = (rev) => Object.assign(new Error(
         `CONFLICT — not saved. project.json is at revision ${rev}, but this patch was based on ` +
         `revision ${base ?? readRev}: the project changed in between (the user probably edited in the UI). ` +
         `Re-read the clips you touch (montclip_get_project {compact:true}), then retry with baseRevision:${rev} — ` +
-        `or omit baseRevision to apply on top of the latest anyway.`);
+        `or omit baseRevision to apply on top of the latest anyway.`),
+        { status: 409, code: "STALE_PLAN", userMessage: plainMsg, messages: ProjectOps.STALE_PLAN_MESSAGES });
       if (base != null && readRev !== base) throw conflict(readRev);
       const { notes, toSave } = ProjectOps.applyPatch(proj, ops, {
+        baseRevision: base ?? null,
+        language: args.language || args.lang,
         savedItems,
         audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },   // stems carry the exported sound: track 0
         checkProfile: resolveProfile,
@@ -1906,7 +1910,17 @@ async function runTool(name, args, attempt = 0) {
         throw conflict(diskRev);
       }
       proj.revision = readRev + 1;
-      writeProject(proj);
+      if (args.batchId) proj.lastBatchId = args.batchId;
+      else delete proj.lastBatchId;
+      try {
+        writeProject(proj, { expectedRevision: readRev, baseRevision: base ?? null, language: args.language || args.lang });
+      } catch (e) {
+        if (e && (e.code === "STALE_PLAN" || e.code === "REVISION_CONFLICT")) {
+          if (base == null && attempt < 3) return runTool(name, args, attempt + 1);
+          throw conflict(e.revision ?? readProject().revision ?? 0);
+        }
+        throw e;
+      }
       revisionState.value = proj.revision;
       for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
       return `Patched (revision ${proj.revision}): ${notes.join(" ")}. Now ${proj.clips.length} clip(s), ${proj.media.length} media. UI hot-reloaded.${verWarn}`;
@@ -1938,7 +1952,7 @@ async function runTool(name, args, attempt = 0) {
       // Agents often omit top-level flags they don't know about. Keep panSchema
       // once established so a rewrite that drops pan:0 cannot re-trigger L/R migration.
       if (!(doc.panSchema >= 1) && (cur.panSchema >= 1)) doc.panSchema = 1;
-      writeProject(doc);
+      writeProject(doc, { expectedRevision: args.force ? null : curRev, force: !!args.force });
       revisionState.value = doc.revision;
       return `Saved (revision ${doc.revision}). ${doc.clips.length} clip(s). The editor UI (if open at ${BASE}) has hot-reloaded.${verWarn}`;
     }
