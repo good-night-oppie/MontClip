@@ -83,6 +83,7 @@ const ExportCleanup = require("./export-cleanup");
 const { createPreviewStore } = require("./preview-store");
 const ExportCheck = require("./export-check");
 const { createProjects } = require("./projects");
+const ProjectOps = require("./project-ops");
 const { createHistory } = require("./history");
 const { createEmbed, sameSecret, TASK_ID_RE } = require("./embed");
 
@@ -1419,27 +1420,71 @@ async function handleRequest(req, res) {
     try {
       const body = await readBody(req);
       const data = JSON.parse(body.toString("utf8")); // validate JSON
-      /* Optimistic concurrency: a write whose revision isn't newer than what's
-         on disk was based on a stale read (someone else — the UI or an external
-         tool — saved in between). Reject it instead of clobbering their work.
-         ?force=1 skips the check for deliberate overwrites. */
-      let cur = {};
-      try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\uFEFF"), "")); } catch {}
-      // a save the editor made for another project (it sends the id it loaded) never lands here
-      const meant = req.headers["x-fablecut-project"], open = projects.peekActive();
-      if (meant && open && meant !== open) {
-        sendJSON(res, 409, { error: "another project is open now", revision: cur.revision || 0, project: open });
+      if (!data || typeof data !== "object" || Array.isArray(data)) { sendJSON(res, 400, { error: "project body must be a JSON object" }); return; }
+      const meant = req.headers["x-fablecut-project"] || url.searchParams.get("projectId") || (typeof data.projectId === "string" ? data.projectId : null);
+      const lang = url.searchParams.get("lang") || data.language || data.lang || req.headers["accept-language"] || "zh-CN";
+      const rawBase = url.searchParams.has("baseRevision") ? url.searchParams.get("baseRevision")
+        : req.headers["x-montclip-base-revision"] !== undefined ? req.headers["x-montclip-base-revision"]
+        : Object.hasOwn(data, "baseRevision") ? data.baseRevision : undefined;
+      let baseRevision = null;
+      if (rawBase !== undefined && rawBase !== null) {
+        const parsed = typeof rawBase === "string" && /^\d+$/.test(rawBase.trim()) ? Number(rawBase.trim()) : rawBase;
+        if (!Number.isSafeInteger(parsed) || parsed < 0) { sendJSON(res, 400, { error: "baseRevision must be a non-negative integer" }); return; }
+        baseRevision = parsed;
+      }
+      // Patch payload ({ops, baseRevision?, batchId?}) on the official project save channel
+      if (Array.isArray(data.ops) && !Array.isArray(data.clips)) {
+        if (data.batchId != null && (typeof data.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(data.batchId))) {
+          sendJSON(res, 400, { error: "batchId must be 1–128 letters, digits, _, ., : or -" });
+          return;
+        }
+        let cur = { revision: 0, media: [], clips: [] };
+        try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\uFEFF"), "")); } catch {}
+        const open = projects.peekActive();
+        if (meant && meant !== "?" && meant !== open) {
+          sendJSON(res, 409, { error: "another project is open now", revision: cur.revision || 0, project: open });
+          return;
+        }
+        const curRev = cur.revision || 0;
+        if (baseRevision !== null && curRev !== baseRevision) throw ProjectOps.stalePlanError(lang);
+        const draft = JSON.parse(JSON.stringify(cur));
+        const { notes, toSave } = ProjectOps.applyPatch(draft, structuredClone(data.ops), {
+          baseRevision,
+          language: lang,
+          savedItems: (kind) => readSaved(kind).map((x) => x.data).filter(Boolean),
+          checkProfile: (id) => { const enc = loadEncodeProfiles(); if (!enc.profiles[id]) throw new Error("Unknown encoding profile: " + id); },
+          deliveryPresets: savedDeliveryPresets(),
+        });
+        draft.revision = curRev + 1;
+        if (data.batchId) draft.lastBatchId = data.batchId;
+        else delete draft.lastBatchId;
+        projects.saveOpen(draft, { projectId: meant, expectedRevision: curRev, baseRevision, language: lang });
+        for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
+        onFsChange();
+        sendJSON(res, 200, { ok: true, revision: draft.revision, notes });
         return;
       }
-      if ((data.revision || 0) <= (cur.revision || 0) && url.searchParams.get("force") !== "1") {
-        sendJSON(res, 409, { error: "stale revision — project changed since it was read", revision: cur.revision || 0 });
-        return;
+      const doc = { ...data };
+      delete doc.baseRevision;
+      delete doc.projectId;
+      projects.saveOpen(doc, {
+        projectId: meant,
+        baseRevision,
+        force: url.searchParams.get("force") === "1",
+        language: lang,
+      });
+      sendJSON(res, 200, { ok: true, revision: doc.revision });
+    } catch (e) {
+      if (e && e.code === "STALE_PLAN") {
+        sendJSON(res, 409, { ok: false, status: 409, code: "STALE_PLAN", error: e.userMessage, message: e.userMessage, userMessage: e.userMessage, messages: e.messages });
+      } else if (e && e.code === "PROJECT_MISMATCH") {
+        sendJSON(res, 409, { error: e.message, revision: e.revision || 0, project: e.project });
+      } else if (e && e.code === "REVISION_CONFLICT") {
+        sendJSON(res, 409, { error: e.message, revision: e.revision || 0 });
+      } else {
+        sendJSON(res, (e && e.status) || 400, { error: e && e.message ? e.message : String(e) });
       }
-      const tmp = PROJECT_FILE + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-      fs.renameSync(tmp, PROJECT_FILE);
-      sendJSON(res, 200, { ok: true, revision: data.revision });
-    } catch (e) { sendJSON(res, 400, { error: String(e) }); }
+    }
     return;
   }
 
@@ -2550,7 +2595,7 @@ async function handleRequest(req, res) {
           ? { frames: r.frames, cols: r.cols, rows: r.rows, times: r.times, duration: r.duration, cellWidth: r.width, stats: r.stats }
           : { frames: 1, times: [r.time], stats: r.stats };
         meta.source = pathArg ? pathArg : src;
-        const tmp = cache + ".tmp";
+        const tmp = `${cache}.${process.pid}.${crypto.randomUUID()}.tmp`;
         fs.writeFileSync(tmp, r.jpeg);
         fs.renameSync(tmp, cache); // atomic: a half-written jpeg never gets cached
         fs.writeFileSync(cache.replace(/\.jpg$/, ".json"), JSON.stringify(meta));
@@ -2654,12 +2699,11 @@ async function handleRequest(req, res) {
     if (sseClients.size) { broadcast("media-backfill", JSON.stringify({ updates })); sendJSON(res, 200, { via: "editor", editors: sseClients.size }); return; }
     try {
       const cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\uFEFF"), ""));
+      const prevRev = cur.revision || 0;
       const changed = MediaLib.applyBackfill(cur, updates);
       if (changed) {
-        cur.revision = (cur.revision || 0) + 1;
-        const tmp = PROJECT_FILE + ".tmp";
-        fs.writeFileSync(tmp, JSON.stringify(cur, null, 2));
-        fs.renameSync(tmp, PROJECT_FILE);
+        cur.revision = prevRev + 1;
+        projects.saveOpen(cur, { projectId: projects.peekActive(), expectedRevision: prevRev });
         broadcast("change");
       }
       sendJSON(res, 200, { via: "server", changed, revision: cur.revision || 0 });
