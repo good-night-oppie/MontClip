@@ -125,9 +125,18 @@ test('the server lets go of a file when its download stops half way (pipeline, n
   // With .pipe(res) a cancelled download left the read stream open, so on Windows the export could not be removed
   // (desktop/export-download-smoke.cjs: EPERM, the file stayed). pipeline() closes the file when the response closes.
   const server = fs.readFileSync(path.join(__dirname, '..', 'server/server.js'), 'utf8');
-  const serveFile = server.slice(server.indexOf('function serveFile('), server.indexOf('\n}\n', server.indexOf('function serveFile(')));
-  a.doesNotMatch(serveFile, /createReadStream\([^)]*\)\.pipe\(res\)/);
-  a.equal((serveFile.match(/pipeline\(fs\.createReadStream\(filePath(, \{ start, end \})?\), res, /g) || []).length, 2);
+  const fnSlice = (src, head) => {
+    const i = src.indexOf(head);
+    const end = /\r?\n\}\r?\n/g;
+    end.lastIndex = i;
+    const m = end.exec(src);
+    return src.slice(i, m ? m.index : -1);
+  };
+  const helper = fnSlice(server, 'function pipeFileStream(');
+  const serveFile = fnSlice(server, 'function serveFile(');
+  a.doesNotMatch(server, /\.pipe\(res\)/);
+  a.match(helper, /stream\.pipeline\(rs, res, /);
+  a.equal((serveFile.match(/pipeFileStream\(fs\.createReadStream\(filePath(, \{ start, end \})?\), res\)/g) || []).length, 2);
 });
 
 test('every download says how it ended (VV, 012ba18: a cancelled save still read "Exported … checks passed")', async (t) => {
