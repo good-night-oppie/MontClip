@@ -186,16 +186,16 @@
   }
 
 
-  function applyPatch(targetProj, ops, ctx) {
-    if (!targetProj || typeof targetProj !== "object") throw Object.assign(new Error("project must be an object"), { status: 400 });
+  function applyPatch(proj, ops, ctx) {
+    if (!proj || typeof proj !== "object") throw Object.assign(new Error("project must be an object"), { status: 400 });
     const baseRev = ctx && (ctx.baseRevision !== undefined ? ctx.baseRevision : ctx.expectedRevision);
     if (baseRev !== undefined && baseRev !== null) {
       if (!Number.isSafeInteger(baseRev) || baseRev < 0)
         throw Object.assign(new Error("baseRevision must be a non-negative integer"), { status: 400, code: "INVALID_BASE_REVISION" });
-      if ((targetProj.revision || 0) !== baseRev) throw stalePlanError(ctx && (ctx.language || ctx.lang));
+      if ((proj.revision || 0) !== baseRev) throw stalePlanError(ctx && (ctx.language || ctx.lang));
     }
     if (!Array.isArray(ops) || !ops.length) throw Object.assign(new Error("ops must be a non-empty array"), { status: 400 });
-    const proj = JSON.parse(JSON.stringify(targetProj));
+    const backup = JSON.parse(JSON.stringify(proj));
     const savedItems = (ctx && ctx.savedItems) || (() => []);
     const notes = [];
     const toSave = [];   // [kind, item] — presets / templates written to the library once the project is saved
@@ -1218,10 +1218,14 @@
             "addSequence|openSequence|updateSequence|removeSequence|inSequence)");
       }
     } };
-    EditOps.settleMonoPanReview(proj);   // before the ops: a −1 they set on a mono stem is then the agent's on purpose
-    applyOps(ops);
-    for (const k of Object.keys(targetProj)) if (!(k in proj)) delete targetProj[k];
-    Object.assign(targetProj, proj);
+    try {
+      EditOps.settleMonoPanReview(proj);   // before the ops: a −1 they set on a mono stem is then the agent's on purpose
+      applyOps(ops);
+    } catch (err) {
+      for (const k of Object.keys(proj)) if (!(k in backup)) delete proj[k];
+      Object.assign(proj, backup);
+      throw err;
+    }
     return { notes, toSave };
   }
 
