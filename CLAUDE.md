@@ -101,14 +101,18 @@ Editing via full get→modify→set costs thousands of tokens per change. Cheape
 1. **Plan** from `montclip_get_project {compact:true}` (≈10× smaller than the JSON)
    and `montclip_status` — fetch the full JSON only to inspect exact keyframes.
 2. **Edit** with `montclip_patch_project` ops — send only what changes, e.g.
-   `{ops:[{op:"updateClip", id:"c_v2", set:{props:{filterPreset:"noir"}}}]}`.
-   It re-reads the latest document internally, so it is merge-safe by design
-   (no CONFLICT dance) and never destroys concurrent UI tweaks. To also be sure
-   the clips you touch haven't changed since you looked, pass `baseRevision`
-   (the `revision` you planned from — `montclip_get_project`, `montclip_status`
-   or the last "Patched (revision N)" result): if the project has moved past it,
-   the patch is refused with "CONFLICT — not saved" and the current revision.
-   Re-check the clips, then retry with that revision.
+   `{baseRevision:7,ops:[{op:"updateClip",id:"c_v2",set:{props:{filterPreset:"noir"}}}]}`.
+   Use the revision read when planning the edit. A populated timeline requires a
+   non-negative safe integer, including numeric zero for revision zero. On a
+   conflict, read the current timeline before rebuilding the edit. Pass
+   `dryRun:true` to inspect the changes without saving. Replace one track with
+   `{op:"replaceTrack",track:"V2",clips:[...]}`; an empty list clears the track.
+   Replace captions with `{op:"replaceCaptions",captions:[...]}`. Each entry is a
+   native text clip with a stable ID and `props.caption:true`. An empty list
+   clears captions across the open sequence and preserves ordinary titles.
+   Requests containing `force:true` are refused in both preview and commit.
+   HTTP clients send the operations to `POST /api/project/patch` with the
+   `projectId` from the project's `X-FableCut-Project` response header.
 3. **Docs**: request `montclip_docs {section:"schema"}` (or "Recipes", "Remake", …)
    instead of the whole manual; skip it entirely if the schema is already in context.
 4. **Media questions** (duration, resolution, fps, codec, audio channels, file
