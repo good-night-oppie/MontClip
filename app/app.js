@@ -2332,6 +2332,7 @@ async function syncFromServer(force) {
     // so Ctrl+Z takes it back first instead of replaying an older step over it.
     const before = !state.compCtx && SeqLib.activeId(data) === SeqLib.activeId(project) ? undoSnapshot() : null;
     const mediaBefore = project.media;
+    const extraBefore = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
     let clash = false;
     if (runtime.saveTimer) { // unsaved local edit vs. external write: external wins, tell the user
       clearTimeout(runtime.saveTimer); runtime.saveTimer = null;
@@ -2340,7 +2341,9 @@ async function syncFromServer(force) {
       clash = true;
     }
     applyProject(data);
-    const step = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media);
+    const extraAfter = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
+    const batchId = !clash && typeof data.lastBatchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(data.lastBatchId) ? data.lastBatchId : null;
+    const step = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media, extraBefore, extraAfter, batchId);
     if (step) { pushUndo(step, { noEvent: true }); persistUndoSoon(); }
     if (clash) toast(step ? "The project was changed from outside while you were editing. Ctrl+Z puts your version back."
       : "Project was updated externally — your last change may need redoing.");
@@ -5089,6 +5092,20 @@ function initProjectsUi() {
 function undoSnapshot() {
   return JSON.stringify({ clips: project.clips, markers: project.markers || [], comps: project.comps || [] });
 }
+function timelineExtraSnapshot() {
+  const out = {};
+  if (typeof serializeTracks === "function") out.tracks = serializeTracks();
+  else if (Array.isArray(project.tracks)) out.tracks = JSON.parse(JSON.stringify(project.tracks));
+  for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
+    if (project[k] !== undefined) out[k] = JSON.parse(JSON.stringify(project[k]));
+  }
+  return out;
+}
+function withBatchId(snap, batchId) {
+  if (typeof snap !== "string" || !batchId || !/^[A-Za-z0-9_.:-]{1,128}$/.test(batchId)) return snap;
+  try { const o = JSON.parse(snap); if (o && typeof o === "object" && !Array.isArray(o)) { o.batchId = batchId; return JSON.stringify(o); } } catch {}
+  return snap;
+}
 /** Record an undo step — `snap` lets an edit snapshot first and record only
  *  once it knows it changed something. */
 function pushUndo(snap = undoSnapshot(), { eventId = null, capability = "manual_edit", args = {}, noEvent = false } = {}) {
@@ -5098,6 +5115,33 @@ function pushUndo(snap = undoSnapshot(), { eventId = null, capability = "manual_
     catch { eventId = null; }   // a step is never refused for its log entry
   }
   if (eventId) snap = withEventId(snap, eventId);
+  let batchId = null;
+  if (typeof snap === "string" && snap.includes('"batchId":')) {
+    try { const parsed = JSON.parse(snap); if (parsed && typeof parsed.batchId === "string") batchId = parsed.batchId; } catch {}
+  }
+  if (!batchId && eventId) {
+    const ev = eventLog().get(eventId);
+    if (ev && ev.actor === "ai" && typeof ev.runId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(ev.runId)) { batchId = ev.runId; try { const o = JSON.parse(snap); if (o && typeof o === "object" && !Array.isArray(o)) { const eid = o.eventId; delete o.eventId; o.batchId = batchId; snap = eid ? withEventId(JSON.stringify(o), eid) : JSON.stringify(o); } } catch {} }
+  }
+  if (batchId && runtime.undo.length) {
+    try {
+      const prev = JSON.parse(runtime.undo.at(-1));
+      if (prev && typeof prev === "object" && !Array.isArray(prev) && prev.batchId === batchId) {
+        const cur = JSON.parse(snap);
+        const ids = Array.isArray(prev.batchEvents) ? prev.batchEvents.slice() : (prev.eventId ? [prev.eventId] : []);
+        if (eventId && !ids.includes(eventId)) ids.push(eventId);
+        if (ids.length) prev.batchEvents = ids;
+        for (const k of ["media", "timelineExtra", "rangeState", "seqClips"]) {
+          if (prev[k] === undefined && cur && cur[k] !== undefined) prev[k] = cur[k];
+        }
+        const firstId = prev.eventId;
+        if (firstId) { delete prev.eventId; runtime.undo[runtime.undo.length - 1] = withEventId(JSON.stringify(prev), firstId); }
+        else runtime.undo[runtime.undo.length - 1] = JSON.stringify(prev);
+        runtime.redo.length = 0;
+        return;
+      }
+    } catch {}
+  }
   runtime.undo.push(snap);
   if (runtime.undo.length > 100) runtime.undo.shift();
   runtime.redo.length = 0;
@@ -5121,6 +5165,16 @@ function restoreSnapshot(json) {
   else {
     project.clips = snap.clips; project.markers = snap.markers; if (snap.comps) project.comps = snap.comps;
     if (snap.rangeState) Object.assign(project, snap.rangeState);
+    if (snap.timelineExtra && typeof snap.timelineExtra === "object") {
+      for (const [k, v] of Object.entries(snap.timelineExtra)) {
+        if (k === "tracks") {
+          if (typeof applyTracksFromProject === "function") { applyTracksFromProject(v); if (typeof serializeTracks === "function") project.tracks = serializeTracks(); }
+          else project.tracks = JSON.parse(JSON.stringify(v));
+        } else {
+          project[k] = JSON.parse(JSON.stringify(v));
+        }
+      }
+    }
     if (snap.media) {
       const before = new Map(project.media.map((m) => [m.id, m.src]));
       project.media = snap.media;
@@ -5131,26 +5185,51 @@ function restoreSnapshot(json) {
   }
   runtime.compGen = (runtime.compGen || 0) + 1;
 }
-/** The current state to step back to, carrying the media list when `snap` does
- *  (removing, relinking or replacing media), so redo puts it back too. */
+/** The current state to step back to, carrying media / timelineExtra / batch metadata when `snap` does,
+ *  so a single Undo or Redo puts the entire batch back at once. */
 function counterSnapshot(snap) {
-  if (snap.includes('"rangeState":')) return JSON.stringify({ ...JSON.parse(undoSnapshot()), ...(JSON.parse(snap).agentApplyId ? {agentApplyId:JSON.parse(snap).agentApplyId} : {}), rangeState: {
-    inPoint: project.inPoint ?? null, outPoint: project.outPoint ?? null, captionOmissions: project.captionOmissions || [],
-  } });
-  if (!snap.includes('"media":')) return undoSnapshot();
-  return JSON.stringify({ clips: project.clips, markers: project.markers || [], comps: project.comps || [], media: project.media,
-    ...(hasSeqClips(snap) ? { seqClips: otherSequenceClips() } : {}) });
+  if (typeof snap !== "string" || !snap.startsWith("{")) return undoSnapshot();
+  const special = snap.includes('"rangeState":') || snap.includes('"media":') || snap.includes('"timelineExtra":')
+    || snap.includes('"batchId":') || snap.includes('"batchEvents":') || snap.includes('"outside":') || snap.includes('"agentApplyId":');
+  if (!special) return undoSnapshot();
+  let parsed = null;
+  try { parsed = JSON.parse(snap); } catch { return undoSnapshot(); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undoSnapshot();
+  const out = {};
+  if (parsed.outside === true) out.outside = true;
+  if (typeof parsed.batchId === "string") out.batchId = parsed.batchId;
+  if (Array.isArray(parsed.batchEvents)) out.batchEvents = parsed.batchEvents;
+  if (parsed.agentApplyId) out.agentApplyId = parsed.agentApplyId;
+  Object.assign(out, JSON.parse(undoSnapshot()));
+  if (parsed.rangeState) {
+    out.rangeState = { inPoint: project.inPoint ?? null, outPoint: project.outPoint ?? null, captionOmissions: project.captionOmissions || [] };
+  }
+  if (parsed.timelineExtra && typeof parsed.timelineExtra === "object") {
+    const extra = {};
+    for (const k of Object.keys(parsed.timelineExtra)) {
+      if (k === "tracks") extra.tracks = typeof serializeTracks === "function" ? serializeTracks() : JSON.parse(JSON.stringify(project.tracks || []));
+      else extra[k] = project[k] === undefined ? null : JSON.parse(JSON.stringify(project[k]));
+    }
+    out.timelineExtra = extra;
+  }
+  if (parsed.media !== undefined) out.media = project.media;
+  if (parsed.seqClips !== undefined && typeof otherSequenceClips === "function") out.seqClips = otherSequenceClips();
+  return JSON.stringify(out);
 }
 /** The undo step for an edit made outside this tab (an agent, another tab): the timeline as it was
  *  (`before`), marked so undo can say what it took back — or null when the open timeline didn't change.
- *  When the edit removed media, the step carries the media list as it was too, so the clips it puts
- *  back find their files (and redo, whose counter-snapshot then carries media, takes them out again). */
-function outsideEditStep(before, after, mediaBefore = null, mediaAfter = null) {
-  if (before === after || snapshotKey(before) === snapshotKey(after)) return null;
-  const now = new Set((mediaAfter || []).map((m) => m.id));
-  const lost = (mediaBefore || []).some((m) => !now.has(m.id));
-  const snap = lost ? before.slice(0, -1) + ',"media":' + JSON.stringify(mediaBefore) + "}" : before;
-  return '{"outside":true,' + snap.slice(1);
+ *  Carries media or timelineExtra when the edit changed them (added, removed or modified), and batchId
+ *  when part of a multi-call assistant turn so one Undo/Redo steps across the whole batch. */
+function outsideEditStep(before, after, mediaBefore = null, mediaAfter = null, extraBefore = null, extraAfter = null, batchId = null) {
+  const clipsChanged = before !== after && snapshotKey(before) !== snapshotKey(after);
+  const mediaChanged = (mediaBefore != null || mediaAfter != null) && stableJson(mediaBefore || []) !== stableJson(mediaAfter || []);
+  const extraChanged = extraBefore != null && extraAfter != null && stableJson(extraBefore) !== stableJson(extraAfter);
+  if (!clipsChanged && !mediaChanged && !extraChanged) return null;
+  let tail = before.slice(1);
+  if (mediaChanged) tail = tail.slice(0, -1) + ',"media":' + JSON.stringify(mediaBefore || []) + "}";
+  if (extraChanged) tail = tail.slice(0, -1) + ',"timelineExtra":' + JSON.stringify(extraBefore) + "}";
+  const prefix = '{"outside":true' + (batchId ? ',"batchId":' + JSON.stringify(batchId) : "") + ",";
+  return prefix + tail;
 }
 /** An undo snapshot to compare by: loading a page relinks each picture to its audio stems under fresh linkGroup ids
  *  (edit-ops.js relinkClips), so which clips share a group counts, not the group's name. Without this a reload, or an
@@ -5180,7 +5259,7 @@ function stableJson(v) {
   }
   return JSON.stringify(v);
 }
-const isOutsideStep = (snap) => typeof snap === "string" && snap.startsWith('{"outside":true,');
+const isOutsideStep = (snap) => typeof snap === "string" && (snap.startsWith('{"outside":true,') || (snap.includes('"outside":true') && (() => { try { return JSON.parse(snap).outside === true; } catch { return false; } })()));
 /* Editor events (agent-events.js): each undo step carries the id of its event at the start of its snapshot. */
 /** The project's event log; without agent-events.js (a page or test without it) a log that keeps nothing. */
 function eventLog() {
@@ -5189,7 +5268,7 @@ function eventLog() {
   const none = () => { throw new Error("EVENT_LOG_UNAVAILABLE"); };
   return { append: none, move: none, get: () => null, settle() {}, list: () => [], toJSON: () => undefined, undoPlan: () => ({ ok: false, code: "RUN_EMPTY" }) };
 }
-function eventIdOf(snap) { const m = typeof snap === "string" && /^{"eventId":"([A-Za-z0-9_-]{1,128})"/.exec(snap); return m ? m[1] : null; }
+function eventIdOf(snap) { const m = typeof snap === "string" && /^\{"eventId":"([A-Za-z0-9_-]{1,128})"/.exec(snap); return m ? m[1] : null; }
 function withEventId(snap, id) {
   if (typeof snap !== "string" || eventIdOf(snap)) return snap;
   if (snap.startsWith("[")) return '{"eventId":' + JSON.stringify(id) + ',"clipsOnly":' + snap + "}";   // a gesture's clips-only step
@@ -5204,9 +5283,29 @@ function undoEvent(id) {
 }
 /** Undo a whole run (every applied step of one AI run) at once, while they are the newest undo steps. */
 function undoRun(runId) {
-  const plan = eventLog().undoPlan(runId, runtime.undo.map(eventIdOf));
+  const expanded = [];
+  for (const s of runtime.undo) {
+    let ids = null;
+    if (typeof s === "string" && s.includes('"batchEvents":')) {
+      try { const p = JSON.parse(s); if (Array.isArray(p.batchEvents) && p.batchEvents.length) ids = p.batchEvents; } catch {}
+    }
+    if (ids) expanded.push(...ids);
+    else expanded.push(eventIdOf(s));
+  }
+  const plan = eventLog().undoPlan(runId, expanded);
   if (!plan.ok) return plan;
-  for (let i = 0; i < plan.events.length; i++) undo();
+  const target = new Set(plan.events);
+  while (runtime.undo.length) {
+    const top = runtime.undo.at(-1);
+    let topIds = [eventIdOf(top)].filter(Boolean);
+    if (typeof top === "string" && top.includes('"batchEvents":')) {
+      try { const p = JSON.parse(top); if (Array.isArray(p.batchEvents) && p.batchEvents.length) topIds = p.batchEvents; } catch {}
+    }
+    if (!topIds.length || !topIds.every((x) => target.has(x))) break;
+    for (const x of topIds) target.delete(x);
+    undo();
+    if (!target.size) break;
+  }
   return plan;
 }
 function undo() {
@@ -5215,28 +5314,53 @@ function undo() {
   // the assistant's reframe: back to the sequence it was made from, the copy deleted (no redo)
   const rf = typeof snap === "string" && snap.includes('"agentReframeBack":') ? agentReframeBackOf(snap) : null;
   if (rf) { if (undoAgentReframe(snap, rf)) { runtime.redo.length = 0; if (id) moveEvent(id, "undone"); } return; }
-  runtime.redo.push(id ? withEventId(counterSnapshot(snap), id) : counterSnapshot(snap));
-  if (id) moveEvent(id, "undone");
+  let batchIds = null;
+  if (typeof snap === "string" && snap.includes('"batchEvents":')) {
+    try { const p = JSON.parse(snap); if (Array.isArray(p.batchEvents)) batchIds = p.batchEvents; } catch {}
+  }
+  const counter = counterSnapshot(snap);
+  runtime.redo.push(id ? withEventId(counter, id) : counter);
+  if (batchIds && batchIds.length) { for (const eid of batchIds) moveEvent(eid, "undone"); }
+  else if (id) moveEvent(id, "undone");
   const tracksBefore = typeof trackPicks === "function" ? trackPicks() : null;
   restoreSnapshot(snap);
   pruneSelection();
   scheduleSave(); renderInspector();
-  if (isOutsideStep(snap)) toast(uiText("own.undo-outside"));
+  if (typeof isOutsideStep === "function" && isOutsideStep(snap)) toast(uiText("own.undo-outside"));
   if (tracksBefore) noteTrackUndo(tracksBefore);   // a track change undone (VV on #177): say which track is in use again
 }
 function redo() {
   if (!runtime.redo.length) return;
   const snap = runtime.redo.pop(), of = eventIdOf(snap);
-  // a redone step is a new event (events only move forward); it points at the one it redoes
+  let batchIds = null;
+  if (typeof snap === "string" && snap.includes('"batchEvents":')) {
+    try { const p = JSON.parse(snap); if (Array.isArray(p.batchEvents) && p.batchEvents.length) batchIds = p.batchEvents; } catch {}
+  }
+  // a redone step is a new event (events only move forward); for a batch, record one redo event per step in order
   let id = null;
-  if (of) try { id = eventLog().append({ id: crypto.randomUUID(), runId: eventLog().get(of)?.runId || crypto.randomUUID(), step: 1, capability: "redo", args: { of },
-    actor: "streamer", risk: "undoable", state: "applied", revisionBefore: project.revision ?? null, revisionAfter: null, at: new Date().toISOString() }).id; } catch { id = null; }
-  runtime.undo.push(id ? withEventId(counterSnapshot(snap), id) : counterSnapshot(snap));
+  let nextCounter = counterSnapshot(snap);
+  if (batchIds && batchIds.length) {
+    const redoneIds = [];
+    const runId = (of && eventLog().get(of)?.runId) || crypto.randomUUID();
+    for (let i = 0; i < batchIds.length; i++) {
+      try {
+        redoneIds.push(eventLog().append({ id: crypto.randomUUID(), runId, step: i + 1, capability: "redo", args: { of: batchIds[i] },
+          actor: "streamer", risk: "undoable", state: "applied", revisionBefore: project.revision ?? null, revisionAfter: null, at: new Date().toISOString() }).id);
+      } catch {}
+    }
+    id = redoneIds[0] || null;
+    if (redoneIds.length) {
+      try { const c = JSON.parse(nextCounter); c.batchEvents = redoneIds; nextCounter = JSON.stringify(c); } catch {}
+    }
+  } else if (of) {
+    try { id = eventLog().append({ id: crypto.randomUUID(), runId: eventLog().get(of)?.runId || crypto.randomUUID(), step: 1, capability: "redo", args: { of },
+      actor: "streamer", risk: "undoable", state: "applied", revisionBefore: project.revision ?? null, revisionAfter: null, at: new Date().toISOString() }).id; } catch { id = null; }
+  }
+  runtime.undo.push(id ? withEventId(nextCounter, id) : nextCounter);
   restoreSnapshot(snap);
   pruneSelection();
   scheduleSave(); renderInspector();
 }
-
 /** A command for this tab from outside it (POST /api/ui/command — an agent in Cindy, the transcript panel):
  *  undo / redo run the tab's own undo stack, seek moves the playhead, state only reports. The answer goes back
  *  on /api/ui/command/result; the first tab to answer wins. */
