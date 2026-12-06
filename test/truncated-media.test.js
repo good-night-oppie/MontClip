@@ -125,13 +125,13 @@ test("MCP import: the cut WebM gets its length; the cut MP4 says ffprobe couldn'
     { op: "overwrite", mediaId: mp4.id, at: 0, duration: 2 },
     { op: "addClip", clip: { mediaId: mp4.id, kind: "video", track: "V1", start: 0, in: 0, duration: 2 } },
   ]) {
-    const r = await mcp.callTool("montclip_patch_project", { ops: [op] });
+    const r = await mcp.patchProject({ ops: [op] });
     a.equal(r.isError, true, op.op + " was refused: " + r.text);
     a.match(r.text, /length/i, r.text);
   }
   a.equal(readProject(data).clips.length, 0, "nothing reached the timeline");
   // the WebM, now with its length, places as any file does
-  const ok = await mcp.callTool("montclip_patch_project", { ops: [{ op: "insert", mediaId: webm.id, at: 0 }] });
+  const ok = await mcp.patchProject({ ops: [{ op: "insert", mediaId: webm.id, at: 0 }] });
   a.equal(ok.isError, false, ok.text);
 });
 
@@ -183,10 +183,10 @@ test("no editor open: an entry with no length gets it from ffprobe when the agen
   a.equal(after.media[1].durationUnknown, true, "the MP4 nothing can read is marked");
   a.ok(after.revision > 5, "written back as an edit");
   // and a patch on it is told why, without an editor anywhere
-  const r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "insert", mediaId: "m_mp4", at: 0, duration: 1 }] });
+  const r = await mcp.patchProject({ ops: [{ op: "insert", mediaId: "m_mp4", at: 0, duration: 1 }] });
   a.equal(r.isError, true);
   a.match(r.text, /no length MontClip could read/, r.text);
-  const ok = await mcp.callTool("montclip_patch_project", { ops: [{ op: "insert", mediaId: "m_webm", at: 0 }] });
+  const ok = await mcp.patchProject({ ops: [{ op: "insert", mediaId: "m_webm", at: 0 }] });
   a.equal(ok.isError, false, ok.text);
 });
 
