@@ -122,6 +122,23 @@ test('a stretch of speech up to 20 s is decoded whole, exactly as before', async
   } finally { S.done(); }
 });
 
+test('speech longer than the VAD cap (55 s): the VAD\'s own cut there has no overlap; pieces are planned on each side', async () => {
+  // the real VAD cuts a stretch that never pauses at maxSpeechDuration; the stand-in does the same at 55 s
+  const { VAD } = require('../server/asr-local');
+  a.equal(VAD.maxSpeechDuration, 55);
+  const S = setup(talkWav(65, []));
+  try {
+    const { sherpa, decoded, segments } = fakeSherpa([VAD.maxSpeechDuration * RATE]);
+    const r = await require('../server/asr-local').createAsr({ asrDir: S.dir, store: S.store, ffmpeg: ffmpeg(), sherpa }).transcribe(S.file, {});
+    a.deepEqual(segments.map((s) => [s.start / RATE, s.samples.length / RATE]), [[0, 55], [55, 10]]);
+    // 55 s: forced cuts at 20 and 40 s with 0.3 s read each side; then the other 10 s from exactly 55 s, nothing before
+    a.deepEqual(decoded.map((n) => Math.round(n / RATE * 1000) / 1000), [20.3, 20.6, 15.3, 10]);
+    const near = r.words.filter((w) => w[1] > 54 && w[1] < 56).map((w) => w[1]);
+    a.deepEqual(near, [54.2, 55, 55.5], 'each side of the 55 s cut says only what it heard: no overlap there');
+    for (let k = 1; k < r.words.length; k++) a.ok(r.words[k][1] > r.words[k - 1][1]);
+  } finally { S.done(); }
+});
+
 test('the VAD maximum is only a safety cap above the 20 s piece, inside the VAD buffer', () => {
   const { VAD } = require('../server/asr-local');
   const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'asr-local.js'), 'utf8');
