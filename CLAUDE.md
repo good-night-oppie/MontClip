@@ -107,7 +107,10 @@ Editing via full get→modify→set costs thousands of tokens per change. Cheape
    the clips you touch haven't changed since you looked, pass `baseRevision`
    (the `revision` you planned from — `montclip_get_project`, `montclip_status`
    or the last "Patched (revision N)" result): if the project has moved past it,
-   the patch is refused with "CONFLICT — not saved" and the current revision.
+   the entire batch is atomically refused (HTTP 409 on `PUT /api/project`, `CONFLICT — not saved`
+   with plain-language `userMessage` on `montclip_patch_project`) with zero partial writes.
+   Pass optional `batchId` when an assistant turn spans multiple `montclip_patch_project` calls so the
+   editor coalesces the turn into one Undo/Redo unit alongside single-call multi-op batches.
    Re-check the clips, then retry with that revision.
 3. **Docs**: request `montclip_docs {section:"schema"}` (or "Recipes", "Remake", …)
    instead of the whole manual; skip it entirely if the schema is already in context.
