@@ -130,11 +130,9 @@ function readProject() {
   const raw = fs.readFileSync(scopedProjectFile(), "utf8").replace(new RegExp("^\\uFEFF"), "");
   return JSON.parse(raw);
 }
-function writeProject(doc) {
+function writeProject(doc, options) {
   // atomic tmp+rename so the UI's file watcher never sees a half-written doc
-  const file = scopedProjectFile(), tmp = file + ".mcp.tmp";
-  fs.writeFileSync(tmp, JSON.stringify(doc, null, 2));
-  fs.renameSync(tmp, file);
+  require("./project-save").saveProject(scopedProjectFile(), doc, options);
 }
 /* Optimistic concurrency: revision of project.json when this session last read
    the full document. If the file has moved past it by write time, someone else
@@ -1723,8 +1721,13 @@ async function callTool(name, args, opts = {}) {
 }
 async function dispatchTool(name, args, opts = {}) {
   const o = typeof opts === "number" ? { attempt: opts } : opts || {};
-  if ((LONG_TOOLS.has(name) && (args.wait_ms != null || args.taskId)) || args.idempotency_key) {
+  if ((LONG_TOOLS.has(name) && (args.wait_ms != null || args.taskId)) || (args.idempotency_key && !(name === "montclip_patch_project" && args.dryRun === true))) {
     const { wait_ms, taskId, idempotency_key, ...input } = args;
+    if (name === "montclip_patch_project" && !taskId) {
+      const current = readProject();
+      const { checkBaseRevision, needsBaseRevision } = require("./patch-transaction");
+      checkBaseRevision(input, needsBaseRevision(current));
+    }
     const projectId = o.project || taskProjects.activeId();
     const scope = JSON.stringify([o.session || null, projectId]);
     const result = await toolTasks.call({ scope, name, args: input, key: idempotency_key, taskId, wait_ms, waitForCompletion: !LONG_TOOLS.has(name) },
@@ -1872,41 +1875,33 @@ async function runTool(name, args, attempt = 0) {
       });
     }
     case "montclip_patch_project": {
-      if (!Array.isArray(args.ops) || !args.ops.length) throw new Error("`ops` must be a non-empty array");
-      const base = args.baseRevision;
-      if (base != null && !Number.isInteger(base))
-        throw new Error("`baseRevision` must be an integer revision (from montclip_get_project, montclip_status or the last patch result)");
-      // ops get filled in as they apply (auto ids …); a retry must start from the originals
-      const ops = structuredClone(args.ops);
-      const filled = base == null ? await backfillDurations() : null;   // with a baseRevision, a write here would itself be the conflict
-      const proj = readProject();
-      // the ops see the lengths just read, and this patch's write carries them
-      if (Array.isArray(filled)) MediaLib.applyBackfill(proj, filled);
-      const readRev = proj.revision || 0;
-      const conflict = (rev) => new Error(
-        `CONFLICT — not saved. project.json is at revision ${rev}, but this patch was based on ` +
-        `revision ${base ?? readRev}: the project changed in between (the user probably edited in the UI). ` +
-        `Re-read the clips you touch (montclip_get_project {compact:true}), then retry with baseRevision:${rev} — ` +
-        `or omit baseRevision to apply on top of the latest anyway.`);
-      if (base != null && readRev !== base) throw conflict(readRev);
-      const { notes, toSave } = ProjectOps.applyPatch(proj, ops, {
+      const current = readProject();
+      const projectId = callScope.getStore()?.projectId || taskProjects.peekActive();
+      if (Object.hasOwn(args, "projectId") && args.projectId !== projectId)
+        throw new Error(JSON.stringify({ ok: false, code: "PROJECT_CHANGED", message: "Read the active project before retrying",
+          currentRevision: current.revision || 0, failedOpIndex: null, snapshot: [] }));
+      const result = require("./patch-transaction").evaluatePatch(current, args, {
         savedItems,
         audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },   // stems carry the exported sound: track 0
         checkProfile: resolveProfile,
         deliveryPresets: savedDeliveryPresets(),
         mediaInfo: (src) => { const f = mediaFile(src); return f ? probeFile(f) : null; },
       });
-      // a version of the project as it was, kept before the last check so the write follows that check at once
-      const verWarn = versionBeforeAgent(false);
-      // Someone else saved while the ops ran: writing now would drop their change.
-      // Without a baseRevision the ops just re-apply on the newer document.
-      const diskRev = readProject().revision || 0;   // a failed read stops it: never write over what we can't see
-      if (diskRev !== readRev) {
-        if (base == null && attempt < 3) return runTool(name, args, attempt + 1);
-        throw conflict(diskRev);
-      }
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      const { document: proj, notes, toSave, currentRevision: readRev } = result;
+      if (args.dryRun || !result.changed && !toSave.length)
+        return JSON.stringify({ ok: true, dryRun: !!args.dryRun, currentRevision: readRev, changes: result.changes, notes });
+      const disk = readProject();
+      if ((disk.revision || 0) !== readRev)
+        throw new Error(JSON.stringify({ ok: false, code: "CONFLICT", currentRevision: disk.revision,
+          failedOpIndex: null, message: "Re-read the timeline before retrying", snapshot: [] }));
       proj.revision = readRev + 1;
-      writeProject(proj);
+      let verWarn = "";
+      writeProject(proj, { guard() {
+        if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== projectId))
+          throw new Error("CONFLICT: re-read the project and retry with the current revision");
+        verWarn = versionBeforeAgent(false);
+      } });
       revisionState.value = proj.revision;
       for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
       return `Patched (revision ${proj.revision}): ${notes.join(" ")}. Now ${proj.clips.length} clip(s), ${proj.media.length} media. UI hot-reloaded.${verWarn}`;
@@ -1938,7 +1933,9 @@ async function runTool(name, args, attempt = 0) {
       // Agents often omit top-level flags they don't know about. Keep panSchema
       // once established so a rewrite that drops pan:0 cannot re-trigger L/R migration.
       if (!(doc.panSchema >= 1) && (cur.panSchema >= 1)) doc.panSchema = 1;
-      writeProject(doc);
+      writeProject(doc, { guard() {
+        if ((readProject().revision || 0) !== curRev) throw new Error("CONFLICT: project changed during save");
+      } });
       revisionState.value = doc.revision;
       return `Saved (revision ${doc.revision}). ${doc.clips.length} clip(s). The editor UI (if open at ${BASE}) has hot-reloaded.${verWarn}`;
     }
@@ -2264,7 +2261,14 @@ async function handle(msg) {
         const content = Array.isArray(out) ? out : [{ type: "text", text: String(out) }];
         send({ jsonrpc: "2.0", id, result: { content } });
       } catch (e) {
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Error: " + publicError(e.message) }], isError: true } });
+        let receipt;
+        if (params.name === "montclip_patch_project") {
+          try { receipt = JSON.parse(e.message); } catch { /* ordinary invocation error */ }
+        }
+        const detail = receipt?.ok === false ? publicError(receipt) : null;
+        const text = detail ? detail.code + " at revision " + detail.currentRevision + ": " + detail.message : publicError(e.message);
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Error: " + text }],
+          ...(detail ? { structuredContent: detail } : {}), isError: true } });
       } finally {
         if (isRequest && inFlight.get(id) === ac) inFlight.delete(id);
         if (--pending === 0 && stdinClosed) process.exit(0);
