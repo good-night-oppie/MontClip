@@ -38,6 +38,10 @@ const TOOLS = [
           type: "integer",
           description: "Revision these ops were planned against. If project.json has moved past it, the patch is refused with CONFLICT (nothing saved). Omit to apply on top of the latest revision.",
         },
+        batchId: {
+          type: "string",
+          description: "Optional assistant turn/batch identifier (1–128 chars). Consecutive patches sharing the same batchId coalesce into a single Undo/Redo step in the editor.",
+        },
       },
       required: ["ops"],
     },
