@@ -118,7 +118,7 @@ test('main.js: the page names its export before the download, the server is aske
   a.match(main, /\}\)\) \{\n\s+event\.preventDefault\(\);/);
   a.match(main, /ipcMain\.on\("montclip:downloads:expect", \(event, name\) => \{ if \(settingsAllowed\(event, win, origin\) && /, 'only the editor page may ask');
   a.match(main, /fetch\(origin \+ "\/api\/export\/claim\?name=" \+ encodeURIComponent\(n\), \{ method: "POST", headers: \{ "X-MontClip-Session": token \} \}\)/);
-  a.match(main, /win\.webContents\.send\("montclip:download:done", \{ state: v\.state, name: v\.name, removed: v\.removed \}\)/);
+  a.match(main, /win\.webContents\.send\("montclip:download:done", \{ state: v\.state, name: v\.name, removed: v\.removed, folder: v\.folder \}\)/);   // folder: the last folder's display name (#283)
 });
 
 test('the server lets go of a file when its download stops half way (pipeline, not .pipe)', () => {

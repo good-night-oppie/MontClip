@@ -161,8 +161,12 @@ function editor(language = "zh-CN") {
     window: { listeners: [], addEventListener(t, fn) { this.listeners.push(fn); }, removeEventListener(t, fn) { this.listeners = this.listeners.filter((x) => x !== fn); } },
     location: { origin: "http://127.0.0.1:7777" },
   };
+  // the wait lines (#283) are app.js's own too: 「准备导出… 长录像要等一会儿」, then 「导出 40% · …」; the clock here stands still
+  const fnText = (name) => { const i = app.indexOf("\nfunction " + name + "("); a.ok(i > 0, name); return app.slice(i, app.indexOf("\n}\n", i) + 2); };
+  Object.assign(deps, { MontClipAutoSlices: require("../auto-slices"), performance: { now: () => 0 }, setInterval: () => 1, clearInterval: () => { } });
+  const waits = "const WAITS = new WeakMap(); let exportWaitClock = 0;" + ["waitLine", "waitOf", "exportWaitText", "exportWaitTick"].map(fnText).join("");
   const names = Object.keys(deps);
-  const api = new Function(...names, app.slice(start, end) +
+  const api = new Function(...names, waits + app.slice(start, end) +
     "\nreturn { startBgExport, showBgExportOverlay, hideBgExportOverlay, bgExport, bgExportBusy, fastExportBlocker, get shown() { return bgExportShown; } };")(...names.map((k) => deps[k]));
   const fromPage = (m) => { for (const fn of deps.window.listeners) fn({ source: frames.at(-1).contentWindow, origin: deps.location.origin, data: m }); };
   return { api, E, frames, posted, said, queue, saved, live, state, fromPage, deps };
@@ -178,7 +182,7 @@ test("a background export leaves the editor usable: not in its exporting state, 
   a.match(w.frames[0].src, /^\/\?exportWorker=bg/);
   a.equal(w.E.exportOverlay.classList.contains("hidden"), false, "the progress window opens first");
   a.equal(w.E.btnExportHide.classList.contains("hidden"), false, "with a button to close it");
-  a.equal(w.E.exportNote.textContent, '导出会继续做。想看进度，点顶栏的「导出中」。');
+  a.equal(w.E.exportNote.textContent, '导出会继续做。想看进度，点顶栏带百分比的按钮。');
   w.api.hideBgExportOverlay();
   a.equal(w.E.exportOverlay.classList.contains("hidden"), true, "closed: nothing covers the editor");
   a.equal(w.api.bgExportBusy(), true, "the export goes on");
@@ -188,7 +192,7 @@ test("a background export leaves the editor usable: not in its exporting state, 
   a.equal(w.posted[0].doc.clips.length, 2);
   w.fromPage({ bgExport: 1, id: j.id, type: "phase", phase: "rendering" });
   w.fromPage({ bgExport: 1, id: j.id, type: "progress", f: 0.4 });
-  a.equal(w.E.btnExport.textContent, "导出中 40%", "the top bar shows the percentage");
+  a.equal(w.E.btnExport.textContent, "⬇ 40%", "the top bar shows the icon and the percentage");
   a.equal(w.queue[0].status, "running"); a.equal(w.queue[0].progress, 0.4);
   // a message from another window is not the page's
   for (const fn of w.deps.window.listeners) fn({ source: {}, origin: w.deps.location.origin, data: { bgExport: 1, id: j.id, type: "progress", f: 0.9 } });
@@ -196,7 +200,7 @@ test("a background export leaves the editor usable: not in its exporting state, 
   // the button opens the progress window again
   w.api.showBgExportOverlay();
   a.equal(w.E.exportOverlay.classList.contains("hidden"), false);
-  a.equal(w.E.exportTitle.textContent, "导出中 40%");
+  a.equal(w.E.exportTitle.textContent, "导出 40% · 正在估算还要多久…", "the progress window says how long is left (#283)");
   w.api.hideBgExportOverlay();
   // she deletes a clip meanwhile; the file is the old timeline, and the toast says so
   w.live.clips.splice(1, 1);
@@ -303,22 +307,24 @@ test("the notes say what each engine does: only an engine that runs in the backg
 test("JJ progress copy is permanent and bilingual", () => {
   a.equal(view.t('zh-CN', 'own.bg-keep-editing'), '收起，接着剪');
   a.equal(view.t('en', 'own.bg-keep-editing'), 'Hide, keep editing');
-  a.equal(view.t('en', 'own.bg-progress-note'), 'The export keeps going. To check on it, click "Exporting" at the top.');
+  a.equal(view.t('en', 'own.bg-progress-note'), 'The export keeps going. To check on it, click the button with the percentage at the top.');
   a.equal(view.t('en', 'own.bg-export-version-changed', { file: 'p.mp4', time: '15:02' }), 'Exported p.mp4. This file is how things were at 15:02, when you clicked Export. Edits made after that are not in it. To include them, export again.');
 });
 
 test("both languages prepare until a real progress message, not a ready or phase message", () => {
-  for (const [language, preparing, progressed] of [['zh-CN','准备导出…','导出中 50%'],['en','Preparing export…','Exporting 50%']]) {
+  // #283: the button keeps its words; the progress window has the wait line (and never a rest before a percentage)
+  for (const [language, preparing, progressed, preparingLong, progressedLong] of [['zh-CN','⬇ …','⬇ 50%','准备导出… 长录像要等一会儿','导出 50% · 正在估算还要多久…'],
+    ['en','⬇ …','⬇ 50%','Getting ready to export… long recordings take a while','Exporting 50% · Estimating time left…']]) {
     const w = editor(language), j = w.api.startBgExport({profile:'default'});
-    const assertPreparing = () => { a.equal(w.E.btnExport.textContent, preparing); a.equal(w.E.exportTitle.textContent, preparing); };
+    const assertPreparing = () => { a.equal(w.E.btnExport.textContent, preparing); a.equal(w.E.exportTitle.textContent, preparingLong); };
     assertPreparing();
     for (const message of [{type:'ready'},{type:'phase',phase:'mixing'},{type:'session',sess:'s1'},{type:'phase',phase:'rendering'},{type:'progress',f:NaN}]) {
       w.fromPage({bgExport:1,id:j.id,...message}); assertPreparing();
     }
     w.fromPage({bgExport:1,id:j.id,type:'progress',f:0.5});
-    a.equal(w.E.btnExport.textContent, progressed); a.equal(w.E.exportTitle.textContent, progressed);
+    a.equal(w.E.btnExport.textContent, progressed); a.equal(w.E.exportTitle.textContent, progressedLong);
     w.fromPage({bgExport:1,id:j.id,type:'phase',phase:'encoding'});
-    a.equal(w.E.exportTitle.textContent, progressed);
+    a.equal(w.E.exportTitle.textContent, progressedLong);
     w.fromPage({bgExport:1,id:j.id,type:'done',result:{cancelled:true}});
     const next=w.api.startBgExport({profile:'default'}); assertPreparing();
     w.fromPage({bgExport:1,id:next.id,type:'done',result:{cancelled:true}});

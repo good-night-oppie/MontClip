@@ -145,7 +145,7 @@ BrowserWindow.prototype.loadURL=async function(...args){
     return{items:items.map(q=>({name:q.name,status:q.status,error:q.error||null,src:!!q.src})),title:document.querySelector('.auto-slices h1').textContent,step:st.step};})()`);
   report.export=ex;
   assert.equal(ex.items.length,1);assert.equal(ex.items[0].status,'done',JSON.stringify(ex.items[0]));assert.ok(/^01 \d+：\d\d 那段$/.test(ex.items[0].name),'named by its time: '+ex.items[0].name);
-  assert.equal(ex.title,'导出好了，1 条');
+  assert.equal(ex.title,'1 条导出好了');   // the words the page has had since its export sentences were rewritten
   // v10, the model installed (#70's asrReady stands in here) and a transcript of the recording: the song card says how many
   // sentences; placing adds captions over the placed slices only, in the same undo step
   const words=[];for(let t=0;t<478;t+=0.5){const ch='大家好今天一起唱歌'[Math.round(t*2)%9];words.push([ch+(Math.round(t*2)%9===8?'。':''),t,t+0.4]);}
