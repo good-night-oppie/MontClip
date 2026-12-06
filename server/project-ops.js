@@ -36,6 +36,18 @@
   "use strict";
 
   const DEFAULT_TRACKS = EditOps.DEFAULT_TRACKS;
+  const STALE_PLAN_MESSAGES = Object.freeze({
+    "zh-CN": "工程刚刚改过了，请让助手按最新内容重新整理。",
+    en: "The project changed since this plan was made. Ask the assistant to refresh and try again.",
+  });
+  function stalePlanMessage(lang) {
+    return /^en(?:\b|[-_])/i.test(String(lang || "").trim()) ? STALE_PLAN_MESSAGES.en : STALE_PLAN_MESSAGES["zh-CN"];
+  }
+  function stalePlanError(lang) {
+    const msg = stalePlanMessage(lang);
+    return Object.assign(new Error(msg), { status: 409, code: "STALE_PLAN", userMessage: msg, messages: STALE_PLAN_MESSAGES });
+  }
+
   const uid = () => Math.random().toString(36).slice(2, 9);
   const basename = (p) => String(p).split(/[\\/]/).pop();
   /** A file nothing could read the length of can't be placed — not at 0 s, not at a length made up for it (europa P3). */
@@ -174,7 +186,16 @@
   }
 
 
-  function applyPatch(proj, ops, ctx) {
+  function applyPatch(targetProj, ops, ctx) {
+    if (!targetProj || typeof targetProj !== "object") throw Object.assign(new Error("project must be an object"), { status: 400 });
+    const baseRev = ctx && (ctx.baseRevision !== undefined ? ctx.baseRevision : ctx.expectedRevision);
+    if (baseRev !== undefined && baseRev !== null) {
+      if (!Number.isSafeInteger(baseRev) || baseRev < 0)
+        throw Object.assign(new Error("baseRevision must be a non-negative integer"), { status: 400, code: "INVALID_BASE_REVISION" });
+      if ((targetProj.revision || 0) !== baseRev) throw stalePlanError(ctx && (ctx.language || ctx.lang));
+    }
+    if (!Array.isArray(ops) || !ops.length) throw Object.assign(new Error("ops must be a non-empty array"), { status: 400 });
+    const proj = JSON.parse(JSON.stringify(targetProj));
     const savedItems = (ctx && ctx.savedItems) || (() => []);
     const notes = [];
     const toSave = [];   // [kind, item] — presets / templates written to the library once the project is saved
@@ -1199,6 +1220,8 @@
     } };
     EditOps.settleMonoPanReview(proj);   // before the ops: a −1 they set on a mono stem is then the agent's on purpose
     applyOps(ops);
+    for (const k of Object.keys(targetProj)) if (!(k in proj)) delete targetProj[k];
+    Object.assign(targetProj, proj);
     return { notes, toSave };
   }
 
@@ -1407,5 +1430,6 @@
   }
 
   return { applyPatch, compactView, checkProject, timelineEdit, PROP_DEFAULTS,
+    STALE_PLAN_MESSAGES, stalePlanMessage, stalePlanError,
     TEXT_ONLY_NOTE, describeScopeLines, describeScopes, describeTrack };
 });
