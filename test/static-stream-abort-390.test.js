@@ -436,7 +436,9 @@ test("HEAD ignores valid and invalid Range headers and sends no file body", asyn
       return createReadStream.call(this, file, ...args);
     };
   `);
-  const { port } = await startServer(t, dir, { NODE_OPTIONS: `--require "${hookFile}"` });
+  // In quoted NODE_OPTIONS, Node treats backslashes as escapes.
+  const hookPath = hookFile.split(path.sep).join("/");
+  const { port } = await startServer(t, dir, { NODE_OPTIONS: `--require "${hookPath}"` });
 
   const head = (range) => new Promise((resolve, reject) => {
     const socket = net.connect(port, "127.0.0.1", () => {
