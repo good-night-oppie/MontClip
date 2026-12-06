@@ -829,6 +829,10 @@ the file's sound, the silero VAD finds the speech, and sherpa-onnx-node 2.0.1 ru
 the **Paraformer zh** model (`sherpa-onnx-paraformer-zh-2023-09-14`, int8, 232 MB) on
 each stretch of it, with per-character times; the **CT-Transformer** model adds
 punctuation when it is installed (optional, 76 MB). Nothing is sent anywhere.
+A stretch of speech longer than 20 s is decoded in pieces of at most 20 s, each cut
+in the longest quiet 12 to 20 s into the piece (`server/asr-split.js`, #388); speech
+with no pause there is cut at 20 s with 0.3 s read on both sides, and the word on the
+cut is kept once. Every word keeps its time in the file.
 
 The model hears Mandarin, with English words mixed in. Chinese words are single
 characters and read without spaces (`MontClipTranscribe.join`); English words keep
