@@ -1099,8 +1099,34 @@ const PAGE_CSP = "default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval'
    the browser will not run or render. */
 const DATA_TYPES = new Set([".mp4", ".webm", ".mov", ".mkv", ".m4v", ".flv", ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac",
   ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".ttf", ".otf", ".woff", ".woff2"]);
+function responseClosed(res) {
+  return !res || Boolean(res.destroyed || res.closed || res.writableEnded || res.writableFinished || res.socket?.destroyed);
+}
+function pipeFileStream(rs, res, onDone) {
+  let notified = false;
+  const notify = () => {
+    if (notified) return;
+    notified = true;
+    if (onDone) onDone();
+  };
+  const closeStream = () => {
+    if (!rs.destroyed) rs.destroy();
+    if (rs.closed) notify();
+    else rs.once("close", notify);
+  };
+  rs.on("error", () => {});
+  if (responseClosed(res)) { closeStream(); return; }
+  try {
+    stream.pipeline(rs, res, closeStream);
+  } catch {
+    closeStream();
+    if (!responseClosed(res)) { try { res.destroy(); } catch {} }
+  }
+}
 function serveFile(req, res, filePath, opts = {}) {
+  if (responseClosed(res)) return;
   fs.stat(filePath, (err, st) => {
+    if (responseClosed(res) || res.headersSent) return;
     if (err || !st.isFile()) { res.writeHead(404); res.end("Not found"); return; }
     const ext = path.extname(filePath).toLowerCase();
     const type = opts.data && !DATA_TYPES.has(ext) ? "application/octet-stream" : (MIME[ext] || "application/octet-stream");
@@ -1110,24 +1136,49 @@ function serveFile(req, res, filePath, opts = {}) {
       extra["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
       extra["X-Content-Type-Options"] = "nosniff";
     }
-    const range = req.headers.range;
+    const range = req.method === "GET" && req.headers.range;
     if (range) {
-      const m = /bytes=(\d*)-(\d*)/.exec(range);
-      let start = m && m[1] ? parseInt(m[1]) : 0;
-      let end = m && m[2] ? parseInt(m[2]) : st.size - 1;
-      start = Math.min(start, st.size - 1); end = Math.min(end, st.size - 1);
+      const m = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+      let start = -1, end = -1;
+      if (m && st.size > 0 && (m[1] || m[2])) {
+        // Keep the decimal bounds exact until they have been clipped to the file.
+        const size = BigInt(st.size);
+        const last = size - 1n;
+        if (!m[1]) {
+          const suffix = BigInt(m[2]);
+          if (suffix > 0n) {
+            start = suffix >= size ? 0 : Number(size - suffix);
+            end = Number(last);
+          }
+        } else {
+          const rawStart = BigInt(m[1]);
+          const rawEnd = m[2] ? BigInt(m[2]) : last;
+          if (rawStart < size && rawStart <= rawEnd) {
+            start = Number(rawStart);
+            end = Number(rawEnd < last ? rawEnd : last);
+          }
+        }
+      }
+      if (start < 0 || start > end) {
+        res.writeHead(416, { "Content-Range": `bytes */${st.size}`, ...extra });
+        res.end();
+        return;
+      }
+      if (responseClosed(res)) return;
       res.writeHead(206, {
         "Content-Type": type, "Accept-Ranges": "bytes",
         "Content-Range": `bytes ${start}-${end}/${st.size}`,
         "Content-Length": end - start + 1, ...extra,
       });
-      stream.pipeline(fs.createReadStream(filePath, { start, end }), res, () => {});
+      pipeFileStream(fs.createReadStream(filePath, { start, end }), res);
     } else {
+      if (responseClosed(res)) return;
       res.writeHead(200, {
         "Content-Type": type, "Content-Length": st.size,
         "Accept-Ranges": "bytes", "Cache-Control": "no-cache", ...extra,
       });
-      stream.pipeline(fs.createReadStream(filePath), res, () => {});
+      if (req.method === "HEAD") { res.end(); return; }
+      pipeFileStream(fs.createReadStream(filePath), res);
     }
   });
 }
@@ -1353,10 +1404,11 @@ async function handleRequest(req, res) {
   if (p === "/api/projects/thumb" && (req.method === "GET" || req.method === "PUT")) {
     const id = url.searchParams.get("id") || "";
     if (req.method === "GET") {
+      if (responseClosed(res)) return;
       const file = projects.thumbPath(id);
       if (!file) { res.writeHead(404); res.end(); return; }
       res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "no-store" });
-      fs.createReadStream(file).pipe(res);
+      pipeFileStream(fs.createReadStream(file), res);
       return;
     }
     try { sendJSON(res, 200, projects.setThumb(id, await readBody(req))); }
@@ -2410,16 +2462,17 @@ async function handleRequest(req, res) {
     if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from || to - from > 3600) {
       sendJSON(res, 400, { error: "from and to are seconds, 0 ≤ from < to, at most an hour apart" }); return;
     }
+    if (responseClosed(res)) return;
     // written to a file (never held in memory: an hour of stereo is 1.4 GB), then streamed and removed
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "montclip-aw-")), out = path.join(tmpDir, "window.wav");
     const cleanup = () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { } };
     const proc = spawn(FF.path("ffmpeg"), AudioWindow.windowArgs(file, from, to - from, out, track), { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     let err = "", gone = false;
     proc.stderr.on("data", (d) => { err = (err + d).slice(-1000); });
-    proc.on("error", () => { cleanup(); if (!res.headersSent) sendJSON(res, 500, { error: "ffmpeg could not be started" }); });
+    proc.on("error", () => { cleanup(); if (!responseClosed(res) && !res.headersSent) sendJSON(res, 500, { error: "ffmpeg could not be started" }); });
     res.on("close", () => { gone = true; if (proc.exitCode === null) proc.kill(); });
     proc.on("close", (code) => {
-      if (gone || res.headersSent) { cleanup(); return; }
+      if (gone || responseClosed(res) || res.headersSent) { cleanup(); return; }
       let head = null, size = 0;
       try {
         size = fs.statSync(out).size;
@@ -2429,13 +2482,13 @@ async function handleRequest(req, res) {
       } catch { }
       if (code !== 0 || !head || head.data.size === 0) {
         cleanup();
-        sendJSON(res, 422, { error: "no audio in that part of the file: " + X.maskUserPath(err.trim().split("\n").pop() || "exit " + code) });
+        if (!responseClosed(res) && !res.headersSent) {
+          sendJSON(res, 422, { error: "no audio in that part of the file: " + X.maskUserPath(err.trim().split("\n").pop() || "exit " + code) });
+        }
         return;
       }
       res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": size, "Cache-Control": "no-store" });
-      const rs = fs.createReadStream(out);
-      rs.on("close", cleanup); rs.on("error", () => { cleanup(); res.destroy(); });
-      rs.pipe(res);
+      pipeFileStream(fs.createReadStream(out), res, cleanup);
     });
     return;
   }
@@ -2518,15 +2571,18 @@ async function handleRequest(req, res) {
         });
         return;
       }
+      if (responseClosed(res) || res.headersSent) return;
+      const cacheSize = fs.statSync(cache).size;
       res.writeHead(200, {
         "Content-Type": "image/jpeg",
-        "Content-Length": fs.statSync(cache).size,
+        "Content-Length": cacheSize,
         "Cache-Control": "no-cache",
         "X-FableCut-Frame-Times": (meta.times || []).join(","),
         "X-FableCut-Frame-Source": encodeURI(meta.source || src),
       });
-      fs.createReadStream(cache).pipe(res);
+      pipeFileStream(fs.createReadStream(cache), res);
     } catch (e) {
+      if (responseClosed(res) || res.headersSent) return;
       const msg = e && e.message ? e.message : String(e);
       /* A bad argument, a missing file, or a timestamp past the end is the
          caller's problem; anything else is ours. */
