@@ -71,9 +71,10 @@ function safeTokens(file, cacheDir) {
   return out;
 }
 /** The VAD as measured on europa (RESULT.md §1). It no longer cuts speech at 20 s itself (#388): a longer stretch is
- *  cut where it goes quiet into pieces of at most 20 s (asr-split.js); 45 s is only a safety cap, inside the VAD's
- *  60 s buffer, for speech that never pauses. */
-const VAD = { threshold: 0.5, minSpeechDuration: 0.25, minSilenceDuration: 0.5, maxSpeechDuration: 45, windowSize: WINDOW };
+ *  cut where it goes quiet into pieces of at most 20 s (asr-split.js). 55 s is only a safety cap, 5 s inside the VAD's
+ *  60 s buffer, for speech that never pauses: there the VAD cuts by itself, with no overlap, so a word on that one
+ *  cut can be heard as two halves (test/asr-split-local.test.js pins it). */
+const VAD = { threshold: 0.5, minSpeechDuration: 0.25, minSilenceDuration: 0.5, maxSpeechDuration: 55, windowSize: WINDOW };
 
 /** One VAD segment's words: decoded whole; if the engine throws, its two halves once each (with at least MIN_PART s of
  *  sound each). A part that cannot be read is a gap {start, end, reason}. → {words, gaps, read} (read: any part read). */
@@ -105,9 +106,9 @@ async function segmentWords(r, audio, start, p) {
 }
 const r3 = (x) => Math.round(x * 1000) / 1000;
 
-/** One VAD segment's words (#388): up to SPLIT.target (20 s) decoded whole, exactly as before; longer, decoded in the
- *  pieces planPieces cuts (in a quiet, or at 20 s with a 0.3 s overlap), each piece through segmentWords on its own
- *  file time (the segment's start plus the piece's first sample), and merged back. → {words, gaps, read}. */
+/** One VAD segment's words (#388): up to 20.3 s decoded whole, as before; longer, decoded in the pieces planPieces
+ *  cuts (in a quiet, or at 20 s with a 0.3 s overlap), each piece through segmentWords on its own file time (the
+ *  segment's start plus the piece's first sample), and merged back. → {words, gaps, read}. */
 async function speechWords(r, audio, start, p) {
   const pieces = planPieces(audio, RATE);
   if (pieces.length < 2) return segmentWords(r, audio, start, p);
@@ -116,7 +117,7 @@ async function speechWords(r, audio, start, p) {
   for (const c of pieces) {
     const one = await segmentWords(r, audio.subarray(c.from, c.to), start + c.from / RATE, p);
     read = read || one.read;
-    parts.push({ words: one.words, gaps: one.gaps, from: start + c.keepFrom / RATE, to: start + c.keepTo / RATE });
+    parts.push({ words: one.words, gaps: one.gaps, from: start + c.keepFrom / RATE, to: start + c.keepTo / RATE, overlap: (c.keepFrom - c.from) / RATE });
   }
   return { ...mergePieces(parts), read };
 }
