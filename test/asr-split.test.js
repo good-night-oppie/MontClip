@@ -100,7 +100,7 @@ test('S2: pieces put back on the file clock: each word once, in order, never ove
   // straddles the cut and each side hears it starting a little differently (119.85, 120.02): kept once
   const one = { from: 100, to: 120, words: [['今', 118.9, 119.3], ['天', 119.3, 119.8], ['好', 119.85, 120.1], ['尾', 120.15, 120.3]],
     gaps: [{ start: 119.9, end: 120.3, reason: 'x' }] };
-  const two = { from: 120, to: Infinity, words: [['天', 119.75, 119.9], ['好', 120.02, 120.2], ['尾', 120.15, 120.4], ['吧', 120.4, 120.8]],
+  const two = { from: 120, to: Infinity, overlap: 0.3, words: [['天', 119.75, 119.9], ['好', 120.02, 120.2], ['尾', 120.15, 120.4], ['吧', 120.4, 120.8]],
     gaps: [{ start: 119.7, end: 120.05, reason: 'y' }] };
   const m = mergePieces([one, two]);
   a.deepEqual(m.words.map((w) => w[0]).join(''), '今天好尾吧', 'each word once');
@@ -114,4 +114,88 @@ test('S2: pieces put back on the file clock: each word once, in order, never ove
   a.deepEqual(one.words[2], ['好', 119.85, 120.1]);
   // one piece: its words exactly
   a.deepEqual(mergePieces([{ from: 0, to: 9, words: [['嗯', 1, 1.2]], gaps: [] }]).words, [['嗯', 1, 1.2]]);
+});
+
+// #388 review (QQ 6213919094, Rea 7467179093, Cindy's own runs): the seam must lose nothing and say nothing twice.
+const texts = (m) => m.words.map((w) => w[0]).join(' ');
+function ordered(m) {
+  for (let k = 1; k < m.words.length; k++) {
+    a.ok(m.words[k][1] > m.words[k - 1][1], `word ${k} starts after word ${k - 1}`);
+    a.ok(m.words[k - 1][2] <= m.words[k][1], `word ${k - 1} ends before word ${k} starts`);
+  }
+  a.ok(m.words.every((w) => w[2] >= w[1]), 'no negative length');
+}
+
+test('seam, cut in a quiet: a word only the later piece heard is kept, put on the cut, not dropped (Rea B1)', () => {
+  // Cindy's run: 「世界」 19.9-20.5 comes only from the piece after a quiet cut at 20 s; it used to vanish
+  for (const overlap of [0, undefined]) {
+    const m = mergePieces([
+      { from: 0, to: 20, words: [['你', 19.0, 19.2], ['好', 19.2, 19.6]], gaps: [] },
+      { from: 20, to: 40, overlap, words: [['世界', 19.9, 20.5], ['再见', 21, 21.5]], gaps: [] }]);
+    a.equal(texts(m), '你 好 世界 再见', `overlap ${overlap}`);
+    a.deepEqual(m.words[2], ['世界', 20, 20.5], 'heard after the cut only, so it starts on the cut');
+    ordered(m);
+  }
+});
+
+test('seam, forced cut: the same word on both sides, the times only touching, is kept once, the longer (QQ 1a)', () => {
+  const m = mergePieces([
+    { from: 0, to: 20, words: [['今', 19.5, 19.85], ['好', 19.85, 20.0]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['好', 20.003, 20.2], ['吗', 20.2, 20.5]], gaps: [] }]);
+  a.equal(texts(m), '今 好 吗');
+  a.deepEqual(m.words[1], ['好', 20.003, 20.2]);
+  ordered(m);
+});
+
+test('seam, forced cut: one sound heard as two different words, the times overlapping, is kept once (QQ 1b, Rea B2)', () => {
+  let m = mergePieces([
+    { from: 0, to: 20, words: [['今', 19.5, 19.9], ['好', 19.9, 20.1]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['号', 20.02, 20.2], ['吗', 20.2, 20.5]], gaps: [] }]);
+  a.equal(texts(m), '今 好 吗', 'the longer of 好 (0.2 s) and 号 (0.18 s)');
+  a.deepEqual(m.words[1], ['好', 19.9, 20.1], 'and not cut short to 20.02');
+  ordered(m);
+  // Rea's B2: 「真的」 on one side, 「的」 on the other, would read 「真的的」
+  for (const overlap of [0.3, 0]) {
+    m = mergePieces([{ words: [['真的', 19.6, 20.2]], gaps: [], from: 0, to: 20 },
+      { words: [['的', 20.05, 20.3]], gaps: [], from: 20, to: 40, overlap }]);
+    a.equal(texts(m), '真的', `overlap ${overlap}`);
+  }
+});
+
+test('seam, forced cut: different neighbouring words on the two sides are all kept', () => {
+  const m = mergePieces([
+    { from: 0, to: 20, words: [['你', 19.6, 19.8], ['好', 19.8, 20.0]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['好', 19.81, 20.0], ['世', 20.0, 20.2], ['界', 20.2, 20.4]], gaps: [] }]);
+  a.equal(texts(m), '你 好 世 界', 'the later piece\'s 好 is the earlier one\'s; 世 starts a syllable later and is new');
+  ordered(m);
+  // a word the later piece heard well before the cut belongs to the earlier piece, which heard it whole
+  const n = mergePieces([
+    { from: 0, to: 20, words: [['天', 19.5, 19.7]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['天', 19.7, 19.75], ['气', 20.1, 20.3]], gaps: [] }]);
+  a.equal(texts(n), '天 气');
+});
+
+test('pieces: no tail shorter than the overlap; a segment up to 20.3 s is one piece (QQ 3, Rea N3)', () => {
+  for (const s of [20.001, 20.05, 20.3]) {
+    const x = talk(s), p = planPieces(x, RATE);
+    a.equal(p.length, 1, `${s} s is one piece`);
+    a.equal(p[0].to, x.length);
+  }
+  for (const s of [20.31, 40.6, 40.61, 61]) {
+    const x = talk(s), p = planPieces(x, RATE);
+    covers(p, x.length);
+    const tail = p[p.length - 1];
+    a.ok(sec(tail.keepTo - tail.keepFrom) > SPLIT.overlap - 1e-9, `${s} s: the last piece keeps ${sec(tail.keepTo - tail.keepFrom)} s`);
+    a.ok(p.every((q) => sec(q.to - q.from) <= SPLIT.target + 2 * SPLIT.overlap + 1e-9), `${s} s: no decode longer than 20.6 s`);
+  }
+});
+
+test('a quiet counts from about 0.2 s: the 0.1 s minimum is of 100 ms envelope windows wholly inside it (Rea N1)', () => {
+  for (const len of [0.12, 0.15, 0.18]) {
+    const p = planPieces(talk(25, [[15, 15 + len]]), RATE);
+    a.equal(p[0].cut, 'forced', `a ${len} s pause is too short`);
+  }
+  const p = planPieces(talk(25, [[15, 15.21]]), RATE);
+  a.equal(p[0].cut, 'quiet', 'a 0.21 s pause is a place to cut');
+  a.ok(sec(p[0].keepTo) >= 15 && sec(p[0].keepTo) <= 15.21);
 });
