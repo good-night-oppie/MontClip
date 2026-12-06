@@ -27,6 +27,7 @@ const { spawn } = require("node:child_process");
 const { manifest, createStore } = require("./asr-models");
 const W = require("./asr-words");
 const { hidePaths } = require("./asr-status");
+const { planPieces, mergePieces } = require("./asr-split");
 /* The media's own clock for every read (Rea on #165): #149's filter, imported (Deja, 2026-11-05: one clock filter for
    the export's audio window and for transcription, with #149's tests behind it) — a late sound track is padded with
    silence so sample 0 is media time 0. */
@@ -69,8 +70,10 @@ function safeTokens(file, cacheDir) {
   }
   return out;
 }
-/** The VAD as measured on europa (RESULT.md §1): segments of at most 20 s. */
-const VAD = { threshold: 0.5, minSpeechDuration: 0.25, minSilenceDuration: 0.5, maxSpeechDuration: 20, windowSize: WINDOW };
+/** The VAD as measured on europa (RESULT.md §1). It no longer cuts speech at 20 s itself (#388): a longer stretch is
+ *  cut where it goes quiet into pieces of at most 20 s (asr-split.js); 45 s is only a safety cap, inside the VAD's
+ *  60 s buffer, for speech that never pauses. */
+const VAD = { threshold: 0.5, minSpeechDuration: 0.25, minSilenceDuration: 0.5, maxSpeechDuration: 45, windowSize: WINDOW };
 
 /** One VAD segment's words: decoded whole; if the engine throws, its two halves once each (with at least MIN_PART s of
  *  sound each). A part that cannot be read is a gap {start, end, reason}. → {words, gaps, read} (read: any part read). */
@@ -101,6 +104,22 @@ async function segmentWords(r, audio, start, p) {
   return { words, gaps, read };
 }
 const r3 = (x) => Math.round(x * 1000) / 1000;
+
+/** One VAD segment's words (#388): up to SPLIT.target (20 s) decoded whole, exactly as before; longer, decoded in the
+ *  pieces planPieces cuts (in a quiet, or at 20 s with a 0.3 s overlap), each piece through segmentWords on its own
+ *  file time (the segment's start plus the piece's first sample), and merged back. → {words, gaps, read}. */
+async function speechWords(r, audio, start, p) {
+  const pieces = planPieces(audio, RATE);
+  if (pieces.length < 2) return segmentWords(r, audio, start, p);
+  const parts = [];
+  let read = false;
+  for (const c of pieces) {
+    const one = await segmentWords(r, audio.subarray(c.from, c.to), start + c.from / RATE, p);
+    read = read || one.read;
+    parts.push({ words: one.words, gaps: one.gaps, from: start + c.keepFrom / RATE, to: start + c.keepTo / RATE });
+  }
+  return { ...mergePieces(parts), read };
+}
 
 function createAsr({ asrDir, modelsDir, ffmpeg, threads = 4, store, sherpa: engineModule = null, cacheDir = null } = {}) {
   // where the safe tokens copy goes (the server gives one in its data folder, userData in the desktop app)
@@ -218,7 +237,7 @@ function createAsr({ asrDir, modelsDir, ffmpeg, threads = 4, store, sherpa: engi
         if (signal?.aborted) throw Object.assign(new Error('cancelled'), { code: 'ASR_CANCELLED' });
         const seg = vad.front(false), start = at + seg.start / RATE, audio = Float32Array.from(seg.samples);
         vad.pop();
-        onSegment(await segmentWords(r, audio, start, p), audio.length / RATE, start);
+        onSegment(await speechWords(r, audio, start, p), audio.length / RATE, start);
       }
     };
     try {
@@ -250,4 +269,4 @@ function createAsr({ asrDir, modelsDir, ffmpeg, threads = 4, store, sherpa: engi
   return { status, transcribe, store };
 }
 
-module.exports = { createAsr, VAD, segmentWords, safeTokens, nativePackage, readArgs, SEEK_MIN, CLOCK_FILTER };
+module.exports = { createAsr, VAD, segmentWords, speechWords, safeTokens, nativePackage, readArgs, SEEK_MIN, CLOCK_FILTER };
