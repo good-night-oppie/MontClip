@@ -8,29 +8,38 @@
      planPieces   where to cut one segment (sample indices). Each cut is looked for in [target - search, target]
                   seconds after the piece's start, at the middle of the longest quiet run there (the latest of equals).
                   No quiet run in that window: the cut is at `target`, and the two pieces each read `overlap` past it,
-                  so a word on the cut is heard whole on at least one side.
-     mergePieces  the pieces' words back into one list on the file's clock: a word belongs to the piece its start time
-                  falls in, the same word heard on both sides of a forced cut is kept once, and no word ends after
-                  the next one starts.
+                  so a word on the cut is heard whole on at least one side. A stretch is not cut at all when what is
+                  left is at most `target + overlap`, so no piece is a sliver (a 20.001 s segment is one decode).
+     mergePieces  the pieces' words back into one list on the file's clock, at each seam losing nothing and saying
+                  nothing twice (see mergePieces).
 
    The numbers (why):
-     target   20 s   the longest piece decoded at once is what the engine was measured on (europa RESULT.md: VAD
-                     segments of at most 20 s), so a segment of up to 20 s is decoded exactly as before.
+     target   20 s   the longest piece kept at once is what the engine was measured on (europa RESULT.md: VAD
+                     segments of at most 20 s), so a segment of up to 20 s is decoded exactly as before. A piece is
+                     decoded with up to `overlap` more on each side of a forced cut, so at most 20.6 s (3 % past the
+                     measured length): that is the price of hearing a word on a forced cut whole on one side.
      search    8 s   the cut is looked for from 12 s to 20 s: no piece shorter than 12 s (the model keeps its context),
                      and 8 s of Mandarin speech (about 4 to 5 syllables a second) nearly always holds a phrase pause.
      floor   -40 dBFS  quiet in absolute terms: silence.js DEFAULTS.threshold, the editor's own Silence default.
      drop     20 dB  quiet relative to the voice: 20 dB under the segment's speech level (the 95th percentile of its
                      envelope) is a tenth of the amplitude, well under the 10 to 15 dB a 100 ms window moves inside
-                     a word, and a pause over a music bed in a livestream still counts. A point is quiet below either.
-     minQuiet 0.1 s  of envelope points (10 ms apart, each the RMS of 100 ms: ducking.js rmsEnvelope, WIN), so about
-                     0.2 s of low sound. The VAD already cut every pause of 0.5 s; what is left are shorter ones.
-     overlap  0.3 s  each side of a forced cut: one Mandarin syllable is about 0.2 to 0.25 s.
+                     a word. A point is quiet below either. Over a music bed the bed itself must be 20 dB under the
+                     voice (about -30 dBFS for a voice at -10 dBFS); a louder bed gives no quiet and a forced cut.
+     minQuiet 0.1 s  of envelope points that are quiet. Each point is the RMS of the 100 ms window before it
+                     (ducking.js rmsEnvelope, WIN), 10 ms apart, and a window is only quiet when it lies wholly in
+                     the pause: so a pause has to last about 0.2 s (0.1 s of points + the 100 ms window) to be a
+                     place to cut; 0.12 to 0.18 s pauses are not. The VAD already cut every pause of 0.5 s.
+     overlap  0.3 s  each side of a forced cut: one Mandarin syllable is about 0.2 to 0.25 s. Also the shortest
+                     last piece, so the longest decode stays 20.6 s.
+     seam    0.15 s  two words at a seam are the same sound when their starts are this close: under one syllable
+                     (two different syllables start 0.2 s or more apart), over how far two decodes of the same
+                     syllable put its start apart.
    Plain arithmetic over the samples already in memory: no model, no new dependency, nothing downloaded or sent.
    The same samples always give the same pieces. */
 "use strict";
 const { rmsEnvelope, WIN } = require("../ducking");
 
-const SPLIT = Object.freeze({ target: 20, search: 8, floor: -40, drop: 20, minQuiet: 0.1, overlap: 0.3, hop: 0.01 });
+const SPLIT = Object.freeze({ target: 20, search: 8, floor: -40, drop: 20, minQuiet: 0.1, overlap: 0.3, hop: 0.01, seam: 0.15 });
 
 /** Where to cut one stretch of speech. → [{from, to, keepFrom, keepTo, cut}] in sample indices: decode samples
  *  [from, to), keep the words that start in [keepFrom, keepTo); cut says how the piece ends: "quiet", "forced", or
@@ -38,8 +47,8 @@ const SPLIT = Object.freeze({ target: 20, search: 8, floor: -40, drop: 20, minQu
 function planPieces(samples, rate = 16000, opts = {}) {
   const o = { ...SPLIT, ...opts };
   if (!(o.target > 0) || !(o.search > 0) || o.search >= o.target) throw new Error("search must be shorter than target");
-  const n = samples.length, T = Math.round(o.target * rate);
-  if (n <= T) return [{ from: 0, to: n, keepFrom: 0, keepTo: n, cut: null }];
+  const n = samples.length, T = Math.round(o.target * rate), ov = Math.round(o.overlap * rate);
+  if (n <= T + ov) return [{ from: 0, to: n, keepFrom: 0, keepTo: n, cut: null }];
   const hopN = Math.max(1, Math.round(o.hop * rate)), winN = Math.max(hopN, Math.round(WIN * rate));
   const env = rmsEnvelope([samples], rate, hopN / rate);
   const sorted = Float32Array.from(env).sort();
@@ -47,10 +56,10 @@ function planPieces(samples, rate = 16000, opts = {}) {
   const lim = Math.max(Math.pow(10, o.floor / 20), ref * Math.pow(10, -o.drop / 20));
   // envelope point i is the RMS of the window ending at sample (i + 1) * hopN; it stands for that window's middle
   const mid = (i) => (i + 1) * hopN - winN / 2;
-  const S = Math.round(o.search * rate), ov = Math.round(o.overlap * rate), run = Math.max(1, Math.round(o.minQuiet / o.hop));
+  const S = Math.round(o.search * rate), run = Math.max(1, Math.round(o.minQuiet / o.hop));
   const pieces = [];
   let keepFrom = 0, readFrom = 0;
-  while (n - keepFrom > T) {
+  while (n - keepFrom > T + ov) {   // what is left after a cut is never shorter than the overlap
     const lo = keepFrom + T - S, hi = keepFrom + T;
     const i0 = Math.max(0, Math.ceil((lo + winN / 2) / hopN - 1)), i1 = Math.min(env.length - 1, Math.floor((hi + winN / 2) / hopN - 1));
     let best = null, a = -1;
@@ -77,21 +86,53 @@ function planPieces(samples, rate = 16000, opts = {}) {
 
 const r3 = (x) => Math.round(x * 1000) / 1000 || 0;
 
-/** The pieces' words and gaps as one segment's. parts: [{words, gaps, from, to}] in file seconds, in order; a word
- *  [text, start, end] is the part's when from <= start < to (the first part has no lower bound, the last no upper),
- *  a gap {start, end, reason} is clipped to [from, to]. → {words, gaps}. */
-function mergePieces(parts) {
+/** The pieces' words and gaps as one segment's. parts: [{words, gaps, from, to, overlap}] in file seconds, in order:
+ *  [from, to) is what the piece keeps, `overlap` how far before `from` it was read (0, or missing, after a cut in a
+ *  quiet; SPLIT.overlap after a forced cut). A word is [text, start, end]. At each seam (#388; QQ and Rea on PR #405):
+ *    nothing lost   after a cut in a quiet the later piece heard nothing before the cut, so every word it gives is
+ *                   its own (one starting before the cut is put on the cut); after a forced cut it also gives the
+ *                   words starting up to `seam` s before the cut. The earlier piece keeps the words starting before
+ *                   the cut.
+ *    nothing twice  the later piece's first words are checked against the earlier piece's last word, and are the
+ *                   same sound when the starts are within `seam` s, or the two share at least half of the shorter
+ *                   word's time, or the text is the same (or one ends the other) with the starts within `overlap` s
+ *                   and the later starting at most `seam` s after the earlier ends. Time decides; the text only
+ *                   widens the window. Of the two, the longer is kept. A later word starting no later than the
+ *                   earlier one that is not the same sound is the earlier piece's to say, and is dropped.
+ *  Then no word ends after the next one starts. A gap {start, end, reason} is clipped to its piece's kept range.
+ *  → {words, gaps}. */
+function mergePieces(parts, opts = {}) {
+  const o = { ...SPLIT, ...opts };
   const words = [], gaps = [];
+  const len = (w) => w[2] - w[1];
+  const same = (p, w) => {
+    if (Math.abs(w[1] - p[1]) <= o.seam) return true;
+    const shared = Math.min(p[2], w[2]) - Math.max(p[1], w[1]);
+    if (shared > 0 && shared >= 0.5 * Math.min(len(p), len(w))) return true;
+    const a = String(p[0]), b = String(w[0]);
+    return (a === b || a.endsWith(b) || b.startsWith(a)) && w[1] - p[1] <= o.overlap && w[1] <= p[2] + o.seam;
+  };
+  const fit = (k) => { if (k > 0 && words[k - 1][2] > words[k][1]) words[k - 1][2] = Math.max(words[k - 1][1], words[k][1]); };
   parts.forEach((p, k) => {
-    const lo = k === 0 ? -Infinity : p.from, hi = k === parts.length - 1 ? Infinity : p.to;
+    const first = k === 0, forced = !first && p.overlap > 0;
+    const lo = forced ? p.from - o.seam : -Infinity, hi = k === parts.length - 1 ? Infinity : p.to;
     const own = (p.words || []).filter((w) => w[1] >= lo && w[1] < hi).map((w) => w.slice());
-    const prev = words[words.length - 1];
-    // the same word heard on both sides of a forced cut, its two start times a little apart: once
-    if (prev && own.length && own[0][0] === prev[0] && own[0][1] < prev[2]) own.shift();
-    if (prev && own.length && prev[2] > own[0][1]) prev[2] = Math.max(prev[1], own[0][1]);
-    words.push(...own);
+    if (!first && !forced) for (const w of own) if (w[1] < p.from) { w[1] = p.from; w[2] = Math.max(w[2], p.from); }
+    let seam = !first;   // still at the seam: the last word is the earlier piece's
+    for (const w of own) {
+      const prev = words[words.length - 1];
+      if (!seam || !prev) { words.push(w); seam = false; continue; }
+      if (same(prev, w)) {
+        if (len(w) > len(prev) && (words.length < 2 || w[1] > words[words.length - 2][1])) {
+          words[words.length - 1] = w; fit(words.length - 1); seam = false;
+        }
+        continue;
+      }
+      if (w[1] <= prev[1]) continue;
+      words.push(w); fit(words.length - 1); seam = false;
+    }
     for (const g of p.gaps || []) {
-      const s = Math.max(g.start, lo), e = Math.min(g.end, hi);
+      const s = Math.max(g.start, first ? -Infinity : p.from), e = Math.min(g.end, hi);
       if (e > s) gaps.push({ ...g, start: r3(s), end: r3(e) });
     }
   });
