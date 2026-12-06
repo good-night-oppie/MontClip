@@ -77,5 +77,3 @@ MIT. See [LICENSE](LICENSE) and the [third-party notices](LICENSES.md).
 ## For developers
 
 Running from source in detail: [DEVELOPMENT.md](DEVELOPMENT.md). Architecture diagrams, export and agent/API notes: [technical reference](docs/technical-reference.md).
-
-For edits to a populated timeline, pass the revision you read as `baseRevision` to `montclip_patch_project`. Use `dryRun:true` to inspect the affected clips before saving.

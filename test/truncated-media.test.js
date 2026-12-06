@@ -123,7 +123,7 @@ test("MCP import: the cut WebM gets its length; the cut MP4 says ffprobe couldn'
   for (const op of [
     { op: "insert", mediaId: mp4.id, at: 0, duration: 2 },
     { op: "overwrite", mediaId: mp4.id, at: 0, duration: 2 },
-    { op: "addClip", clip: { mediaId: mp4.id, kind: "video", track: "V1", start: 0, in: 0, duration: 2 } },
+    { op: "addClip", clip: { id: "cut-mp4", mediaId: mp4.id, kind: "video", track: "V1", start: 0, in: 0, duration: 2 } },
   ]) {
     const r = await mcp.patchProject({ ops: [op] });
     a.equal(r.isError, true, op.op + " was refused: " + r.text);

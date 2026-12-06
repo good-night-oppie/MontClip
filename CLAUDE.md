@@ -102,17 +102,8 @@ Editing via full get→modify→set costs thousands of tokens per change. Cheape
    and `montclip_status` — fetch the full JSON only to inspect exact keyframes.
 2. **Edit** with `montclip_patch_project` ops — send only what changes, e.g.
    `{baseRevision:7,ops:[{op:"updateClip",id:"c_v2",set:{props:{filterPreset:"noir"}}}]}`.
-   Use the revision read when planning the edit. A populated timeline requires a
-   non-negative safe integer, including numeric zero for revision zero. On a
-   conflict, read the current timeline before rebuilding the edit. Pass
-   `dryRun:true` to inspect the changes without saving. Replace one track with
-   `{op:"replaceTrack",track:"V2",clips:[...]}`; an empty list clears the track.
-   Replace captions with `{op:"replaceCaptions",captions:[...]}`. Each entry is a
-   native text clip with a stable ID and `props.caption:true`. An empty list
-   clears captions across the open sequence and preserves ordinary titles.
-   Requests containing `force:true` are refused in both preview and commit.
-   HTTP clients send the operations to `POST /api/project/patch` with the
-   `projectId` from the project's `X-FableCut-Project` response header.
+   Read the revision from the project you plan to edit. The timeline edit
+   contract below describes preview, commit and conflict recovery.
 3. **Docs**: request `montclip_docs {section:"schema"}` (or "Recipes", "Remake", …)
    instead of the whole manual; skip it entirely if the schema is already in context.
 4. **Media questions** (duration, resolution, fps, codec, audio channels, file
@@ -126,6 +117,23 @@ Editing via full get→modify→set costs thousands of tokens per change. Cheape
    `start` / `in` / `duration` by hand — they keep linked stems in sync.
 
 ### Timeline edit ops (`montclip_patch_project`)
+
+Send ordered `ops` with the exact `baseRevision` observed on the target
+timeline. A populated timeline requires a non-negative safe integer; numeric
+zero is valid at revision zero. `replaceTrack` takes `track` and `clips`.
+`replaceCaptions` takes `captions`, the complete logical caption collection for
+the open sequence. It replaces only entries in `doc.clips` with `kind:"text"`
+and `props.caption:true`. An empty list clears that selection. Supply stable
+clip IDs for additions. Caption edits check both source and destination locks.
+
+`dryRun:true` returns the expected changes without a save, revision increment,
+broadcast or approval consumption. Requests containing `force:true` require a
+runtime approval and are currently refused. For a failed timeline operation,
+inspect `{ok:false,code,message,currentRevision,failedOpIndex,snapshot,recovery}`.
+The index is zero-based, or null for a request-level failure. Read the current
+timeline and preview a revised batch before submitting. HTTP clients use
+`POST /api/project/patch` with the active `projectId` from the project's
+`X-FableCut-Project` response header.
 
 The editor's own split / ripple / trim code (`edit-ops.js`), run on the
 document — so linked audio stems ride along, edits land on the **targeted**

@@ -51,6 +51,7 @@ function evaluatePatch(current, args, context) {
     if (args.force === true) throw new Error("force requires runtime approval for locked targets");
     if (Object.hasOwn(args, "dryRun") && typeof args.dryRun !== "boolean") throw new Error("dryRun must be boolean");
     const document = structuredClone(current);
+    context?.prepare?.(document);
     const ops = structuredClone(args.ops);
     const seed = require("node:crypto").createHash("sha256").update(JSON.stringify([args.projectId, revision, ops])).digest("hex").slice(0, 12);
     let sequence = 0;

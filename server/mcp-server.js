@@ -213,12 +213,12 @@ function backfillDurations({ wait = BACKFILL_WAIT_MS } = {}) {
   if (!wait) return Promise.resolve(null);
   return Promise.race([pass, new Promise((r) => setTimeout(() => r(null), wait).unref())]);
 }
-async function backfillNow() {
+async function probeMissingMedia(project) {
   const noLength = (m) => (m.kind === "video" || m.kind === "audio") && !(Number.isFinite(m.duration) && m.duration > 0) && !m.durationUnknown;
   // P6: a video with a size but no stored size beside it may hold the stored size of non-square pixels (read once
   // per file version — probeFile caches it — so this costs nothing after the first call)
   const sizeUnchecked = (m) => m.kind === "video" && m.width > 0 && m.storedWidth == null;
-  const todo = (readProject().media || []).filter((m) => (noLength(m) || sizeUnchecked(m)) && mediaFile(m.src));
+  const todo = (project.media || []).filter((m) => (noLength(m) || sizeUnchecked(m)) && mediaFile(m.src));
   if (!todo.length) return [];
   const found = new Map();
   await Promise.all(todo.map(async (m) => {
@@ -226,7 +226,7 @@ async function backfillNow() {
     if (info && ((noLength(m) && (info.duration > 0 || info.durationUnknown)) || (sizeUnchecked(m) && info.storedWidth > 0))) found.set(m.id, info);
   }));
   if (!found.size) return [];
-  const updates = [...found].map(([id, info]) => {
+  return [...found].map(([id, info]) => {
     const m = todo.find((x) => x.id === id);
     const u = { id, src: m.src };
     if (noLength(m)) {
@@ -237,6 +237,10 @@ async function backfillNow() {
     if (sizeUnchecked(m) && info.storedWidth > 0) Object.assign(u, { width: info.width, height: info.height, storedWidth: info.storedWidth, storedHeight: info.storedHeight });
     return u;
   });
+}
+async function backfillNow() {
+  const updates = await probeMissingMedia(readProject());
+  if (!updates.length) return [];
   // QQ (#152): through the server, so an editor's unsaved step is never written over — it merges them itself, or the
   // server does when none is open. Only a refused connection permits a direct write: a timeout or HTTP error may
   // mean an editor is still open, so it must never turn into an outside write over that editor's pending save.
@@ -1880,7 +1884,10 @@ async function runTool(name, args, attempt = 0) {
       if (Object.hasOwn(args, "projectId") && args.projectId !== projectId)
         throw new Error(JSON.stringify({ ok: false, code: "PROJECT_CHANGED", message: "Read the active project before retrying",
           currentRevision: current.revision || 0, failedOpIndex: null, snapshot: [] }));
+      const updates = Array.isArray(args.ops) && args.ops.some(op => ["insert", "overwrite"].includes(op?.op))
+        ? await probeMissingMedia(current) : [];
       const result = require("./patch-transaction").evaluatePatch(current, args, {
+        prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
         savedItems,
         audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },   // stems carry the exported sound: track 0
         checkProfile: resolveProfile,
