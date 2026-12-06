@@ -36,12 +36,22 @@ const FPS_CHOICES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
 const MAX_NOTES = 4000, MAX_TAGS = 12, MAX_NAME = 120;
 
 const readJSON = (file) => JSON.parse(fs.readFileSync(file, "utf8").replace(/^﻿/, ""));
+const STALE_PLAN_MESSAGES = Object.freeze({
+  "zh-CN": "工程刚刚改过了，请让助手按最新内容重新整理。",
+  en: "The project changed since this plan was made. Ask the assistant to refresh and try again.",
+});
+const stalePlanMessage = (lang) => /^en(?:\b|[-_])/i.test(String(lang || "").trim()) ? STALE_PLAN_MESSAGES.en : STALE_PLAN_MESSAGES["zh-CN"];
 function writeJSON(file, obj) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  // unique tmp: the editor and the MCP server may write at once
-  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
-  fs.renameSync(tmp, file);
+  // unique non-fixed tmp: the editor and the MCP server may write at once
+  const tmp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw e;
+  }
 }
 const newId = () => "p_" + crypto.randomBytes(5).toString("hex");
 const validId = (id) => typeof id === "string" && /^p_[a-z0-9]{4,24}$/.test(id);
@@ -321,7 +331,61 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     }
   }
 
-  return { DIR, INDEX, TEMPLATES, activeId, peekActive, mustExist, readRoot, readDoc, writeDoc, list, open, create, duplicate, update, archive, remove, importDoc,
+
+  /** Official atomic save channel for ./project.json: checks projectId, baseRevision / expectedRevision, and writes via non-fixed tmp. */
+  function saveOpen(doc, { projectId = null, expectedRevision = null, baseRevision = null, force = false, language = null } = {}) {
+    if (!doc || typeof doc !== "object") throw Object.assign(new Error("project must be an object"), { status: 400 });
+    let cur = {};
+    try { cur = readJSON(projectFile); } catch {}
+    const curRev = cur.revision || 0;
+    const openId = peekActive();
+    if (projectId && projectId !== "?" && projectId !== openId) {
+      throw Object.assign(new Error("another project is open now"), { status: 409, code: "PROJECT_MISMATCH", revision: curRev, project: openId });
+    }
+    if (baseRevision !== undefined && baseRevision !== null) {
+      if (!Number.isSafeInteger(baseRevision) || baseRevision < 0)
+        throw Object.assign(new Error("baseRevision must be a non-negative integer"), { status: 400, code: "INVALID_BASE_REVISION" });
+      if (curRev !== baseRevision) {
+        const msg = stalePlanMessage(language);
+        throw Object.assign(new Error(msg), { status: 409, code: "STALE_PLAN", userMessage: msg, messages: STALE_PLAN_MESSAGES });
+      }
+    }
+    if (!force) {
+      if (expectedRevision !== undefined && expectedRevision !== null && curRev !== expectedRevision) {
+        throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "REVISION_CONFLICT", revision: curRev });
+      }
+      if ((doc.revision || 0) <= curRev) {
+        throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "REVISION_CONFLICT", revision: curRev });
+      }
+    }
+    writeJSON(projectFile, doc);
+    return { ok: true, revision: doc.revision || 0, project: openId };
+  }
+
+  /** Scoped atomic save for MCP / background callers: routes active project through saveOpen, parked project through its own CAS write. */
+  function saveScoped(id, doc, opts = {}) {
+    if (!id) return saveOpen(doc, { ...opts, projectId: opts.projectId || peekActive() });
+    mustExist(id);
+    if (activeId() === id) return saveOpen(doc, { ...opts, projectId: id });
+    const file = docFile(id);
+    let cur = {};
+    try { cur = readJSON(file); } catch {}
+    const curRev = cur.revision || 0;
+    if (opts.baseRevision !== undefined && opts.baseRevision !== null && curRev !== opts.baseRevision) {
+      const msg = stalePlanMessage(opts.language);
+      throw Object.assign(new Error(msg), { status: 409, code: "STALE_PLAN", userMessage: msg, messages: STALE_PLAN_MESSAGES });
+    }
+    if (!opts.force) {
+      if (opts.expectedRevision !== undefined && opts.expectedRevision !== null && curRev !== opts.expectedRevision)
+        throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "REVISION_CONFLICT", revision: curRev });
+      if ((doc.revision || 0) <= curRev)
+        throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "REVISION_CONFLICT", revision: curRev });
+    }
+    writeJSON(file, doc);
+    return { ok: true, revision: doc.revision || 0, project: id };
+  }
+
+  return { DIR, INDEX, TEMPLATES, activeId, peekActive, mustExist, readRoot, readDoc, writeDoc, saveOpen, saveScoped, list, open, create, duplicate, update, archive, remove, importDoc,
     templates, saveTemplate, deleteTemplate, setThumb, thumbPath, act };
 }
 
