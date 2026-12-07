@@ -130,9 +130,9 @@ function readProject() {
   const raw = fs.readFileSync(scopedProjectFile(), "utf8").replace(new RegExp("^\\uFEFF"), "");
   return JSON.parse(raw);
 }
-function writeProject(doc, opts = {}) {
-  // official scoped save channel: checks projectId + revision CAS and writes via unique atomic tmp
-  return taskProjects.saveScoped(callScope.getStore()?.projectId || null, doc, opts);
+function writeProject(doc, options) {
+  // atomic tmp+rename so the UI's file watcher never sees a half-written doc
+  require("./project-save").saveProject(scopedProjectFile(), doc, options);
 }
 /* Optimistic concurrency: revision of project.json when this session last read
    the full document. If the file has moved past it by write time, someone else
@@ -213,12 +213,12 @@ function backfillDurations({ wait = BACKFILL_WAIT_MS } = {}) {
   if (!wait) return Promise.resolve(null);
   return Promise.race([pass, new Promise((r) => setTimeout(() => r(null), wait).unref())]);
 }
-async function backfillNow() {
+async function probeMissingMedia(project) {
   const noLength = (m) => (m.kind === "video" || m.kind === "audio") && !(Number.isFinite(m.duration) && m.duration > 0) && !m.durationUnknown;
   // P6: a video with a size but no stored size beside it may hold the stored size of non-square pixels (read once
   // per file version — probeFile caches it — so this costs nothing after the first call)
   const sizeUnchecked = (m) => m.kind === "video" && m.width > 0 && m.storedWidth == null;
-  const todo = (readProject().media || []).filter((m) => (noLength(m) || sizeUnchecked(m)) && mediaFile(m.src));
+  const todo = (project.media || []).filter((m) => (noLength(m) || sizeUnchecked(m)) && mediaFile(m.src));
   if (!todo.length) return [];
   const found = new Map();
   await Promise.all(todo.map(async (m) => {
@@ -226,7 +226,7 @@ async function backfillNow() {
     if (info && ((noLength(m) && (info.duration > 0 || info.durationUnknown)) || (sizeUnchecked(m) && info.storedWidth > 0))) found.set(m.id, info);
   }));
   if (!found.size) return [];
-  const updates = [...found].map(([id, info]) => {
+  return [...found].map(([id, info]) => {
     const m = todo.find((x) => x.id === id);
     const u = { id, src: m.src };
     if (noLength(m)) {
@@ -237,6 +237,10 @@ async function backfillNow() {
     if (sizeUnchecked(m) && info.storedWidth > 0) Object.assign(u, { width: info.width, height: info.height, storedWidth: info.storedWidth, storedHeight: info.storedHeight });
     return u;
   });
+}
+async function backfillNow() {
+  const updates = await probeMissingMedia(readProject());
+  if (!updates.length) return [];
   // QQ (#152): through the server, so an editor's unsaved step is never written over — it merges them itself, or the
   // server does when none is open. Only a refused connection permits a direct write: a timeout or HTTP error may
   // mean an editor is still open, so it must never turn into an outside write over that editor's pending save.
@@ -1721,8 +1725,13 @@ async function callTool(name, args, opts = {}) {
 }
 async function dispatchTool(name, args, opts = {}) {
   const o = typeof opts === "number" ? { attempt: opts } : opts || {};
-  if ((LONG_TOOLS.has(name) && (args.wait_ms != null || args.taskId)) || args.idempotency_key) {
+  if ((LONG_TOOLS.has(name) && (args.wait_ms != null || args.taskId)) || (args.idempotency_key && !(name === "montclip_patch_project" && args.dryRun === true))) {
     const { wait_ms, taskId, idempotency_key, ...input } = args;
+    if (name === "montclip_patch_project" && !taskId) {
+      const current = readProject();
+      const { checkBaseRevision, needsBaseRevision } = require("./patch-transaction");
+      checkBaseRevision(input, needsBaseRevision(current));
+    }
     const projectId = o.project || taskProjects.activeId();
     const scope = JSON.stringify([o.session || null, projectId]);
     const result = await toolTasks.call({ scope, name, args: input, key: idempotency_key, taskId, wait_ms, waitForCompletion: !LONG_TOOLS.has(name) },
@@ -1870,27 +1879,13 @@ async function runTool(name, args, attempt = 0) {
       });
     }
     case "montclip_patch_project": {
-      if (!Array.isArray(args.ops) || !args.ops.length) throw new Error("`ops` must be a non-empty array");
-      const base = args.baseRevision;
-      if (base != null && (!Number.isSafeInteger(base) || base < 0))
-        throw new Error("`baseRevision` must be a non-negative integer revision (from montclip_get_project, montclip_status or the last patch result)");
-      if (args.batchId != null && (typeof args.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(args.batchId)))
-        throw new Error("`batchId` must be 1–128 letters, digits, _, ., : or -");
-      // ops get filled in as they apply (auto ids …); a retry must start from the originals
-      const ops = structuredClone(args.ops);
-      const filled = base == null ? await backfillDurations() : null;   // with a baseRevision, a write here would itself be the conflict
-      const proj = readProject();
-      // the ops see the lengths just read, and this patch's write carries them
-      if (Array.isArray(filled)) MediaLib.applyBackfill(proj, filled);
-      const readRev = proj.revision || 0;
-      const plainMsg = ProjectOps.stalePlanMessage(args.language || args.lang);
-      const conflict = (rev) => Object.assign(new Error(
-        `CONFLICT — not saved. project.json is at revision ${rev}, but this patch was based on ` +
-        `revision ${base ?? readRev}: the project changed in between (the user probably edited in the UI). ` +
-        `Re-read the clips you touch (montclip_get_project {compact:true}), then retry with baseRevision:${rev} — ` +
-        `or omit baseRevision to apply on top of the latest anyway.`),
-        { status: 409, code: "STALE_PLAN", userMessage: plainMsg, messages: ProjectOps.STALE_PLAN_MESSAGES });
-      if (base != null && readRev !== base) throw conflict(readRev);
+      const current = readProject();
+      const projectId = callScope.getStore()?.projectId || taskProjects.peekActive();
+      if (Object.hasOwn(args, "projectId") && args.projectId !== projectId)
+        throw new Error(JSON.stringify({ ok: false, code: "PROJECT_CHANGED", message: "Read the active project before retrying",
+          currentRevision: current.revision || 0, failedOpIndex: null, snapshot: [] }));
+      const updates = Array.isArray(args.ops) && args.ops.some(op => ["insert", "overwrite"].includes(op?.op))
+        ? await probeMissingMedia(current) : [];
       const toProbe = new Set();
       const walkOps = (list) => {
         if (!Array.isArray(list)) return;
@@ -1900,15 +1895,14 @@ async function runTool(name, args, attempt = 0) {
           if (Array.isArray(o.ops)) walkOps(o.ops);
         }
       };
-      walkOps(ops);
+      walkOps(args.ops);
       const probedBySrc = new Map();
       await Promise.all([...toProbe].map(async (src) => {
         const f = mediaFile(src);
         probedBySrc.set(src, f ? await probeFile(f) : null);
       }));
-      const { notes, toSave } = ProjectOps.applyPatch(proj, ops, {
-        baseRevision: base ?? null,
-        language: args.language || args.lang,
+      const result = require("./patch-transaction").evaluatePatch(current, args, {
+        prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
         savedItems,
         audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },   // stems carry the exported sound: track 0
         checkProfile: resolveProfile,
@@ -1918,32 +1912,28 @@ async function runTool(name, args, attempt = 0) {
             const p = probedBySrc.get(src);
             if (p === null) return null;
             if (p && p.duration > 0) return p;
-            const known = (proj.media || []).find((x) => x && x.src === src);
+            const known = (current.media || []).find((x) => x && x.src === src);
             if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
             return p;
           }
           return mediaFile(src) ? undefined : null;
         },
       });
-      // a version of the project as it was, kept before the last check so the write follows that check at once
-      const verWarn = versionBeforeAgent(false);
-      // Someone else saved while the ops ran: writing now would drop their change.
-      // Without a baseRevision the ops just re-apply on the newer document.
-      const diskRev = readProject().revision || 0;   // a failed read stops it: never write over what we can't see
-      if (diskRev !== readRev) {
-        if (base == null && attempt < 3) return runTool(name, args, attempt + 1);
-        throw conflict(diskRev);
-      }
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      const { document: proj, notes, toSave, currentRevision: readRev } = result;
+      if (args.dryRun || !result.changed && !toSave.length)
+        return JSON.stringify({ ok: true, dryRun: !!args.dryRun, currentRevision: readRev, changes: result.changes, notes });
+      const disk = readProject();
+      if ((disk.revision || 0) !== readRev)
+        throw new Error(JSON.stringify({ ok: false, code: "CONFLICT", currentRevision: disk.revision,
+          failedOpIndex: null, message: "Re-read the timeline before retrying", snapshot: [] }));
       proj.revision = readRev + 1;
-      try {
-        writeProject(proj, { expectedRevision: readRev, baseRevision: base ?? null, language: args.language || args.lang, batchId: args.batchId || null });
-      } catch (e) {
-        if (e && (e.code === "STALE_PLAN" || e.code === "REVISION_CONFLICT")) {
-          if (base == null && attempt < 3) return runTool(name, args, attempt + 1);
-          throw conflict(e.revision ?? readProject().revision ?? 0);
-        }
-        throw e;
-      }
+      let verWarn = "";
+      writeProject(proj, { batchId: args.batchId || null, guard() {
+        if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== projectId))
+          throw new Error("CONFLICT: re-read the project and retry with the current revision");
+        verWarn = versionBeforeAgent(false);
+      } });
       revisionState.value = proj.revision;
       for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
       return `Patched (revision ${proj.revision}): ${notes.join(" ")}. Now ${proj.clips.length} clip(s), ${proj.media.length} media. UI hot-reloaded.${verWarn}`;
@@ -1975,7 +1965,9 @@ async function runTool(name, args, attempt = 0) {
       // Agents often omit top-level flags they don't know about. Keep panSchema
       // once established so a rewrite that drops pan:0 cannot re-trigger L/R migration.
       if (!(doc.panSchema >= 1) && (cur.panSchema >= 1)) doc.panSchema = 1;
-      writeProject(doc, { expectedRevision: args.force ? null : curRev, force: !!args.force });
+      writeProject(doc, { guard() {
+        if ((readProject().revision || 0) !== curRev) throw new Error("CONFLICT: project changed during save");
+      } });
       revisionState.value = doc.revision;
       return `Saved (revision ${doc.revision}). ${doc.clips.length} clip(s). The editor UI (if open at ${BASE}) has hot-reloaded.${verWarn}`;
     }
@@ -2301,7 +2293,14 @@ async function handle(msg) {
         const content = Array.isArray(out) ? out : [{ type: "text", text: String(out) }];
         send({ jsonrpc: "2.0", id, result: { content } });
       } catch (e) {
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Error: " + publicError(e.message) }], isError: true } });
+        let receipt;
+        if (params.name === "montclip_patch_project") {
+          try { receipt = JSON.parse(e.message); } catch { /* ordinary invocation error */ }
+        }
+        const detail = receipt?.ok === false ? publicError(receipt) : null;
+        const text = detail ? detail.code + " at revision " + detail.currentRevision + ": " + detail.message : publicError(e.message);
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Error: " + text }],
+          ...(detail ? { structuredContent: detail } : {}), isError: true } });
       } finally {
         if (isRequest && inFlight.get(id) === ac) inFlight.delete(id);
         if (--pending === 0 && stdinClosed) process.exit(0);
