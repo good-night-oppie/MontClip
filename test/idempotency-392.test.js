@@ -867,3 +867,527 @@ test("Regression #4 (major): concurrent same-key MCP and HTTP patches settle all
   assert.equal(h2.body.ok, false);
   assert.equal(JSON.stringify([h1, h2]).includes(secretMarker), false, "no private path leaked in concurrent HTTP error");
 });
+
+
+const putJSON = (base, p, body, headers = {}) => fetch(base + p, {
+  method: "PUT",
+  headers: { "Content-Type": "application/json", ...headers },
+  body: JSON.stringify(body),
+}).then(async (r) => ({ status: r.status, body: await r.json() }));
+
+test("Deja #1: POST_PATCH_OPS is the exact 6-op subset of PUT_PATCH_OPS (including duplicateToOverlay) and evaluateServerPatch stays verbatim identical to main", () => {
+  const serverPath = require.resolve("../server/server");
+  const prevExportsOnly = process.env.MONTCLIP_EXPORTS_ONLY;
+  process.env.MONTCLIP_EXPORTS_ONLY = "1";
+  let POST_PATCH_OPS, PUT_PATCH_OPS;
+  try {
+    delete require.cache[serverPath];
+    ({ POST_PATCH_OPS, PUT_PATCH_OPS } = require("../server/server"));
+  } finally {
+    if (prevExportsOnly === undefined) delete process.env.MONTCLIP_EXPORTS_ONLY;
+    else process.env.MONTCLIP_EXPORTS_ONLY = prevExportsOnly;
+    delete require.cache[serverPath];
+  }
+
+  assert.deepEqual(
+    [...POST_PATCH_OPS],
+    ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions", "duplicateToOverlay"]
+  );
+  const putSet = new Set(PUT_PATCH_OPS);
+  for (const op of POST_PATCH_OPS) {
+    assert.equal(putSet.has(op), true, `PUT_PATCH_OPS must contain POST op ${op}`);
+  }
+  assert.equal(putSet.has("duplicateToOverlay"), true);
+
+  const serverSrc = fs.readFileSync(path.join(__dirname, "..", "server", "server.js"), "utf8").replace(/\r\n/g, "\n");
+  const expectedEvaluateBlock = [
+    "  const evaluateServerPatch = async (current, patchArgs, allowedOps) => {",
+    "    const { evaluatePatch, failure } = require(\"./patch-transaction\");",
+    "    const toProbe = new Set();",
+    "    const walkOps = (list) => {",
+    "      if (!Array.isArray(list)) return;",
+    "      for (const o of list) {",
+    "        if (!o || typeof o !== \"object\") continue;",
+    "        if ((o.op === \"relinkMedia\" || o.op === \"replaceMedia\") && /^\\/(media|library)\\//.test(String(o.src || \"\"))) toProbe.add(String(o.src));",
+    "        if (o.op === \"addClip\" && o.clip && o.clip.mediaId) {",
+    "          const m = (current.media || []).find((x) => x && x.id === o.clip.mediaId);",
+    "          if (m && /^\\/(media|library)\\//.test(String(m.src || \"\"))) toProbe.add(String(m.src));",
+    "        }",
+    "        if (Array.isArray(o.ops)) walkOps(o.ops);",
+    "      }",
+    "    };",
+    "    walkOps(patchArgs && patchArgs.ops);",
+    "    const probedBySrc = new Map();",
+    "    await Promise.all([...toProbe].map(async (src) => {",
+    "      const f = resolveSrc(src);",
+    "      probedBySrc.set(src, f ? await probeFile(f) : null);",
+    "    }));",
+    "    const result = evaluatePatch(current, patchArgs, {",
+    "      allowedOps,",
+    "      savedItems: (kind) => readSaved(kind).map((x) => (kind === \"presets\" ? Templates.normalizePreset(x.data) : Templates.normalizeTemplate(x.data))).filter(Boolean),",
+    "      audioChannels: (m) => {",
+    "        if (!m || !m.src) return null;",
+    "        const p = probedBySrc.get(m.src);",
+    "        if (p && Number.isInteger(p.audioChannels)) return p.audioChannels;",
+    "        return Number.isInteger(m.audioChannels) ? m.audioChannels : null;",
+    "      },",
+    "      mediaInfo: (src) => {",
+    "        if (probedBySrc.has(src)) {",
+    "          const p = probedBySrc.get(src);",
+    "          if (p === null) return null;",
+    "          if (p && p.duration > 0) return p;",
+    "          const known = (current.media || []).find((x) => x && x.src === src);",
+    "          if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };",
+    "          return p;",
+    "        }",
+    "        return resolveSrc(src) ? undefined : null;",
+    "      },",
+    "      checkProfile: (id) => { const enc = loadEncodeProfiles(); if (!enc.profiles[id]) throw new Error(\"Unknown encoding profile: \" + id); },",
+    "      deliveryPresets: savedDeliveryPresets(),",
+    "    });",
+    "    if (result.ok && result.toSave.length) {",
+    "      return failure(current, \"INVALID_PATCH\", \"Project patches cannot save library items\", null, patchArgs && (patchArgs.language || patchArgs.lang));",
+    "    }",
+    "    return result;",
+    "  };",
+  ].join("\n");
+
+  const startMarker = "  const evaluateServerPatch = async (current, patchArgs, allowedOps) => {";
+  const startIdx = serverSrc.indexOf(startMarker);
+  assert.notEqual(startIdx, -1, "evaluateServerPatch must exist in server/server.js");
+  const actualSlice = serverSrc.slice(startIdx, startIdx + expectedEvaluateBlock.length);
+  assert.equal(actualSlice, expectedEvaluateBlock, "evaluateServerPatch must remain verbatim identical to main");
+  assert.equal(/idempotency|inFlight/i.test(actualSlice), false, "evaluateServerPatch must remain free of idempotency coupling");
+});
+
+test("Deja #2: PUT /api/project {ops:[...]} wraps idempotencyKey externally and preserves all 6 gate error codes (409) without ledger poisoning", async (t) => {
+  const cryptoMod = require("node:crypto");
+  const dir = makeDataDir(t, "put-ops-idem-392-");
+  fs.mkdirSync(path.join(dir, "media"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "media", "a.mp4"), Buffer.from("fake-mp4-for-async-probe"));
+  fs.writeFileSync(path.join(dir, "project.json"), JSON.stringify(seedProject({ revision: 0 }), null, 2));
+
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(base + "/api/projects");
+  const projectId = (await fetch(base + "/api/project")).headers.get("x-fablecut-project");
+  const projFile = path.join(dir, "project.json");
+  const ledgerFile = path.join(dir, "analysis", "idempotency-ledger.json");
+  const readLedgerKeys = () => fs.existsSync(ledgerFile)
+    ? JSON.parse(fs.readFileSync(ledgerFile, "utf8")).entries.map((e) => e.idempotencyKey)
+    : [];
+
+  // Part A: PUT /api/project {ops:[...]} commit + replay + query/header/body baseRevision digest + concurrent sharing
+  const put1 = await putJSON(base, "/api/project", {
+    idempotencyKey: "put-ops-body-392",
+    baseRevision: 0,
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 0.5 } }],
+  });
+  assert.equal(put1.status, 200);
+  assert.equal(put1.body.revision, 1);
+  assert.equal(put1.body.replayed, false);
+
+  const mtimeAfterPut1 = fs.statSync(projFile, { bigint: true }).mtimeNs;
+  const put1Replay = await putJSON(base, "/api/project", {
+    idempotencyKey: "put-ops-body-392",
+    baseRevision: 0,
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 0.5 } }],
+  });
+  assert.equal(put1Replay.status, 200);
+  assert.equal(put1Replay.body.revision, 1);
+  assert.equal(put1Replay.body.replayed, true);
+  assert.equal(fs.statSync(projFile, { bigint: true }).mtimeNs, mtimeAfterPut1, "replay must not touch project.json on disk");
+  assert.equal(readProject(dir).revision, 1);
+
+  // Query baseRevision differing from committed body baseRevision -> 409 IDEMPOTENCY_CONFLICT
+  const conflictQueryBase = await putJSON(base, "/api/project?baseRevision=1", {
+    idempotencyKey: "put-ops-body-392",
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 0.5 } }],
+  });
+  assert.equal(conflictQueryBase.status, 409);
+  assert.equal(conflictQueryBase.body.code, "IDEMPOTENCY_CONFLICT");
+
+  // Header X-MontClip-Base-Revision folded into patchArgs.baseRevision -> matches query ?baseRevision=1 on replay
+  const putHdr = await putJSON(
+    base,
+    "/api/project",
+    { idempotencyKey: "put-ops-hdr-392", ops: [{ op: "updateClip", id: "c_a", set: { start: 0.75 } }] },
+    { "X-MontClip-Base-Revision": "1" }
+  );
+  assert.equal(putHdr.status, 200);
+  assert.equal(putHdr.body.revision, 2);
+  assert.equal(putHdr.body.replayed, false);
+
+  const putHdrReplayViaQuery = await putJSON(base, "/api/project?baseRevision=1", {
+    idempotencyKey: "put-ops-hdr-392",
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 0.75 } }],
+  });
+  assert.equal(putHdrReplayViaQuery.status, 200);
+  assert.equal(putHdrReplayViaQuery.body.revision, 2);
+  assert.equal(putHdrReplayViaQuery.body.replayed, true);
+
+  const putHdrConflict = await putJSON(
+    base,
+    "/api/project",
+    { idempotencyKey: "put-ops-hdr-392", ops: [{ op: "updateClip", id: "c_a", set: { start: 0.75 } }] },
+    { "X-MontClip-Base-Revision": "2" }
+  );
+  assert.equal(putHdrConflict.status, 409);
+  assert.equal(putHdrConflict.body.code, "IDEMPOTENCY_CONFLICT");
+
+  // Concurrent in-flight sharing on PUT /api/project {ops:[...]} (addClip triggers async probeFile)
+  const concPayload = {
+    idempotencyKey: "put-ops-conc-392",
+    baseRevision: 2,
+    ops: [{ op: "addClip", clip: { id: "c_conc", mediaId: "m_a", track: "V1", start: 6, duration: 1 } }],
+  };
+  const [c1, c2] = await Promise.all([
+    putJSON(base, "/api/project", concPayload),
+    putJSON(base, "/api/project", concPayload),
+  ]);
+  assert.equal(c1.status, 200);
+  assert.equal(c2.status, 200);
+  assert.equal(c1.body.revision, 3);
+  assert.equal(c2.body.revision, 3);
+  assert.deepEqual([c1.body.replayed, c2.body.replayed].sort(), [false, true]);
+  assert.equal(readProject(dir).revision, 3);
+
+  // Part B: All 6 gate error codes return 409 with exact original code under idempotencyKey & never poison ledger
+  // (1) APPROVAL_REQUIRED (force: true)
+  const errApproval = await putJSON(base, "/api/project", {
+    idempotencyKey: "gate-approval-392",
+    baseRevision: 3,
+    force: true,
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 1 } }],
+  });
+  assert.equal(errApproval.status, 409);
+  assert.equal(errApproval.body.code, "APPROVAL_REQUIRED");
+
+  const errPostApproval = await postJSON(base, "/api/project/patch", {
+    projectId,
+    idempotencyKey: "gate-post-approval-392",
+    baseRevision: 3,
+    force: true,
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 1 } }],
+  });
+  assert.equal(errPostApproval.status, 409);
+  assert.equal(errPostApproval.body.code, "APPROVAL_REQUIRED");
+
+  // (2) LOCKED (locked track V1)
+  const lockTrack = await putJSON(base, "/api/project", {
+    ...readProject(dir),
+    revision: 4,
+    lockedTracks: ["V1"],
+  });
+  assert.equal(lockTrack.status, 200);
+  assert.equal(lockTrack.body.revision, 4);
+
+  const errLocked = await putJSON(base, "/api/project", {
+    idempotencyKey: "gate-locked-392",
+    baseRevision: 4,
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 1.25 } }],
+  });
+  assert.equal(errLocked.status, 409);
+  assert.equal(errLocked.body.code, "LOCKED");
+  assert.equal(readLedgerKeys().includes("gate-locked-392"), false);
+
+  // Fix precondition (unlock V1 -> rev 5) and advance normally
+  const unlockTrack = await putJSON(base, "/api/project", {
+    ...readProject(dir),
+    revision: 5,
+    lockedTracks: [],
+  });
+  assert.equal(unlockTrack.status, 200);
+  assert.equal(unlockTrack.body.revision, 5);
+
+  const afterUnlock = await putJSON(base, "/api/project", {
+    idempotencyKey: "gate-locked-392",
+    baseRevision: 5,
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 1.25 } }],
+  });
+  assert.equal(afterUnlock.status, 200);
+  assert.equal(afterUnlock.body.revision, 6);
+  assert.equal(afterUnlock.body.replayed, false);
+
+  // (3) STALE_PLAN (stale baseRevision on PUT /api/project {ops})
+  const errStalePlan = await putJSON(base, "/api/project", {
+    idempotencyKey: "gate-stale-plan-392",
+    baseRevision: 4,
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 1.5 } }],
+  });
+  assert.equal(errStalePlan.status, 409);
+  assert.equal(errStalePlan.body.code, "STALE_PLAN");
+
+  // (4) PROJECT_CHANGED (wrong X-FableCut-Project header)
+  const errProjChanged = await putJSON(
+    base,
+    "/api/project",
+    {
+      idempotencyKey: "gate-proj-changed-392",
+      baseRevision: 6,
+      ops: [{ op: "updateClip", id: "c_a", set: { start: 1.5 } }],
+    },
+    { "X-FableCut-Project": "p_nonactive_other" }
+  );
+  assert.equal(errProjChanged.status, 409);
+  assert.equal(errProjChanged.body.code, "PROJECT_CHANGED");
+
+  // (5) WRITER_BUSY (another live writer holds project.json.writer-<pid>-<uuid>)
+  const lease = projFile + ".writer-" + process.pid + "-" + cryptoMod.randomUUID();
+  fs.writeFileSync(lease, "", { flag: "wx" });
+  let errPutBusy;
+  try {
+    errPutBusy = await putJSON(base, "/api/project", {
+      idempotencyKey: "gate-writer-busy-392",
+      baseRevision: 6,
+      ops: [{ op: "updateClip", id: "c_a", set: { start: 1.75 } }],
+    });
+    assert.equal(errPutBusy.status, 409);
+    assert.equal(errPutBusy.body.code, "WRITER_BUSY");
+
+    const errPostBusy = await postJSON(base, "/api/project/patch", {
+      projectId,
+      idempotencyKey: "gate-post-writer-busy-392",
+      baseRevision: 6,
+      ops: [{ op: "updateClip", id: "c_a", set: { start: 2.0 } }],
+    });
+    assert.equal(errPostBusy.status, 409);
+    assert.equal(errPostBusy.body.code, "WRITER_BUSY");
+  } finally {
+    fs.unlinkSync(lease);
+  }
+  assert.equal(readLedgerKeys().includes("gate-writer-busy-392"), false);
+  assert.equal(readLedgerKeys().includes("gate-post-writer-busy-392"), false);
+
+  // Same key succeeds once writer lease is released
+  const retryAfterBusy = await putJSON(base, "/api/project", {
+    idempotencyKey: "gate-writer-busy-392",
+    baseRevision: 6,
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 1.75 } }],
+  });
+  assert.equal(retryAfterBusy.status, 200);
+  assert.equal(retryAfterBusy.body.revision, 7);
+  assert.equal(retryAfterBusy.body.replayed, false);
+
+  // (6) STALE_REVISION (both whole-document PUT and PUT {ops} expectedRevision race)
+  const errStaleRevDoc = await putJSON(base, "/api/project", {
+    ...readProject(dir),
+    revision: 7,
+    idempotencyKey: "gate-stale-rev-doc-392",
+  });
+  assert.equal(errStaleRevDoc.status, 409);
+  assert.equal(errStaleRevDoc.body.code, "STALE_REVISION");
+
+  // Also test STALE_REVISION inside PUT {ops:[...]} inFlightPatches wrapper when expectedRevision races during async probe
+  const raceDir = makeDataDir(t, "put-ops-stalerev-race-392-");
+  fs.mkdirSync(path.join(raceDir, "media"), { recursive: true });
+  const probeMedia = [];
+  const probeOps = [];
+  for (let i = 0; i < 16; i++) {
+    const fn = `p${i}.mp4`;
+    fs.writeFileSync(path.join(raceDir, "media", fn), Buffer.alloc(4096, i + 1));
+    probeMedia.push({ id: `m_p${i}`, name: fn, src: `/media/${fn}`, type: "video", duration: 5 });
+    probeOps.push({ op: "addClip", clip: { id: `c_p${i}`, mediaId: `m_p${i}`, track: "V1", start: i * 2, duration: 1 } });
+  }
+  probeOps.push({ op: "setProject", set: { name: "RacedPutOps" } });
+  const raceProjFile = path.join(raceDir, "project.json");
+  fs.writeFileSync(raceProjFile, JSON.stringify(seedProject({ revision: 0, media: probeMedia, clips: [] }), null, 2));
+  const { base: raceBase } = await startServer(t, raceDir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(raceBase + "/api/projects");
+  // Pre-warm a second keep-alive socket in undici pool
+  await Promise.all([fetch(raceBase + "/api/project"), fetch(raceBase + "/api/project")]);
+
+  const probedAddPromise = putJSON(raceBase, "/api/project", {
+    idempotencyKey: "gate-stale-rev-ops-392",
+    ops: probeOps,
+  });
+  // Poll until inFlightPatches confirms probedAdd has read revision 0 and is suspended in async probeFile
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const checkInFlight = await putJSON(raceBase, "/api/project", {
+      idempotencyKey: "gate-stale-rev-ops-392",
+      ops: [{ op: "setProject", set: { name: "InFlightProbeCheck" } }],
+    });
+    if (checkInFlight.status === 409 && checkInFlight.body.code === "IDEMPOTENCY_CONFLICT") {
+      require("../server/project-save").saveProject(
+        raceProjFile,
+        seedProject({ revision: 1, media: probeMedia, clips: [], name: "FastBumpWhileProbing" })
+      );
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  const probedAdd = await probedAddPromise;
+  assert.equal(probedAdd.status, 409);
+  assert.equal(probedAdd.body.code, "STALE_REVISION");
+
+  const raceLedgerFile = path.join(raceDir, "analysis", "idempotency-ledger.json");
+  const raceKeys = fs.existsSync(raceLedgerFile)
+    ? JSON.parse(fs.readFileSync(raceLedgerFile, "utf8")).entries.map((e) => e.idempotencyKey)
+    : [];
+  assert.equal(raceKeys.includes("gate-stale-rev-ops-392"), false, "failed STALE_REVISION PUT {ops} must not record ledger entry");
+
+  const retryProbedAdd = await putJSON(raceBase, "/api/project", {
+    idempotencyKey: "gate-stale-rev-ops-392",
+    ops: probeOps,
+  });
+  assert.equal(retryProbedAdd.status, 200);
+  assert.equal(retryProbedAdd.body.revision, 2);
+  assert.equal(retryProbedAdd.body.replayed, false);
+
+  // Explicitly assert all 6 gate error codes were verified verbatim on PUT /api/project {ops:[...]}
+  assert.deepStrictEqual(
+    [
+      errApproval.body.code,
+      errLocked.body.code,
+      errStalePlan.body.code,
+      errProjChanged.body.code,
+      errPutBusy.body.code,
+      probedAdd.body.code,
+    ],
+    ["APPROVAL_REQUIRED", "LOCKED", "STALE_PLAN", "PROJECT_CHANGED", "WRITER_BUSY", "STALE_REVISION"]
+  );
+
+  const finalKeys = readLedgerKeys();
+  for (const failedKey of [
+    "gate-approval-392",
+    "gate-post-approval-392",
+    "gate-stale-plan-392",
+    "gate-proj-changed-392",
+    "gate-post-writer-busy-392",
+    "gate-stale-rev-doc-392",
+  ]) {
+    assert.equal(finalKeys.includes(failedKey), false, `failed request key ${failedKey} must never enter committed ledger`);
+  }
+});
+
+test("Deja #3: Replays return full identical response body (batchId, revision, changes, notes) and never double-increment revision on disk or in response", async (t) => {
+  const dir = makeDataDir(t, "batchid-replay-392-");
+  fs.writeFileSync(path.join(dir, "project.json"), JSON.stringify(seedProject({ revision: 0 }), null, 2));
+
+  const { base, port } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(base + "/api/projects");
+  const projectId = (await fetch(base + "/api/project")).headers.get("x-fablecut-project");
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
+  await mcp.request("initialize", { protocolVersion: "2025-11-25" });
+
+  // 1. POST /api/project/patch with batchId (0 -> 1, replay stays 1)
+  const postPayload = {
+    projectId,
+    baseRevision: 0,
+    batchId: "batch-post-392",
+    idempotencyKey: "key-batch-post-392",
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 0.5 } }],
+  };
+  const postFirst = await postJSON(base, "/api/project/patch", postPayload);
+  assert.equal(postFirst.status, 200);
+  assert.equal(postFirst.body.revision, 1);
+  assert.equal(readProject(dir).revision, 1);
+
+  const postReplay = await postJSON(base, "/api/project/patch", postPayload);
+  assert.equal(postReplay.status, 200);
+  assert.equal(postFirst.body.batchId, "batch-post-392");
+  assert.equal(postReplay.body.batchId, postFirst.body.batchId);
+  assert.equal(postReplay.body.revision, 1, "replay response revision must stay R+1 (1), never R+2");
+  assert.equal(readProject(dir).revision, 1, "disk revision must stay R+1 (1) after replay");
+  assert.deepStrictEqual(postReplay.body.changes, postFirst.body.changes);
+  assert.deepStrictEqual(postReplay.body.notes, postFirst.body.notes);
+  assert.equal(postFirst.body.replayed, false);
+  assert.equal(postReplay.body.replayed, true);
+  assert.deepStrictEqual({ ...postReplay.body, replayed: false }, postFirst.body);
+
+  // 2. PUT /api/project {ops:[...]} with batchId (1 -> 2, replay stays 2)
+  const putOpsPayload = {
+    baseRevision: 1,
+    batchId: "batch-put-ops-392",
+    idempotencyKey: "key-batch-put-ops-392",
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 1.0 } }],
+  };
+  const putOpsFirst = await putJSON(base, "/api/project", putOpsPayload);
+  assert.equal(putOpsFirst.status, 200);
+  assert.equal(putOpsFirst.body.revision, 2);
+  assert.equal(readProject(dir).revision, 2);
+
+  const putOpsReplay = await putJSON(base, "/api/project", putOpsPayload);
+  assert.equal(putOpsReplay.status, 200);
+  assert.equal(putOpsFirst.body.batchId, "batch-put-ops-392");
+  assert.equal(putOpsReplay.body.batchId, putOpsFirst.body.batchId);
+  assert.equal(putOpsReplay.body.revision, 2, "PUT {ops} replay response revision must stay R+1 (2), never R+2");
+  assert.equal(readProject(dir).revision, 2, "disk revision must stay R+1 (2) after PUT {ops} replay");
+  assert.deepStrictEqual(putOpsReplay.body.changes, putOpsFirst.body.changes);
+  assert.deepStrictEqual(putOpsReplay.body.notes, putOpsFirst.body.notes);
+  assert.equal(putOpsFirst.body.replayed, false);
+  assert.equal(putOpsReplay.body.replayed, true);
+  assert.deepStrictEqual({ ...putOpsReplay.body, replayed: false }, putOpsFirst.body);
+
+  // 3. PUT /api/project whole-document with batchId (2 -> 3, replay stays 3)
+  const docBody = {
+    ...readProject(dir),
+    revision: 3,
+    name: "WholeDocBatch392",
+    batchId: "batch-put-doc-392",
+    idempotencyKey: "key-batch-put-doc-392",
+  };
+  const putDocFirst = await putJSON(base, "/api/project", docBody);
+  assert.equal(putDocFirst.status, 200);
+  assert.equal(putDocFirst.body.revision, 3);
+  assert.equal(readProject(dir).revision, 3);
+
+  const putDocReplay = await putJSON(base, "/api/project", docBody);
+  assert.equal(putDocReplay.status, 200);
+  assert.equal(putDocFirst.body.batchId, "batch-put-doc-392");
+  assert.equal(putDocReplay.body.batchId, putDocFirst.body.batchId);
+  assert.equal(putDocReplay.body.revision, 3, "whole-doc PUT replay response revision must stay R+1 (3)");
+  assert.equal(readProject(dir).revision, 3, "disk revision must stay R+1 (3) after whole-doc PUT replay");
+  assert.equal(putDocFirst.body.replayed, false);
+  assert.equal(putDocReplay.body.replayed, true);
+  assert.deepStrictEqual({ ...putDocReplay.body, replayed: false }, putDocFirst.body);
+
+  // Whole-document PUT with same idempotencyKey + different batchId -> 409 IDEMPOTENCY_CONFLICT
+  const putDocDiffBatch = await putJSON(base, "/api/project", {
+    ...docBody,
+    batchId: "batch-put-doc-different",
+  });
+  assert.equal(putDocDiffBatch.status, 409);
+  assert.equal(putDocDiffBatch.body.code, "IDEMPOTENCY_CONFLICT");
+
+  // 4. MCP montclip_patch_project with batchId (3 -> 4, replay stays 4; plus no-op at 4)
+  const mcpArgs = {
+    baseRevision: 3,
+    batchId: "batch-mcp-392",
+    idempotencyKey: "key-batch-mcp-392",
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 1.5 } }],
+  };
+  const mcpFirstRes = await mcp.request("tools/call", { name: "montclip_patch_project", arguments: mcpArgs });
+  assert.equal(Boolean(mcpFirstRes.result.isError), false);
+  const mcpFirst = JSON.parse(mcpFirstRes.result.content[0].text);
+  assert.equal(mcpFirst.revision, 4);
+  assert.equal(readProject(dir).revision, 4);
+
+  const mcpReplayRes = await mcp.request("tools/call", { name: "montclip_patch_project", arguments: mcpArgs });
+  assert.equal(Boolean(mcpReplayRes.result.isError), false);
+  const mcpReplay = JSON.parse(mcpReplayRes.result.content[0].text);
+  assert.equal(mcpFirst.batchId, "batch-mcp-392");
+  assert.equal(mcpReplay.batchId, mcpFirst.batchId);
+  assert.equal(mcpReplay.revision, 4, "MCP replay response revision must stay R+1 (4), never R+2");
+  assert.equal(readProject(dir).revision, 4, "disk revision must stay R+1 (4) after MCP replay");
+  assert.deepStrictEqual(mcpReplay.changes, mcpFirst.changes);
+  assert.deepStrictEqual(mcpReplay.notes, mcpFirst.notes);
+  assert.equal(mcpFirst.replayed, false);
+  assert.equal(mcpReplay.replayed, true);
+  assert.deepStrictEqual({ ...mcpReplay, replayed: false }, mcpFirst);
+
+  const mcpNoopArgs = {
+    baseRevision: 4,
+    batchId: "batch-mcp-noop-392",
+    idempotencyKey: "key-batch-mcp-noop-392",
+    ops: [{ op: "updateClip", id: "c_a", set: { start: 1.5 } }],
+  };
+  const mcpNoopFirst = JSON.parse((await mcp.request("tools/call", { name: "montclip_patch_project", arguments: mcpNoopArgs })).result.content[0].text);
+  const mcpNoopReplay = JSON.parse((await mcp.request("tools/call", { name: "montclip_patch_project", arguments: mcpNoopArgs })).result.content[0].text);
+  assert.equal(mcpNoopFirst.batchId, "batch-mcp-noop-392");
+  assert.equal(mcpNoopFirst.revision, 4);
+  assert.equal(mcpNoopReplay.revision, 4);
+  assert.equal(readProject(dir).revision, 4);
+  assert.equal(mcpNoopFirst.replayed, false);
+  assert.equal(mcpNoopReplay.replayed, true);
+  assert.deepStrictEqual({ ...mcpNoopReplay, replayed: false }, mcpNoopFirst);
+});
