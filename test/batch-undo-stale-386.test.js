@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { ROOT, makeDataDir, writeProject, readProject, startServer, startMcp } = require("./helpers");
 const ProjectOps = require("../server/project-ops");
+const FF = require("../server/ffmpeg-path");
 const View = require("../ui-preferences");
 const Events = require("../app/agent-events");
 const { SRC } = require("./timeline-sandbox");
@@ -32,6 +33,7 @@ function seedRichProject() {
       { id: "V1", kind: "video", gain: 0, pan: 0, mute: false, solo: false },
       { id: "V2", kind: "video", gain: 0, pan: 0, mute: false, solo: false },
       { id: "V3", kind: "video", gain: 0, pan: 0, mute: false, solo: false },
+      { id: "V4", kind: "video", gain: 0, pan: 0, mute: false, solo: false },
       { id: "A1", kind: "audio", gain: 0, pan: 0, mute: false, solo: false },
       { id: "A2", kind: "audio", gain: 0, pan: 0, mute: false, solo: false },
     ],
@@ -420,10 +422,8 @@ function writeMonoWav(filePath, seconds, sampleRate = 8000) {
   fs.writeFileSync(filePath, buf);
 }
 
-test("Review #1: HTTP PUT /api/project and MCP replaceMedia probe file duration, trim out-of-bounds clips, and atomically reject missing files", async (t) => {
+test("Review #1a: HTTP PUT /api/project replaceMedia atomically rejects missing files with zero partial writes", async (t) => {
   const dir = makeDataDir(t);
-  writeMonoWav(path.join(dir, "media", "long20.wav"), 20);
-  writeMonoWav(path.join(dir, "media", "short5.wav"), 5);
   const proj = seedRichProject();
   proj.media.push({ id: "m_voice", name: "long20.wav", kind: "audio", src: "/media/long20.wav", duration: 20 });
   proj.clips.push({ id: "c_voice_late", mediaId: "m_voice", kind: "audio", track: "A2", start: 2, in: 10, duration: 8, props: { volume: 1 } });
@@ -435,7 +435,6 @@ test("Review #1: HTTP PUT /api/project and MCP replaceMedia probe file duration,
   const pid = initRes.headers.get("x-fablecut-project");
   const rev0 = (await initRes.json()).revision;
 
-  // 1. Missing replacement file in a multi-op HTTP batch -> atomic rejection, zero partial write
   const rawBefore = fs.readFileSync(path.join(dir, "project.json"));
   const badRes = await fetch(srv.base + "/api/project", {
     method: "PUT",
@@ -450,8 +449,23 @@ test("Review #1: HTTP PUT /api/project and MCP replaceMedia probe file duration,
   });
   assert.equal(badRes.status, 400);
   assert.equal(Buffer.compare(fs.readFileSync(path.join(dir, "project.json")), rawBefore), 0, "missing file in replaceMedia leaves project.json byte-identical");
+});
 
-  // 2. Valid 5s replacement via HTTP PUT /api/project -> probes 5s duration and trims in=10s clip within 5s
+test("Review #1b: HTTP PUT /api/project and MCP replaceMedia probe 5s/3s file duration with ffprobe and trim out-of-bounds clips", { skip: !FF.available("ffprobe") && "bundled ffprobe not installed" }, async (t) => {
+  const dir = makeDataDir(t);
+  writeMonoWav(path.join(dir, "media", "long20.wav"), 20);
+  writeMonoWav(path.join(dir, "media", "short5.wav"), 5);
+  const proj = seedRichProject();
+  proj.media.push({ id: "m_voice", name: "long20.wav", kind: "audio", src: "/media/long20.wav", duration: 20 });
+  proj.clips.push({ id: "c_voice_late", mediaId: "m_voice", kind: "audio", track: "A2", start: 2, in: 10, duration: 8, props: { volume: 1 } });
+  writeProject(dir, proj);
+
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(srv.base + "/api/projects");
+  const initRes = await fetch(srv.base + "/api/project");
+  const pid = initRes.headers.get("x-fablecut-project");
+  const rev0 = (await initRes.json()).revision;
+
   const okRes = await fetch(srv.base + "/api/project", {
     method: "PUT",
     headers: { "Content-Type": "application/json", "X-FableCut-Project": pid },
@@ -468,7 +482,6 @@ test("Review #1: HTTP PUT /api/project and MCP replaceMedia probe file duration,
   assert.ok(cAfterHttp.in < 5, `clip in (${cAfterHttp.in}) must be trimmed inside 5s file`);
   assert.ok(cAfterHttp.in + cAfterHttp.duration <= 5.05, `clip end (${cAfterHttp.in + cAfterHttp.duration}) must not run far past 5s file`);
 
-  // 3. Also verify MCP montclip_patch_project replaceMedia probes async probeFile properly
   writeMonoWav(path.join(dir, "media", "shorter3.wav"), 3);
   const mcp = await startMcp(t, dir, { MONTCLIP_PORT: String(srv.port) });
   const mcpRes = await mcp.callTool("montclip_patch_project", {
@@ -581,4 +594,116 @@ test("Review #3: lastBatchId only applies to explicit batchId writes and never s
   w.undo();
   await w.runtime.saving;
   assert.equal(w.project.clips.find((c) => c.id === "c_wrap").props.text, "主播日常切片", "2nd undo reverts turn_A");
+});
+
+
+test("Review #4 (QQ security): PUT /api/project ops shares evaluatePatch transaction gate (blocks force:true, lockedTracks removal, and invalid clip ops with zero disk writes) while preserving unlocked batch Undo", async (t) => {
+  const dir = makeDataDir(t);
+  const seeded = seedRichProject();
+  seeded.clips.find((c) => c.id === "c_wrap").locked = true;
+  seeded.lockedTracks = ["V1"];
+  writeProject(dir, seeded);
+
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(srv.base + "/api/projects");
+  const initRes = await fetch(srv.base + "/api/project");
+  const pid = initRes.headers.get("x-fablecut-project");
+  const initialDoc = await initRes.json();
+  const rev0 = initialDoc.revision;
+  const projPath = path.join(dir, "project.json");
+  const rawBefore = fs.readFileSync(projPath);
+  const shaBefore = crypto.createHash("sha256").update(rawBefore).digest("hex");
+
+  const putOps = async (payload) => {
+    const r = await fetch(srv.base + "/api/project", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-FableCut-Project": pid },
+      body: JSON.stringify(payload),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+
+  // 1a. Op-level force:true targeting locked clip -> 409 APPROVAL_REQUIRED (matches POST /api/project/patch), bytes & SHA-256 untouched
+  const rForceOp = await putOps({
+    baseRevision: rev0,
+    ops: [{ op: "removeClip", id: "c_wrap", force: true }],
+  });
+  assert.equal(rForceOp.status, 409);
+  assert.equal(rForceOp.body.code, "APPROVAL_REQUIRED");
+  assert.equal(rForceOp.body.failedOpIndex, 0);
+  assert.equal(rForceOp.body.currentRevision, rev0);
+  assert.equal(crypto.createHash("sha256").update(fs.readFileSync(projPath)).digest("hex"), shaBefore, "op force:true leaves project.json SHA-256 unchanged");
+  assert.ok(readProject(dir).clips.some((c) => c.id === "c_wrap"), "locked clip c_wrap remains intact");
+
+  // 1b. Request-level force:true -> 409 APPROVAL_REQUIRED, bytes untouched
+  const rForceTop = await putOps({
+    baseRevision: rev0,
+    force: true,
+    ops: [{ op: "updateClip", id: "c_sub1", set: { props: { text: "试图带force" } } }],
+  });
+  assert.equal(rForceTop.status, 409);
+  assert.equal(rForceTop.body.code, "APPROVAL_REQUIRED");
+  assert.equal(crypto.createHash("sha256").update(fs.readFileSync(projPath)).digest("hex"), shaBefore);
+
+  // 1c. Touching locked clip without force -> 409 LOCKED, whole batch rolled back, bytes untouched
+  const rLockedClip = await putOps({
+    baseRevision: rev0,
+    ops: [
+      { op: "updateClip", id: "c_sub1", set: { props: { text: "不应落盘" } } },
+      { op: "removeClip", id: "c_wrap" },
+    ],
+  });
+  assert.equal(rLockedClip.status, 409);
+  assert.equal(rLockedClip.body.code, "LOCKED");
+  assert.equal(rLockedClip.body.failedOpIndex, 1);
+  assert.equal(crypto.createHash("sha256").update(fs.readFileSync(projPath)).digest("hex"), shaBefore);
+
+  // 2. Clearing or removing lockedTracks via setProject -> 409 LOCKED, whole batch rejected, bytes untouched
+  const rUnlockTrack = await putOps({
+    baseRevision: rev0,
+    ops: [
+      { op: "updateClip", id: "c_sub1", set: { props: { text: "不应落盘" } } },
+      { op: "setProject", set: { lockedTracks: [] } },
+    ],
+  });
+  assert.equal(rUnlockTrack.status, 409);
+  assert.equal(rUnlockTrack.body.code, "LOCKED");
+  assert.equal(rUnlockTrack.body.failedOpIndex, 1);
+  assert.equal(crypto.createHash("sha256").update(fs.readFileSync(projPath)).digest("hex"), shaBefore);
+  assert.deepEqual(readProject(dir).lockedTracks, ["V1"]);
+
+  // 3. Transaction schema checks: updateClip unknown field, addClip missing id, and library-saving savePreset -> rejected, bytes untouched
+  for (const badOps of [
+    [{ op: "updateClip", id: "c_sub1", set: { unknownField: "x" } }],
+    [{ op: "addClip", clip: { kind: "text", track: "V2", start: 9, duration: 2, props: { text: "no id" } } }],
+    [{ op: "savePreset", name: "sneaky", fx: [] }],
+  ]) {
+    const rBad = await putOps({ baseRevision: rev0, ops: badOps });
+    assert.equal(rBad.status, 400);
+    assert.equal(rBad.body.code, "INVALID_PATCH");
+    assert.equal(crypto.createHash("sha256").update(fs.readFileSync(projPath)).digest("hex"), shaBefore);
+  }
+
+  // 4. Positive: normal unlocked clips on unlocked tracks via PUT /api/project {ops, baseRevision, batchId} succeed and Undo reverts in 1 step
+  const w = makeEditorWorld(srv.base, initialDoc, pid);
+  const beforeUnlocked = JSON.parse(JSON.stringify(comparableState(w.project)));
+  const rOk = await putOps({
+    baseRevision: rev0,
+    batchId: "turn_unlocked_ok",
+    ops: [
+      { op: "updateClip", id: "c_sub1", set: { props: { text: "合法改动字幕1" } } },
+      { op: "addClip", clip: { id: "c_sub_extra", kind: "text", track: "V2", start: 8.5, duration: 2, props: { text: "合法新增字幕" } } },
+    ],
+  });
+  assert.equal(rOk.status, 200);
+  assert.equal(rOk.body.ok, true);
+  assert.equal(readProject(dir).lastBatchId, "turn_unlocked_ok");
+  assert.equal(await w.syncFromServer(), true);
+  assert.equal(w.runtime.undo.length, 1, "unlocked batch coalesces into 1 undo unit");
+  assert.equal(w.project.clips.find((c) => c.id === "c_sub1").props.text, "合法改动字幕1");
+  assert.ok(w.project.clips.some((c) => c.id === "c_sub_extra"));
+
+  w.undo();
+  await w.runtime.saving;
+  assert.deepEqual(comparableState(w.project), beforeUnlocked, "1 Undo reverts the entire unlocked batch");
 });
