@@ -146,3 +146,91 @@ test('the VAD maximum is only a safety cap above the 20 s piece, inside the VAD 
   a.ok(VAD.maxSpeechDuration > 20, `the VAD cuts by itself only past ${VAD.maxSpeechDuration} s`);
   a.ok(buffer > VAD.maxSpeechDuration + 1, `the VAD buffer (${buffer} s) holds its longest segment`);
 });
+
+test('#445: speechWords falls back to whole-segment decode on singing dropout, trims mid-stream VAD pause tail, keeps more chars, and respects EOF/60 s bounds', async () => {
+  const { speechWords, createAsr, VAD } = require('../server/asr-local');
+  const { talk } = (() => {
+    const mk = (seconds) => {
+      const n = Math.round(seconds * RATE), x = new Float32Array(n);
+      for (let i = 0; i < n; i++) x[i] = 0.5 * Math.sin(2 * Math.PI * 220 * (i / RATE));
+      return x;
+    };
+    return { talk: mk };
+  })();
+
+  // 1) Mid-stream pause-ended 30 s segment (< 55 s VAD cap): split pieces drop lyrics (5 + 6 = 11 chars),
+  //    untrimmed 30.0 s collapses (8 chars), trimmed 29.5 s (-0.5 s minSilenceDuration) recovers 48 chars including A-03/A-12 anchor.
+  const calls1 = [];
+  const recRecover = {
+    createStream() { return { n: 0, acceptWaveform({ samples }) { this.n = samples.length; } }; },
+    async decodeAsync(s) {
+      const dur = Math.round((s.n / RATE) * 1000) / 1000;
+      calls1.push(dur);
+      const mk = (count, step = 0.4) => ({ tokens: Array(count).fill('歌'), timestamps: Array.from({ length: count }, (_, k) => +(0.1 + k * step).toFixed(3)) });
+      if (dur <= 21) return mk(dur > 15 ? 5 : 6, 1.0);
+      if (Math.abs(dur - 29.5) < 0.01) return mk(48, 0.5);
+      return mk(8, 1.0);
+    }
+  };
+  const seg30 = talk(30);
+  const r1 = await speechWords(recRecover, seg30, 100, null);
+  a.deepEqual(calls1, [20.3, 10.3, 29.5], 'trims 0.5 s VAD minSilenceDuration on whole-segment fallback');
+  a.equal(r1.words.length, 48, 'takes the fuller whole-segment transcript');
+  a.equal(r1.words[0][1], 100.1, 'keeps file clock offset');
+  a.equal('seams' in r1, false, 'a segment adopted whole has no split seams');
+
+  // 2) Fallback triggers, but split+merge (#441) has MORE characters (e.g. W10 single-side forced-cut word 「只」 at 19.78 s while whole returns fewer):
+  //    speechWords keeps the fuller merged transcript and its #441 single-side word.
+  const recKeepMerged = {
+    createStream() { return { n: 0, acceptWaveform({ samples }) { this.n = samples.length; } }; },
+    async decodeAsync(s) {
+      const dur = Math.round((s.n / RATE) * 1000) / 1000;
+      if (Math.abs(dur - 20.3) < 0.01) return { tokens: ['前', '奏', '笑'], timestamps: [1.0, 2.0, 3.0] };
+      if (dur < 10) return { tokens: ['只', '有', '你'], timestamps: [0.08, 0.35, 0.7] }; // at 19.7 + 0.08 = 19.78 (dead zone rescued by #441!)
+      return { tokens: ['前', '奏'], timestamps: [1.0, 2.0] };
+    }
+  };
+  const r2 = await speechWords(recKeepMerged, talk(24), 4334.634, null);
+  a.deepEqual(r2.words.map((w) => w[0]), ['前', '奏', '笑', '只', '有', '你'], 'keeps #441 single-side word when merged has more chars');
+  a.equal(r2.seams.forced.cuts, 1);
+
+  // 3) EOF vad.flush() in createAsr().transcribe(): does NOT trim the last 0.5 s of real speech at EOF; and > 60 s never runs whole fallback.
+  const S = setup(talkWav(25, []));
+  try {
+    const eofCalls = [];
+    const eofSherpa = {
+      Vad: function () {
+        const buf = []; let sent = false;
+        this.acceptWaveform = (x) => { for (let i = 0; i < x.length; i++) buf.push(x[i]); };
+        this.flush = () => { sent = true; };
+        this.isEmpty = () => !sent || !buf.length;
+        this.front = () => ({ start: 0, samples: Float32Array.from(buf) });
+        this.pop = () => { buf.length = 0; };
+      },
+      OfflineRecognizer: {
+        async createAsync() {
+          return {
+            createStream() { return { n: 0, acceptWaveform({ samples }) { this.n = samples.length; } }; },
+            async decodeAsync(st) {
+              const dur = Math.round((st.n / RATE) * 1000) / 1000;
+              eofCalls.push(dur);
+              if (dur < 22) return { tokens: ['少'], timestamps: [0.5] };
+              return { tokens: ['头', '中', '尾'], timestamps: [0.5, 12.0, 24.8] };
+            }
+          };
+        }
+      }
+    };
+    const tr = await createAsr({ asrDir: S.dir, store: S.store, ffmpeg: ffmpeg(), sherpa: eofSherpa }).transcribe(S.file, {});
+    a.ok(eofCalls.some((d) => Math.abs(d - 25) < 0.02), 'EOF flush passes full 25 s without 0.5 s tail trim: ' + eofCalls.join(','));
+    a.equal(tr.words[tr.words.length - 1][0], '尾');
+  } finally { S.done(); }
+
+  const calls61 = [];
+  const rec61 = {
+    createStream() { return { n: 0, acceptWaveform({ samples }) { this.n = samples.length; } }; },
+    async decodeAsync(st) { calls61.push(st.n / RATE); return { tokens: [], timestamps: [] }; }
+  };
+  await speechWords(rec61, talk(60.5), 0, null);
+  a.ok(calls61.every((d) => d <= 20.6 + 1e-6), 'segments > 60 s never trigger whole-segment decode');
+});
