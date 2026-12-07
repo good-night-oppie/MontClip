@@ -467,7 +467,16 @@ test("V2/V3 serialization & root-junction defense: UI projectJSON preserves sha2
 });
 
 test("POST_PATCH_OPS and PUT_PATCH_OPS export identical explicit action sets including duplicateToOverlay", () => {
-  const { POST_PATCH_OPS, PUT_PATCH_OPS } = require("../server/server");
+  const serverPath = require.resolve("../server/server");
+  process.env.MONTCLIP_EXPORTS_ONLY = "1";
+  let POST_PATCH_OPS, PUT_PATCH_OPS;
+  try {
+    delete require.cache[serverPath];
+    ({ POST_PATCH_OPS, PUT_PATCH_OPS } = require("../server/server"));
+  } finally {
+    delete process.env.MONTCLIP_EXPORTS_ONLY;
+    delete require.cache[serverPath];
+  }
   assert.equal(Array.isArray(POST_PATCH_OPS), true);
   assert.equal(Array.isArray(PUT_PATCH_OPS), true);
   assert.notEqual(POST_PATCH_OPS, PUT_PATCH_OPS, "defined independently so editing only one side fails parity");
@@ -582,4 +591,117 @@ test("PUT /api/project {ops} supports duplicateToOverlay without lengthening dur
   assert.equal(putHiddenBody.code, "LOCKED");
   assert.equal(Buffer.compare(fs.readFileSync(projectFile), lockedBytes), 0, "hiddenTracks refusal leaves project.json bytes untouched");
   assert.equal(readProject(dir).revision, 7);
+});
+
+
+test("server/server.js and server/mcp-server.js contain zero hashFileSync and evaluateServerPatch matches baseline SHA-256 byte-for-byte", () => {
+  const crypto = require("node:crypto");
+  const root = path.join(__dirname, "..");
+  const serverSrc = fs.readFileSync(path.join(root, "server", "server.js"), "utf8");
+  const mcpSrc = fs.readFileSync(path.join(root, "server", "mcp-server.js"), "utf8");
+  const pathsSrc = fs.readFileSync(path.join(root, "server", "paths.js"), "utf8");
+  assert.equal(serverSrc.includes("hashFileSync"), false, "server/server.js must not reference hashFileSync");
+  assert.equal(mcpSrc.includes("hashFileSync"), false, "server/mcp-server.js must not reference hashFileSync");
+  assert.equal(pathsSrc.includes("hashFileSync"), false, "server/paths.js must not define or export hashFileSync");
+  const pathsMod = require("../server/paths");
+  assert.equal(typeof pathsMod.hashFile, "function", "server/paths.js exports async hashFile");
+  assert.equal(pathsMod.hashFileSync, undefined, "hashFileSync is not exported");
+
+  const startMarker = "  const evaluateServerPatch = async (current, patchArgs, allowedOps) => {";
+  const endMarker = "\n  if (p === \"/api/project/patch\" && req.method === \"POST\") {";
+  const sIdx = serverSrc.indexOf(startMarker);
+  const eIdx = serverSrc.indexOf(endMarker, sIdx);
+  assert.equal(sIdx >= 0 && eIdx > sIdx, true, "located evaluateServerPatch function in server/server.js");
+  const fnText = serverSrc.slice(sIdx, eIdx);
+  const fnSha256 = crypto.createHash("sha256").update(fnText).digest("hex");
+  assert.equal(
+    fnSha256,
+    "481d340a2bbbd7ce18b5ea974914b86905cb67c26a3dd4e327aabc012c084e6c",
+    "evaluateServerPatch matches main (a5ba38c8 / 5e8fb855) byte-for-byte"
+  );
+});
+
+test("async hashFile caches repeated reads, invalidates on same-size in-place overwrite, and never runs on addClip patch gate", async (t) => {
+  const crypto = require("node:crypto");
+  const { hashFile } = require("../server/paths");
+  const dir = makeDataDir(t, seedProject({
+    revision: 1,
+    media: [{ id: "m_big", name: "big.mp4", kind: "video", src: "/media/big.mp4", duration: 10 }],
+    clips: [],
+  }));
+  const mediaDir = path.join(dir, "media");
+  fs.mkdirSync(mediaDir, { recursive: true });
+  const target = path.join(mediaDir, "big.mp4");
+
+  // 64 KiB payload (> 8 KiB sample threshold so streaming path is exercised)
+  const bufA = Buffer.alloc(65536, 0x41);
+  bufA.write("HEAD-V1", 0);
+  bufA.write("TAIL-V1", bufA.length - 16);
+  fs.writeFileSync(target, bufA);
+  const expectedA = crypto.createHash("sha256").update(bufA).digest("hex");
+
+  let streamCount = 0;
+  const origCreateReadStream = fs.createReadStream;
+  fs.createReadStream = function (...args) {
+    if (String(args[0]).endsWith("big.mp4")) streamCount++;
+    return origCreateReadStream.apply(this, args);
+  };
+  try {
+    const h1 = await hashFile(target);
+    assert.equal(h1, expectedA);
+    assert.equal(streamCount, 1, "first >8KiB hashFile streams from disk");
+
+    const h2 = await hashFile(target);
+    assert.equal(h2, expectedA);
+    assert.equal(streamCount, 1, "second hashFile hits 256-entry LRU cache with 0 full-file stream reads");
+
+    // Overwrite in-place with identical byte length (65536) and force identical mtime
+    const stBefore = fs.statSync(target);
+    const bufB = Buffer.alloc(65536, 0x41);
+    bufB.write("HEAD-V2", 0);
+    bufB.write("TAIL-V2", bufB.length - 16);
+    fs.writeFileSync(target, bufB);
+    fs.utimesSync(target, stBefore.atime, stBefore.mtime);
+    const expectedB = crypto.createHash("sha256").update(bufB).digest("hex");
+    assert.notEqual(expectedA, expectedB);
+
+    const h3 = await hashFile(target);
+    assert.equal(h3, expectedB, "4 KiB head/tail sample + ctimeNs invalidates cache despite identical size and mtime");
+    assert.equal(streamCount, 2);
+  } finally {
+    fs.createReadStream = origCreateReadStream;
+  }
+
+  // Verify POST /api/project/patch { op: "addClip" } succeeds without reading/hashing the media file
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(base + "/api/projects");
+  const projectId = (await fetch(base + "/api/project")).headers.get("x-fablecut-project");
+  const patchRes = await fetch(base + "/api/project/patch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      projectId,
+      baseRevision: 1,
+      ops: [{ op: "addClip", clip: { id: "c_added", mediaId: "m_big", kind: "video", track: "V1", start: 0, in: 0, duration: 4 } }],
+    }),
+  });
+  assert.equal(patchRes.status, 200);
+  const patchBody = await patchRes.json();
+  assert.equal(patchBody.ok, true);
+  assert.equal(readProject(dir).clips.length, 1);
+  assert.equal(readProject(dir).media[0].sha256, undefined, "patch gate never backfills sha256 on addClip");
+});
+
+test("UI decouples hiddenTracks shield button from lockedTracks/disabledTracks and guards Inspector clip lock", () => {
+  const root = path.join(__dirname, "..");
+  const appSrc = fs.readFileSync(path.join(root, "app", "app.js"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(root, "style.css"), "utf8");
+  assert.match(appSrc, /function isTrackExplicitlyLocked\(id\)/);
+  assert.match(appSrc, /function isTrackHiddenProtected\(id\)/);
+  assert.match(appSrc, /class="track-protect-btn/);
+  assert.match(appSrc, /head\.classList\.toggle\("hidden-protected", hiddenProt\)/);
+  assert.match(appSrc, /head\.classList\.toggle\("locked", explicitLock\)/);
+  assert.match(appSrc, /head\.classList\.toggle\("disabled", manualOff\)/);
+  assert.match(cssSrc, /\.track-protect-btn\.active/);
+  assert.match(cssSrc, /\.track-head\.hidden-protected/);
 });
