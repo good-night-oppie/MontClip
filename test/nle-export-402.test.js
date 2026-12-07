@@ -12,71 +12,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { pathToFileURL } = require("node:url");
 
-const Seq = require("../sequences");
+const Scenes = require("../scenes");
 const NleExport = require("../nle-export");
 const Paths = require("../server/paths");
 const { tmpDir, makeDataDir, startServer, startMcp, freePort } = require("./helpers");
-
-/* Test-only mock of Deja's #395 scenes.js 120,000 ticks/s contract (#402#issuecomment-7479295594),
-   used ONLY when scenes.js has not yet merged into main. Once scenes.js exists, the suite uses it directly. */
-let RealScenes = null;
-try {
-  RealScenes = require("../" + "scenes");
-} catch {
-  RealScenes = null;
-}
-
-const TEST_395_STUB = {
-  TICKS_PER_SECOND: 120000,
-  parseFps(fps) {
-    if (typeof fps === "number") {
-      // Contract 7479295594: integer fps allowed; decimal 29.97 rejected (must be rational "30000/1001", [30000,1001], or {num,den})
-      if (!Number.isInteger(fps) || fps <= 0 || 120000 % fps !== 0) {
-        throw new Error("Decimal or non-dividing fps rejected by #395 contract: " + fps);
-      }
-      return { num: fps, den: 1 };
-    }
-    if (typeof fps === "string" && /^\d+\/\d+$/.test(fps)) {
-      const [num, den] = fps.split("/").map(Number);
-      return { num, den };
-    }
-    if (Array.isArray(fps) && fps.length === 2) return { num: fps[0], den: fps[1] };
-    if (fps && typeof fps === "object" && Number.isInteger(fps.num) && Number.isInteger(fps.den)) {
-      return { num: fps.num, den: fps.den };
-    }
-    throw new Error("Unsupported fps representation: " + JSON.stringify(fps));
-  },
-  ticksPerFrame(fps) {
-    const { num, den } = this.parseFps(fps);
-    if (!(num > 0 && den > 0) || (120000 * den) % num !== 0) {
-      throw new Error("No integer ticksPerFrame for " + num + "/" + den);
-    }
-    return (120000 * den) / num;
-  },
-  toTicks(sec) {
-    if (typeof sec !== "number" || !Number.isFinite(sec)) throw new Error("seconds must be finite");
-    const t = Math.round(sec * 120000);
-    if (!Number.isSafeInteger(t)) throw new Error("ticks out of safe integer range");
-    return t;
-  },
-  fromTicks(ticks) {
-    return ticks / 120000;
-  },
-  frameTicks(n, fps) {
-    return n * this.ticksPerFrame(fps);
-  },
-  frameOf(ticks, fps) {
-    const tpf = this.ticksPerFrame(fps);
-    return { frame: Math.floor(ticks / tpf), onFrame: ticks % tpf === 0 };
-  },
-};
-
-function activeTimebase() {
-  if (RealScenes && RealScenes.TICKS_PER_SECOND === 120000) return undefined;
-  return Seq.TICKS_PER_SECOND === 120000 ? undefined : TEST_395_STUB;
-}
 
 /** Strict well-formed XML 1.0 checker for FCPXML 1.10 outputs (zero external dependencies). */
 function assertWellFormedFcpxml(xml) {
@@ -290,18 +230,17 @@ function makeRichProject(fps = 30000 / 1001) {
   };
 }
 
-test("1. #395 single-source timebase contract (7479295594): consumes scenes.js TICKS_PER_SECOND/toTicks/ticksPerFrame and rejects invalid tick fields", () => {
-  if ((RealScenes && RealScenes.TICKS_PER_SECOND === 120000) || Seq.TICKS_PER_SECOND === 120000) {
-    const tb = NleExport.resolveTimebase({});
-    assert.equal(tb.ticksPerSecond, 120000);
-    assert.equal(tb.ticksPerFrame("30000/1001"), 4004);
-    assert.equal(tb.ticksPerFrame("60000/1001"), 2002);
-  } else {
-    assert.throws(
-      () => NleExport.serializeInterchange(makeRichProject(30), { format: "otio" }),
-      (err) => err && err.code === "TIMEBASE_UNAVAILABLE" && err.status === 503
-    );
-  }
+test("1. #395 single-source timebase contract (7479295594): directly consumes scenes.js TICKS_PER_SECOND/toTicks/ticksPerFrame and rejects invalid tick fields", () => {
+  assert.equal(Scenes.TICKS_PER_SECOND, 120000);
+  const tb = NleExport.resolveTimebase({});
+  assert.equal(tb.ticksPerSecond, Scenes.TICKS_PER_SECOND);
+  assert.equal(tb.ticksPerFrame("30000/1001"), Scenes.ticksPerFrame("30000/1001"));
+  assert.equal(tb.ticksPerFrame("60000/1001"), Scenes.ticksPerFrame("60000/1001"));
+  assert.equal(tb.toTicks(1001), Scenes.toTicks(1001));
+  assert.throws(
+    () => NleExport.serializeInterchange(makeRichProject(30), { format: "otio", timebase: null }),
+    (err) => err && err.code === "TIMEBASE_UNAVAILABLE" && err.status === 503
+  );
   // Supports rational fps forms "30000/1001", [30000, 1001], {num:30000, den:1001} AND rejects negative/non-integer durationTicks
   for (const fpsForm of ["30000/1001", [30000, 1001], { num: 30000, den: 1001 }]) {
     const doc = {
@@ -313,7 +252,7 @@ test("1. #395 single-source timebase contract (7479295594): consumes scenes.js T
       media: [{ id: "m1", name: "a.mp4", kind: "video", src: "/media/a.mp4", durationTicks: 120120000 }],
       clips: [{ id: "c1", kind: "video", mediaId: "m1", track: "V1", startTicks: 0, inTicks: 0, durationTicks: 30000 * 4004 }],
     };
-    const res = NleExport.serializeInterchange(doc, { format: "otio", timebase: activeTimebase() });
+    const res = NleExport.serializeInterchange(doc, { format: "otio" });
     assert.equal(res.durationTicks, 120120000, "30000 frames @ 30000/1001 = 1001s = 120120000 ticks exact");
   }
   for (const badDur of [-100, 0, 12.5, Number.MAX_SAFE_INTEGER + 10]) {
@@ -326,7 +265,7 @@ test("1. #395 single-source timebase contract (7479295594): consumes scenes.js T
             media: [{ id: "m1", name: "a.mp4", kind: "video", src: "/media/a.mp4" }],
             clips: [{ id: "c1", kind: "video", mediaId: "m1", track: "V1", startTicks: 0, durationTicks: badDur }],
           },
-          { format: "otio", timebase: activeTimebase() }
+          { format: "otio" }
         ),
       (err) => err && err.code === "INVALID_TICKS"
     );
@@ -345,7 +284,7 @@ test("1. #395 single-source timebase contract (7479295594): consumes scenes.js T
 test("2. All 4 formats (.otio, .fcpxml 1.10, CMX 3600 .edl, truncated .srt + .time-map.json): structural validity, escaping, privacy, and cut-point fidelity at 29.97 fps", (t) => {
   const proj = makeRichProject(30000 / 1001);
   const beforeProjJson = JSON.stringify(proj);
-  const res = NleExport.serializeInterchange(proj, { format: "all", filename: "rough_cut", timebase: activeTimebase() });
+  const res = NleExport.serializeInterchange(proj, { format: "all", filename: "rough_cut" });
   assert.equal(JSON.stringify(proj), beforeProjJson, "source timeline object is never mutated by export");
   assert.equal(res.files.length, 5);
 
@@ -503,8 +442,8 @@ test("3. Multi-frame-rate exactness & byte-for-byte determinism across 23.976, 2
 
   for (const c of cases) {
     const doc = makeRichProject(c.fps);
-    const run1 = NleExport.serializeInterchange(doc, { format: "all", filename: "det", timebase: activeTimebase() });
-    const run2 = NleExport.serializeInterchange(doc, { format: "all", filename: "det", timebase: activeTimebase() });
+    const run1 = NleExport.serializeInterchange(doc, { format: "all", filename: "det" });
+    const run2 = NleExport.serializeInterchange(doc, { format: "all", filename: "det" });
     assert.equal(run1.fps.ticksPerFrame, c.tpf, `tpf for ${c.fps}`);
     assert.equal(run1.durationTicks, 300 * c.tpf, `exact 300-frame durationTicks at ${c.fps}`);
 
@@ -532,7 +471,7 @@ test("3. Multi-frame-rate exactness & byte-for-byte determinism across 23.976, 2
       { id: "c1", kind: "video", mediaId: "m1", track: "V1", startTicks: 0, inTicks: 1800 * 4004, durationTicks: 17982 * 4004, start: 0, duration: 600 },
     ],
   };
-  const dfEdl = NleExport.toEDL(dfDoc, { dropFrame: true, timebase: activeTimebase() });
+  const dfEdl = NleExport.toEDL(dfDoc, { dropFrame: true });
   assert.match(dfEdl, /FCM: DROP FRAME/);
   assert.match(dfEdl, /00:01:00;02 00:11:00;02 00:00:00;00 00:10:00;00/);
 });
@@ -559,7 +498,6 @@ test("4. keepRanges compaction: truncates & shifts cross-cut captions onto the c
       { from: 5, to: 10 },
       { from: 20, to: 25 },
     ],
-    timebase: activeTimebase(),
   });
   assert.equal(srt.includes("Dropped before"), false);
   assert.equal(srt.includes("Dropped middle"), false);
@@ -656,40 +594,8 @@ test("5. exports/ path boundary, fs.realpath junction/symlink escape refusal & 4
     fs.rmSync(innerLink, { force: true });
   }
 
-  // 5c. Start real HTTP server & MCP server (injecting test-only #395 preload ONLY until scenes.js merges)
-  let extraEnv = { MONTCLIP_NO_FS_WATCH: "1" };
-  if (!(RealScenes && RealScenes.TICKS_PER_SECOND === 120000) && Seq.TICKS_PER_SECOND !== 120000) {
-    const preloadFile = path.join(workRoot, "preload-395-stub.cjs");
-    const seqUrl = pathToFileURL(path.resolve(__dirname, "..", "sequences.js")).href;
-    fs.writeFileSync(
-      preloadFile,
-      `"use strict";
-const seqPath = require("node:url").fileURLToPath(${JSON.stringify(seqUrl)});
-const Seq = require(seqPath);
-if (Seq.TICKS_PER_SECOND !== 120000) {
-  Seq.TICKS_PER_SECOND = 120000;
-  Seq.ticksPerFrame = function (fps) {
-    if (typeof fps === "number") {
-      if (!Number.isInteger(fps) || fps <= 0 || 120000 % fps !== 0) throw new Error("Unsupported fps " + fps);
-      return 120000 / fps;
-    }
-    if (typeof fps === "string" && /^\\d+\\/\\d+$/.test(fps)) {
-      const [num, den] = fps.split("/").map(Number);
-      if ((120000 * den) % num !== 0) throw new Error("No integer tpf for " + fps);
-      return (120000 * den) / num;
-    }
-    throw new Error("Unsupported fps " + fps);
-  };
-  Seq.toTicks = function (sec) {
-    return Math.round(sec * 120000);
-  };
-}
-`,
-      "utf8"
-    );
-    const prevNodeOpts = process.env.NODE_OPTIONS ? process.env.NODE_OPTIONS + " " : "";
-    extraEnv.NODE_OPTIONS = `${prevNodeOpts}--require "${preloadFile.replace(/\\/g, "/")}"`;
-  }
+  // 5c. Start real HTTP server & MCP server directly using merged scenes.js (zero preload/stub)
+  const extraEnv = { MONTCLIP_NO_FS_WATCH: "1" };
 
   const srv = await startServer(t, dataDir, extraEnv);
   const beforeDiskProject = fs.readFileSync(path.join(dataDir, "project.json"), "utf8");
