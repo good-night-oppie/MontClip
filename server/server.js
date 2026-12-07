@@ -1447,31 +1447,72 @@ async function handleRequest(req, res) {
         }
         const curRev = cur.revision || 0;
         if (baseRevision !== null && curRev !== baseRevision) throw ProjectOps.stalePlanError(lang);
+        const toProbe = new Set();
+        const walkOps = (list) => {
+          if (!Array.isArray(list)) return;
+          for (const o of list) {
+            if (!o || typeof o !== "object") continue;
+            if ((o.op === "relinkMedia" || o.op === "replaceMedia") && /^\/(media|library)\//.test(String(o.src || ""))) toProbe.add(String(o.src));
+            if (o.op === "addClip" && o.clip && o.clip.mediaId) {
+              const m = (cur.media || []).find((x) => x && x.id === o.clip.mediaId);
+              if (m && /^\/(media|library)\//.test(String(m.src || ""))) toProbe.add(String(m.src));
+            }
+            if (Array.isArray(o.ops)) walkOps(o.ops);
+          }
+        };
+        walkOps(data.ops);
+        const probedBySrc = new Map();
+        await Promise.all([...toProbe].map(async (src) => {
+          const f = resolveSrc(src);
+          probedBySrc.set(src, f ? await probeFile(f) : null);
+        }));
         const draft = JSON.parse(JSON.stringify(cur));
         const { notes, toSave } = ProjectOps.applyPatch(draft, structuredClone(data.ops), {
           baseRevision,
           language: lang,
-          savedItems: (kind) => readSaved(kind).map((x) => x.data).filter(Boolean),
+          savedItems: (kind) => readSaved(kind).map((x) => (kind === "presets" ? Templates.normalizePreset(x.data) : Templates.normalizeTemplate(x.data))).filter(Boolean),
+          audioChannels: (m) => {
+            if (!m || !m.src) return null;
+            const p = probedBySrc.get(m.src);
+            if (p && Number.isInteger(p.audioChannels)) return p.audioChannels;
+            return Number.isInteger(m.audioChannels) ? m.audioChannels : null;
+          },
+          mediaInfo: (src) => {
+            if (probedBySrc.has(src)) {
+              const p = probedBySrc.get(src);
+              if (p === null) return null;
+              if (p && p.duration > 0) return p;
+              const known = (cur.media || []).find((x) => x && x.src === src);
+              if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
+              return p;
+            }
+            return resolveSrc(src) ? undefined : null;
+          },
           checkProfile: (id) => { const enc = loadEncodeProfiles(); if (!enc.profiles[id]) throw new Error("Unknown encoding profile: " + id); },
           deliveryPresets: savedDeliveryPresets(),
         });
         draft.revision = curRev + 1;
-        if (data.batchId) draft.lastBatchId = data.batchId;
-        else delete draft.lastBatchId;
-        projects.saveOpen(draft, { projectId: meant, expectedRevision: curRev, baseRevision, language: lang });
+        projects.saveOpen(draft, { projectId: meant, expectedRevision: curRev, baseRevision, language: lang, batchId: data.batchId || null });
         for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
         onFsChange();
         sendJSON(res, 200, { ok: true, revision: draft.revision, notes });
         return;
       }
+      if (data.batchId != null && (typeof data.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(data.batchId))) {
+        sendJSON(res, 400, { error: "batchId must be 1–128 letters, digits, _, ., : or -" });
+        return;
+      }
       const doc = { ...data };
       delete doc.baseRevision;
       delete doc.projectId;
+      delete doc.batchId;
+      delete doc.lastBatchId;
       projects.saveOpen(doc, {
         projectId: meant,
         baseRevision,
         force: url.searchParams.get("force") === "1",
         language: lang,
+        batchId: data.batchId || null,
       });
       sendJSON(res, 200, { ok: true, revision: doc.revision });
     } catch (e) {
