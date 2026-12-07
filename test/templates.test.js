@@ -137,7 +137,7 @@ test("agent: applyPreset, addTemplate, setTemplate, savePreset, saveTemplate", a
   const dir = makeDataDir(t, project());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   const doc = () => readProject(dir);
   const clip = (id) => doc().clips.find((c) => c.id === id);
 

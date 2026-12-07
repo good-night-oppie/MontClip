@@ -173,7 +173,7 @@ test("MCP refusal leaves the saved revision and all clips unchanged", async t =>
   for (const m of doc.media) Object.assign(m, { src: `/media/${m.id}.mp4`, name: `${m.id}.mp4` });
   const dir = makeDataDir(t, seedProject(doc)), before = readProject(dir), mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "roll", id: "before-V1", side: "out", delta: .1 }] });
+  const r = await mcp.patchProject({ ops: [{ op: "roll", id: "before-V1", side: "out", delta: .1 }] });
   assert.equal(r.isError, true); assert.match(r.text, /声音保持连着/);
   assert.deepEqual(readProject(dir), before);
 });
@@ -184,10 +184,10 @@ test("MCP picture-only replacement without stored links survives separate patch/
   const dir = makeDataDir(t, seedProject(doc)), mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
   for (const side of ["before", "after"]) {
-    const r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "updateClip", id: `${side}-V1`, set: { mediaId: "B" } }] });
+    const r = await mcp.patchProject({ ops: [{ op: "updateClip", id: `${side}-V1`, set: { mediaId: "B" } }] });
     assert.equal(r.isError, false, r.text);
     assert.equal(byId(readProject(dir), `${side}-A1`).mediaId, "A");
   }
-  const r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "roll", id: "before-V1", side: "out", delta: .1 }] });
+  const r = await mcp.patchProject({ ops: [{ op: "roll", id: "before-V1", side: "out", delta: .1 }] });
   assert.equal(r.isError, false, r.text); check(readProject(dir), .1);
 });

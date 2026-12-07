@@ -25,6 +25,8 @@ function createToolTasks({ dir, dataDir = path.resolve(dir, '../..') }) {
       ...(out.saved ? { saved: out.saved } : {}) }, { dataDir }) } : out;
   };
   async function call({ scope, name, args, key, taskId, wait_ms = 6000, waitForCompletion = false }, run) {
+    if (name === "montclip_patch_project" && !taskId)
+      require("./patch-transaction").checkBaseRevision(args, false);
     if (key != null && (typeof key !== 'string' || !key.length || key.length > 256)) throw new Error('idempotency_key must be 1–256 characters');
     const fingerprint = hash(canonical(args));
     // Keep the original claim namespace across upgrades, including concurrent old/new owners.

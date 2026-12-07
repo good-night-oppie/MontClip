@@ -151,7 +151,7 @@ test("agent: shape and null clips, setShape / removeShape, setParent and the com
   const dir = makeDataDir(t, motionProject());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   const clip = (id) => readProject(dir).clips.find((c) => c.id === id);
 
   let r = await patch(
@@ -298,7 +298,7 @@ test("agent: setMotionPath, setTextPath, motion blur props and the compact view"
   const dir = makeDataDir(t, motionProject());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   const clip = (id) => readProject(dir).clips.find((c) => c.id === id);
   let r = await patch(
     { op: "addClip", clip: { id: "c_s", kind: "shape", track: "V2", start: 0, duration: 4, props: { shapes: [{ type: "star" }], motionBlur: 180 },

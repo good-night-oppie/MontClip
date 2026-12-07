@@ -153,7 +153,7 @@ test("MCP: sequence ops through montclip_patch_project, the status and the compa
   const { port } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port), MONTCLIP_NO_AUTOSTART: "1" });
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  let r = await mcp.callTool("montclip_patch_project", { ops: [
+  let r = await mcp.patchProject({ ops: [
     { op: "addSequence", id: "reel", name: "Reel", from: "open", width: 1080, height: 1920 },
     { op: "inSequence", sequence: "reel", ops: [{ op: "updateClip", id: "c_a", set: { props: { scale: 1.8 } } }] },
   ] });
@@ -167,7 +167,7 @@ test("MCP: sequence ops through montclip_patch_project, the status and the compa
   assert.match(r.text, /Sequences \(2; the numbers above are the open one's\): main "Main" \(open\).* · reel "Reel" 1080x1920@30, 1 clip\(s\)/);
   r = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(r.text, /SEQUENCES \(2\)/);
-  r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "openSequence", id: "reel" }] });
+  r = await mcp.patchProject({ ops: [{ op: "openSequence", id: "reel" }] });
   assert.equal(readProject(dir).width, 1080);
   // a whole-document rewrite is checked across the sequences too
   const bad = readProject(dir);

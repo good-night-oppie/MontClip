@@ -101,14 +101,9 @@ Editing via full get→modify→set costs thousands of tokens per change. Cheape
 1. **Plan** from `montclip_get_project {compact:true}` (≈10× smaller than the JSON)
    and `montclip_status` — fetch the full JSON only to inspect exact keyframes.
 2. **Edit** with `montclip_patch_project` ops — send only what changes, e.g.
-   `{ops:[{op:"updateClip", id:"c_v2", set:{props:{filterPreset:"noir"}}}]}`.
-   It re-reads the latest document internally, so it is merge-safe by design
-   (no CONFLICT dance) and never destroys concurrent UI tweaks. To also be sure
-   the clips you touch haven't changed since you looked, pass `baseRevision`
-   (the `revision` you planned from — `montclip_get_project`, `montclip_status`
-   or the last "Patched (revision N)" result): if the project has moved past it,
-   the patch is refused with "CONFLICT — not saved" and the current revision.
-   Re-check the clips, then retry with that revision.
+   `{baseRevision:7,ops:[{op:"updateClip",id:"c_v2",set:{props:{filterPreset:"noir"}}}]}`.
+   Read the revision from the project you plan to edit. The timeline edit
+   contract below describes preview, commit and conflict recovery.
 3. **Docs**: request `montclip_docs {section:"schema"}` (or "Recipes", "Remake", …)
    instead of the whole manual; skip it entirely if the schema is already in context.
 4. **Media questions** (duration, resolution, fps, codec, audio channels, file
@@ -122,6 +117,27 @@ Editing via full get→modify→set costs thousands of tokens per change. Cheape
    `start` / `in` / `duration` by hand — they keep linked stems in sync.
 
 ### Timeline edit ops (`montclip_patch_project`)
+
+Send ordered `ops` with the exact `baseRevision` observed on the target
+timeline. A populated timeline requires a non-negative safe integer; numeric
+zero is valid at revision zero. `replaceTrack` takes `track` and `clips`.
+`replaceCaptions` takes `captions`, the complete logical caption collection for
+the open sequence. It replaces only entries in `doc.clips` with `kind:"text"`
+and `props.caption:true`. An empty list clears that selection. Supply stable
+clip IDs for additions. Caption edits check both source and destination locks.
+
+`dryRun:true` returns the expected changes without a save, revision increment,
+broadcast or approval consumption. Requests containing `force:true` require a
+runtime approval and currently return `APPROVAL_REQUIRED`, even for an unlocked
+target. A transaction blocked by an actual clip or track lock returns `LOCKED`.
+This protection applies to patch transactions. The existing whole-document
+save routes (`montclip_set_project` and `PUT /api/project`) check revisions
+but do not enforce per-clip or per-track locks. For a failed timeline operation,
+inspect `{ok:false,code,message,currentRevision,failedOpIndex,snapshot,recovery}`.
+The index is zero-based, or null for a request-level failure. Read the current
+timeline and preview a revised batch before submitting. HTTP clients use
+`POST /api/project/patch` with the active `projectId` from the project's
+`X-FableCut-Project` response header.
 
 The editor's own split / ripple / trim code (`edit-ops.js`), run on the
 document — so linked audio stems ride along, edits land on the **targeted**
