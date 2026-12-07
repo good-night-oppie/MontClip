@@ -56,3 +56,9 @@ heterogeneous imports store distinct `mediaId`, non-colliding `/media/` paths
 and `sha256` digests (never resolved by bare name), and `POST /api/media/relink`
 validates containment with dual-side `fs.realpath` before saving atomically via
 `server/project-save.js` with `baseRevision` `409` conflict protection (#396).
+
+### Batch Undo and Stale-Plan Guard (#386)
+
+- Assistant multi-operation batches (`montclip_patch_project`, `PUT /api/project` `{ops, baseRevision?, batchId?}`, and multi-step `actor: "ai"` runs) record as one Undo/Redo unit in the editor without confirmation dialogs, while manual edits stay single-step.
+- Passing `baseRevision` when the open project has changed rejects the entire batch atomically (HTTP 409, zero partial writes in memory or on disk) and returns plain-language streamer copy without exposing internal `revision` or `CAS` terms.
+- Project writes, undo/redo saves, and rollbacks go through the project save channel (`projects.saveOpen` / `projects.saveScoped`), verifying `projectId`, `revision` concurrency, and unique atomic `.tmp` files.
