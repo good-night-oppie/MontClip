@@ -59,3 +59,25 @@ test("that check sees the #436 short path, and not a fixture's source text", () 
   a.deepEqual(unresolvedIn(dir, "short.test.js", src), ['short.test.js:1 require("../real")']);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+/* The other half of #436: the sites whose paths were correct. They were skipped not because a file was
+   missing but because `try { … require(…) … } catch { return null }` answered "no Chrome / Edge" (or "no
+   ffmpeg") for a load that had failed. A resolvable-path check cannot see that, so this one looks at the
+   shape: a one-line try whose body loads a relative module and whose catch swallows the answer. */
+test("no test loads a relative module inside a try whose catch swallows it", () => {
+  const files = fs.readdirSync(__dirname).filter((f) => f.endsWith(".test.js")).sort();
+  const bad = [];
+  for (const f of files) {
+    const raw = fs.readFileSync(path.join(__dirname, f), "utf8").split("\n");
+    let tpl = false;   // inside a multi-line template literal: source text, not a load
+    raw.forEach((line, i) => {
+      const ticks = (line.match(/`/g) || []).length;
+      const wasTpl = tpl;
+      if (ticks % 2 === 1) tpl = !tpl;
+      if (wasTpl) return;
+      if (!/\btry\s*\{/.test(line) || !/\}\s*catch\b/.test(line)) return;
+      if (/require\s*\(\s*['"]\.[^'"]*['"]\s*\)/.test(line)) bad.push(f + ":" + (i + 1));
+    });
+  }
+  a.deepEqual(bad, [], "these lines swallow a module load:\n" + bad.join("\n"));
+});
