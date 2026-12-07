@@ -1997,13 +1997,38 @@ async function runTool(name, args, attempt = 0) {
       const executePatch = async () => {
         const updates = Array.isArray(args.ops) && args.ops.some(op => ["insert", "overwrite"].includes(op?.op))
           ? await probeMissingMedia(current) : [];
+        const toProbe = new Set();
+        const walkOps = (list) => {
+          if (!Array.isArray(list)) return;
+          for (const o of list) {
+            if (!o || typeof o !== "object") continue;
+            if ((o.op === "relinkMedia" || o.op === "replaceMedia") && /^\/(media|library)\//.test(String(o.src || ""))) toProbe.add(String(o.src));
+            if (Array.isArray(o.ops)) walkOps(o.ops);
+          }
+        };
+        walkOps(args.ops);
+        const probedBySrc = new Map();
+        await Promise.all([...toProbe].map(async (src) => {
+          const f = mediaFile(src);
+          probedBySrc.set(src, f ? await probeFile(f) : null);
+        }));
         const result = evaluatePatch(current, args, {
           prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
           savedItems,
           audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },
           checkProfile: resolveProfile,
           deliveryPresets: savedDeliveryPresets(),
-          mediaInfo: (src) => { const f = mediaFile(src); return f ? probeFile(f) : null; },
+          mediaInfo: (src) => {
+            if (probedBySrc.has(src)) {
+              const p = probedBySrc.get(src);
+              if (p === null) return null;
+              if (p && p.duration > 0) return p;
+              const known = (current.media || []).find((x) => x && x.src === src);
+              if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
+              return p;
+            }
+            return mediaFile(src) ? undefined : null;
+          },
         });
         if (!result.ok) throw new Error(JSON.stringify(sanitizeMcp(result)));
         const { document: proj, notes, toSave, currentRevision: readRev } = result;
@@ -2031,7 +2056,7 @@ async function runTool(name, args, attempt = 0) {
             failedOpIndex: null, message: "Re-read the timeline before retrying", snapshot: [] })));
         proj.revision = readRev + 1;
         let verWarn = "";
-        writeProject(proj, { guard() {
+        writeProject(proj, { batchId: args.batchId || null, guard() {
           if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== projectId))
             throw new Error("CONFLICT: re-read the project and retry with the current revision");
           verWarn = versionBeforeAgent(false);
