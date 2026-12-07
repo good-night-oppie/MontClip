@@ -321,6 +321,75 @@
     return { plan, short, skipped };
   }
 
+  /* ── Pictures onto the beat (#397) ── */
+
+  /** Pictures laid out on a beat grid: `mediaIds` in the order they should appear, each taking `every` beats of the
+   *  grid `g` (timeline seconds, as `plan` returns it, or a beat list that was found earlier) — picture k takes
+   *  [beat[k], beat[k + every]) — so the batch runs from the first beat it uses to the last one, touching, never
+   *  overlapping and never leaving a hole. `track`: a video lane, V1 by default; a locked one refuses the whole batch.
+   *  `minDur` (default MIN_DUR, the shortest clip edit-ops allows) merges beats: a picture is never shorter than that,
+   *  it then takes more beats. A beat interval longer than `maxDur` is refused rather than cutting the picture off the
+   *  beat. Times are snapped to the frame grid (`fps`, the project's), so neighbours share one number exactly.
+   *  → {ops: [{op:"addClip", clip}], placed: [{mediaId, start, duration, beats}], track, every, span}
+   *  Throws — and writes nothing — for a locked track, a medium that is not a picture, the same picture twice, more
+   *  pictures than the grid can hold, or an interval longer than `maxDur`. */
+  function imagePlan(doc, g, mediaIds, { track, every: n, from = 0, minDur, maxDur, fps } = {}) {
+    const rate = +fps || +doc.fps || 30;
+    const snap = (t) => Math.round(t * rate) / rate;
+    const beats = [];
+    for (const t of Array.isArray(g) ? g : []) {
+      const v = Number(t);
+      if (!Number.isFinite(v) || v < from - EPS) continue;
+      const s = snap(v);
+      if (!beats.length || s > beats[beats.length - 1] + EPS) beats.push(s);
+    }
+    if (beats.length < 2) throw new Error(`a beat grid of at least two beats is needed to lay pictures out (got ${beats.length})`);
+    const step = every(n == null ? 1 : n);
+    const ids = Array.isArray(mediaIds) ? mediaIds.map(String) : [];
+    if (!ids.length) throw new Error("images.mediaIds must name the pictures, in the order they should appear");
+    if (new Set(ids).size !== ids.length) throw new Error("the same picture appears twice in this batch — each one takes its own beat interval");
+    const media = new Map((doc.media || []).map((m) => [m.id, m]));
+    const clips = [];
+    for (const id of ids) {
+      const m = media.get(id);
+      if (!m) throw new Error(`${id} is not a media entry of this project`);
+      if (m.kind !== "image" && m.kind !== "svg") throw new Error(`${id} is ${m.kind} — a beat layout takes pictures (images and SVGs)`);
+      clips.push({ mediaId: m.id, kind: m.kind, name: String(m.name || m.id).replace(/\.[^.]+$/, "") });
+    }
+    const lanes = videoTracks(doc);
+    const lane = track != null ? String(track) : (lanes.includes("V1") ? "V1" : lanes[0] || "V1");
+    if (!lanes.includes(lane)) throw new Error(`${lane} is not a video track — pictures go on ${lanes.join(", ")}`);
+    if (new Set(Array.isArray(doc.lockedTracks) ? doc.lockedTracks : []).has(lane))
+      throw new Error(`${lane} is locked — unlock it, or pass another track; nothing was laid out`);
+    const floor = minDur == null ? MIN_DUR : +minDur;
+    if (!(floor > 0)) throw new Error("images.minDur must be > 0 seconds");
+    const ceiling = maxDur == null ? null : +maxDur;
+    if (ceiling != null && !(ceiling > 0)) throw new Error("images.maxDur must be > 0 seconds");
+    const ops = [], placed = [];
+    let k = 0;
+    for (const c of clips) {
+      let m = step;
+      for (;;) {
+        if (k + m > beats.length - 1)
+          throw new Error(`not enough beats for ${clips.length} picture${clips.length === 1 ? "" : "s"} at ${step} beat${step === 1 ? "" : "s"} each: ` +
+            `${k + m + 1} beats are needed, the grid has ${beats.length} (${fmt(beats[0])}–${fmt(beats[beats.length - 1])}) — nothing was laid out`);
+        const d = beats[k + m] - beats[k];
+        if (d + EPS >= floor) {
+          if (ceiling != null && d > ceiling + EPS)
+            throw new Error(`the beat at ${fmt(beats[k])} is ${d.toFixed(3)} s long, longer than maxDur ${ceiling} s — nothing was laid out; use a faster part, or raise maxDur`);
+          break;
+        }
+        m++;   // a beat shorter than minDur: the picture takes the next one too
+      }
+      const start = beats[k], duration = Math.round((beats[k + m] - start) * 1e6) / 1e6;
+      ops.push({ op: "addClip", clip: { mediaId: c.mediaId, kind: c.kind, name: c.name, track: lane, start, in: 0, duration } });
+      placed.push({ mediaId: c.mediaId, start, duration, beats: m });
+      k += m;
+    }
+    const span = Math.round((beats[k] - beats[0]) * 1e6) / 1e6;
+    return { ops, placed, track: lane, every: step, span };
+  }
+
   /* ── On a project: what montclip_beats (and Studio's relay) does with an analysis ── */
 
   const DEFAULT_VIDEO = ["V3", "V2", "V1"];
@@ -454,5 +523,5 @@
     return lines.join("\n");
   }
 
-  return { SR, HOP, WIN, EVERY, ONSET_LAG, MIN_DUR, fitTimed, lockedIds, videoTracks, plan, describe, resample, mono, analyze, grid, toTimeline, ramped, every, nearest, cuts, snapOps, retimePlan };
+  return { SR, HOP, WIN, EVERY, ONSET_LAG, MIN_DUR, fitTimed, lockedIds, videoTracks, plan, describe, imagePlan, resample, mono, analyze, grid, toTimeline, ramped, every, nearest, cuts, snapOps, retimePlan };
 });

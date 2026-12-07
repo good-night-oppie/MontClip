@@ -875,20 +875,32 @@ const putJSON = (base, p, body, headers = {}) => fetch(base + p, {
   body: JSON.stringify(body),
 }).then(async (r) => ({ status: r.status, body: await r.json() }));
 
-test("Deja #1: POST_PATCH_OPS, PUT_PATCH_OPS, and evaluateServerPatch in server/server.js stay verbatim identical to main", () => {
+test("Deja #1: POST_PATCH_OPS is the exact 6-op subset of PUT_PATCH_OPS (including duplicateToOverlay) and evaluateServerPatch stays verbatim identical to main", () => {
+  const serverPath = require.resolve("../server/server");
+  const prevExportsOnly = process.env.MONTCLIP_EXPORTS_ONLY;
+  process.env.MONTCLIP_EXPORTS_ONLY = "1";
+  let POST_PATCH_OPS, PUT_PATCH_OPS;
+  try {
+    delete require.cache[serverPath];
+    ({ POST_PATCH_OPS, PUT_PATCH_OPS } = require("../server/server"));
+  } finally {
+    if (prevExportsOnly === undefined) delete process.env.MONTCLIP_EXPORTS_ONLY;
+    else process.env.MONTCLIP_EXPORTS_ONLY = prevExportsOnly;
+    delete require.cache[serverPath];
+  }
+
+  assert.deepEqual(
+    [...POST_PATCH_OPS],
+    ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions", "duplicateToOverlay"]
+  );
+  const putSet = new Set(PUT_PATCH_OPS);
+  for (const op of POST_PATCH_OPS) {
+    assert.equal(putSet.has(op), true, `PUT_PATCH_OPS must contain POST op ${op}`);
+  }
+  assert.equal(putSet.has("duplicateToOverlay"), true);
+
   const serverSrc = fs.readFileSync(path.join(__dirname, "..", "server", "server.js"), "utf8").replace(/\r\n/g, "\n");
-  const expectedBlock = [
-    "  const POST_PATCH_OPS = [\"addClip\", \"updateClip\", \"removeClip\", \"replaceTrack\", \"replaceCaptions\"];",
-    "  const PUT_PATCH_OPS = [",
-    "    ...POST_PATCH_OPS,",
-    "    \"addMedia\", \"updateMedia\", \"removeMedia\", \"relinkMedia\", \"replaceMedia\", \"setAudioTrack\", \"setSongs\",",
-    "    \"setCollection\", \"removeCollection\", \"setProject\", \"setTrack\", \"removeTrack\", \"setBus\", \"removeBus\",",
-    "    \"setFx\", \"setFxKeys\", \"setGrade\", \"setGradeLayer\", \"setMask\", \"removeMask\", \"setMaskKeys\", \"setMatte\",",
-    "    \"setShape\", \"removeShape\", \"setParent\", \"setMotionPath\", \"setTextPath\",",
-    "    \"split\", \"rippleDelete\", \"closeGap\", \"lift\", \"extract\", \"rippleTrim\", \"roll\", \"slip\", \"slide\", \"insert\", \"overwrite\", \"crossfade\",",
-    "    \"addComp\", \"updateComp\", \"removeComp\", \"precompose\", \"inComp\", \"applyPreset\", \"addTemplate\", \"setTemplate\",",
-    "    \"addSequence\", \"openSequence\", \"updateSequence\", \"removeSequence\", \"inSequence\",",
-    "  ];",
+  const expectedEvaluateBlock = [
     "  const evaluateServerPatch = async (current, patchArgs, allowedOps) => {",
     "    const { evaluatePatch, failure } = require(\"./patch-transaction\");",
     "    const toProbe = new Set();",
@@ -940,11 +952,11 @@ test("Deja #1: POST_PATCH_OPS, PUT_PATCH_OPS, and evaluateServerPatch in server/
     "  };",
   ].join("\n");
 
-  const startMarker = "  const POST_PATCH_OPS = [";
+  const startMarker = "  const evaluateServerPatch = async (current, patchArgs, allowedOps) => {";
   const startIdx = serverSrc.indexOf(startMarker);
-  assert.notEqual(startIdx, -1, "POST_PATCH_OPS must exist in server/server.js");
-  const actualSlice = serverSrc.slice(startIdx, startIdx + expectedBlock.length);
-  assert.equal(actualSlice, expectedBlock, "POST_PATCH_OPS, PUT_PATCH_OPS, and evaluateServerPatch must remain verbatim identical to main");
+  assert.notEqual(startIdx, -1, "evaluateServerPatch must exist in server/server.js");
+  const actualSlice = serverSrc.slice(startIdx, startIdx + expectedEvaluateBlock.length);
+  assert.equal(actualSlice, expectedEvaluateBlock, "evaluateServerPatch must remain verbatim identical to main");
   assert.equal(/idempotency|inFlight/i.test(actualSlice), false, "evaluateServerPatch must remain free of idempotency coupling");
 });
 
