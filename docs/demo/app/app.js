@@ -2448,8 +2448,11 @@ function getDecodeCtx() {
    default, which an OBS recording usually has everything mixed into). Another stream comes from the server
    (/api/audio-window), whole. Keyed by file and stream: picking another stream reads it afresh, and going back finds
    the first one again. */
+/** The one track every reader of this file's sound uses (#397): the preview's decoder, the waveform, the export mix and
+ *  the analysis all name it through this function, so their answers cannot drift apart (#425 review). */
+function pickedTrack(m) { return MediaLib.audioTrackOf(m); }
 function audioKey(m) {
-  const t = MediaLib.audioTrackOf(m);
+  const t = pickedTrack(m);
   return t ? `${m.src}#a${t}` : m.src;
 }
 /** The audio key of the entry that plays this src (the src itself when none does). */
@@ -2463,7 +2466,7 @@ function srcAudioKey(src) {
  *  m.audioOffset says by how much, and track 0's buffer is cut or padded to it (#161). Another stream comes from
  *  /api/audio-window, already on the container's clock, so it is not moved. */
 function getAudioBuffer(m) {
-  const src = m.src, track = MediaLib.audioTrackOf(m);
+  const src = m.src, track = pickedTrack(m);
   const off = !track && Number.isFinite(m.audioOffset) ? m.audioOffset : 0;
   const key = track ? `${src}#a${track}` : off ? src + "#" + off : src;
   let p = runtime.audioBufs.get(key);
@@ -2503,17 +2506,21 @@ const EXPORT_JOB_PAGE = typeof location !== "undefined" && new URLSearchParams(l
    the pre-seek of the next cut (EXPORT_PREFETCH_S, VIDEO_PREFETCH_SEC), so a player is there, loaded, before its clip. */
 const EXPORT_PLAYER_LEAD_S = 3;
 function exportPlayerNeeded(c, t) { return !EXPORT_JOB_PAGE || (c.start <= t + EXPORT_PLAYER_LEAD_S && clipEnd(c) > t); }
+/** Where a file's waveform peaks are kept: per file and per track (#425), so picking another track never draws the
+ *  previous one's peaks — the waveform is the sound the export writes. */
+function waveKey(m) { const t = pickedTrack(m); return t ? `${m.id}#a${t}` : m.id; }
 function ensureWave(m) {
   // the export page draws no timeline: decoding a whole file for its waveform only competed with the export
   // (a 2-hour recording: 5 GB read and 4.5 GB in the tab, europa 2026-11-04)
   if (EXPORT_JOB_PAGE) return;
   // Also decode peaks from video files when their audio is placed on an A track
   if (m.kind !== "audio" && m.kind !== "video") return;
-  const have = runtime.wavePeaks.get(m.id), src = m.src;   // the entry's own track, like the export
+  const key = waveKey(m), src = m.src;   // the entry's own track, like the export
+  const have = runtime.wavePeaks.get(key);
   if (have && (have instanceof Float32Array || have.src === src)) return;
-  runtime.wavePeaks.set(m.id, { src, pending: true });
+  runtime.wavePeaks.set(key, { src, pending: true });
   getAudioBuffer(m).then((buf) => {
-    if (runtime.wavePeaks.get(m.id)?.src !== src) return;   // the entry points at another file now (relink, another project)
+    if (runtime.wavePeaks.get(key)?.src !== src) return;   // the entry points at another file now (relink, another project)
     const n = Math.max(1, Math.ceil(buf.duration * WAVE_PEAKS_PER_SEC));
     const step = buf.length / n;
     const channels = [];
@@ -2535,13 +2542,15 @@ function ensureWave(m) {
       for (const p of channels) if (p[i] > mx) mx = p[i];
       max[i] = mx;
     }
-    runtime.wavePeaks.set(m.id, { src, channels, max });
+    runtime.wavePeaks.set(key, { src, channels, max });
     if (m.channels == null) m.channels = buf.numberOfChannels;
     state.dirtyTimeline = true;
-  }).catch(() => { if (runtime.wavePeaks.get(m.id)?.src === src) runtime.wavePeaks.delete(m.id); });
+  }).catch(() => { if (runtime.wavePeaks.get(key)?.src === src) runtime.wavePeaks.delete(key); });
 }
 function wavePeaksFor(c) {
-  const w = runtime.wavePeaks.get(c.mediaId);
+  const m = getMedia(c.mediaId);
+  if (!m) return null;
+  const w = runtime.wavePeaks.get(waveKey(m));
   if (!w) return null;
   // Legacy: bare Float32Array
   if (w instanceof Float32Array) return w;
@@ -3671,6 +3680,9 @@ function setAudioTrack(m, track) {
   pushUndo(JSON.stringify({ clips: project.clips, markers: project.markers || [], comps: project.comps || [], media: project.media, seqClips: otherSequenceClips() }), { capability: "montclip_audio_track", args: { mediaId: m.id, track } });
   const hadSongs = !!(project.songs && project.songs[m.id]);
   if (track) m.audioTrack = track; else delete m.audioTrack;
+  // the waveform and the channel count belong to the picked track (#425): read them again, never show the old track's
+  delete m.channels;
+  ensureWave(m);
   runtime.trackNotice = (runtime.trackNotice || []).filter((id) => id !== m.id);   // picked: the import notice has done its job
   runtime.captionRedo = null;
   if (hadSongs) { delete project.songs[m.id]; if (!Object.keys(project.songs).length) delete project.songs; }
@@ -3871,7 +3883,7 @@ function reloadMediaSource(m, oldSrc) {
   for (const [id, el] of runtime.clipEls)
     if (el._fcSrc === m.src || (oldSrc && el._fcSrc === oldSrc) || (proxySrc && el._fcSrc === proxySrc)) releaseClipEl(id);
   runtime.mediaAux.delete(m.id);
-  runtime.wavePeaks.delete(m.id);
+  for (const k of [...runtime.wavePeaks.keys()]) if (k === m.id || k.startsWith(m.id + "#a")) runtime.wavePeaks.delete(k);
   if (state.source.mediaId === m.id) { const sm = m; clearSource(); loadSourceFromMedia(sm); }
   seekMediaWhilePaused();   // fresh players start at 0 — park them on the playhead
   loadMediaMetadata(m).then(() => {
@@ -21114,7 +21126,8 @@ function exportCheckPlan(t0, t1) {
     const a = Math.max(c.start, t0), b = Math.min(clipEnd(c), t1);
     const m = getMedia(c.mediaId);
     if (b - a < 0.05 || !m || !isLocalSrc(m.src) || !(clipAudioGain(evalProps(c, (a + b) / 2)) > 0.001)) continue;
-    audio.push({ src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))) });
+    // the source's own track: the check must read the stream the export mixed, or a lost sound looks like a silent file (#425)
+    audio.push({ src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))), audioTrack: pickedTrack(m) });
   }
   return { video, audio };
 }
@@ -21256,7 +21269,8 @@ function exportSilentSegments(results) {
   }
   const round = (v) => Math.round(v * 1000) / 1000;
   return [...seg.values()].filter((s) => s.quiet).map(({ r }) => r).sort((x, y) => x.t - y.t)
-    .map((r) => ({ n: r.n ?? null, t: round(r.t), src: r.src, at: round(Math.max(0, r.m0)), dur: round(Math.min(30, r.m1 - r.m0)) }));
+    .map((r) => ({ n: r.n ?? null, t: round(r.t), src: r.src, at: round(Math.max(0, r.m0)), dur: round(Math.min(30, r.m1 - r.m0)),
+      audioTrack: pickedTrack(getMedia(r.c.mediaId) || {}) }));
 }
 /** → {buf, at, m0, m1}: an AudioBuffer of clip c's audio for timeline a…b, the media time its first sample is at, and the
  *  part of the file the clip plays (m0…m1). With a server only that part is read (/api/audio-window): a window that
@@ -21268,7 +21282,7 @@ async function exportAudioSource(m, c, a, b, windows = new Map()) {
     const from = Math.max(0, Math.floor((m0 - AUDIO_WINDOW_PAD) * 1000) / 1000), to = Math.ceil((m1 + AUDIO_WINDOW_PAD) * 1000) / 1000;
     if (to - from <= 3600) {
       // the entry's track (the one every reader uses, #397): the export is the sound the streamer picked, never a mix
-      const track = MediaLib.audioTrackOf(m);
+      const track = pickedTrack(m);
       const key = `${m.src}|${track}|${from}|${to}`;
       if (!windows.has(key)) windows.set(key, fetch(`/api/audio-window?src=${encodeURIComponent(m.src)}&from=${from}&to=${to}&track=${track}`)
         .then((r) => (r.ok ? r.arrayBuffer() : r.json().catch(() => ({})).then((j) => Promise.reject(new Error(`audio window ${r.status}${j && j.error ? ": " + j.error : ""}`)))))
