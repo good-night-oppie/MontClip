@@ -1,4 +1,4 @@
-/* ══════════════════════════════════════════════════════════════════════════
+/* ═══════════════════════════════════════════════════════════════════════════
    Where things live.
 
    Two roots, because they have different lifetimes:
@@ -178,4 +178,128 @@ function isStrictlyInside(rootDir, targetPath) {
 function resolveSafeUnderRoot(rootDir, relPath, { dataDir } = {}) {
   if (typeof relPath !== "string" || !relPath || relPath.includes("\0")) return null;
   const normRel = relPath.replace(/\\/g, "/");
-  if (normRel.startsWith("/")) { return null; }
+  if (normRel.startsWith("/") || /^[A-Za-z]:/.test(normRel)) return null;
+  const parts = normRel.split("/").filter(Boolean);
+  if (!parts.length || parts.some((seg) => seg === "." || seg === "..")) return null;
+  const rootResolved = path.resolve(rootDir);
+  const candidate = path.resolve(rootResolved, ...parts);
+  if (!isStrictlyInside(rootResolved, candidate)) return null;
+  try {
+    if (fs.lstatSync(rootResolved).isSymbolicLink()) return null;
+    const realRoot = fs.realpathSync(rootResolved);
+    if (dataDir) {
+      const realData = fs.realpathSync(path.resolve(dataDir));
+      if (normCase(realRoot) !== normCase(realData) && !isStrictlyInside(realData, realRoot)) return null;
+    }
+    let cur = rootResolved;
+    for (const seg of parts) {
+      cur = path.join(cur, seg);
+      if (fs.lstatSync(cur).isSymbolicLink()) return null;
+    }
+    const realFile = fs.realpathSync(candidate);
+    if (!isStrictlyInside(realRoot, realFile)) return null;
+    return fs.statSync(realFile).isFile() ? realFile : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Async dual-side fs.promises.realpath validation for /api/media/relink targets.
+ *  Never echoes any host absolute path or system username in its error fields. */
+async function resolveControlledMediaPath(mediaDir, rawInput, { dataDir } = {}) {
+  if (typeof rawInput !== "string" || !rawInput.trim() || rawInput.includes("\0")) {
+    return { ok: false, status: 400, code: "INVALID_MEDIA_PATH", message: "A relative media path under /media/ is required" };
+  }
+  const raw = rawInput.trim();
+  if (/[?#]/.test(raw) || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || raw.startsWith("//") || raw.startsWith("\\\\") || raw.includes(":")) {
+    return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+  }
+  let decoded;
+  try { decoded = decodeURIComponent(raw); }
+  catch { return { ok: false, status: 400, code: "INVALID_MEDIA_PATH", message: "Malformed media path encoding" }; }
+  if (!decoded || decoded.includes("\0") || decoded.includes(":") || decoded.startsWith("//") || decoded.startsWith("\\\\")) {
+    return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+  }
+  const slash = decoded.replace(/\\/g, "/");
+  let rel;
+  if (slash.startsWith("/")) {
+    if (!slash.startsWith("/media/")) {
+      return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+    }
+    rel = slash.slice("/media/".length);
+  } else {
+    rel = slash.startsWith("media/") ? slash.slice("media/".length) : slash;
+  }
+  const rawSegments = rel.split("/");
+  if (!rel || rawSegments.some((seg) => !seg || seg === "." || seg === "..")) {
+    return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+  }
+  const rootResolved = path.resolve(mediaDir);
+  const candidate = path.resolve(rootResolved, ...rawSegments);
+  if (!isStrictlyInside(rootResolved, candidate)) {
+    return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+  }
+  let realRoot;
+  try {
+    const rootLstat = await fs.promises.lstat(rootResolved);
+    if (rootLstat.isSymbolicLink()) {
+      return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+    }
+    realRoot = await fs.promises.realpath(rootResolved);
+    if (dataDir) {
+      const realData = await fs.promises.realpath(path.resolve(dataDir));
+      if (normCase(realRoot) !== normCase(realData) && !isStrictlyInside(realData, realRoot)) {
+        return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+      }
+    }
+  } catch {
+    return { ok: false, status: 404, code: "MEDIA_FILE_NOT_FOUND", message: "Project media directory is unavailable" };
+  }
+
+  let cur = rootResolved;
+  for (let i = 0; i < rawSegments.length; i++) {
+    cur = path.join(cur, rawSegments[i]);
+    let lst;
+    try { lst = await fs.promises.lstat(cur); }
+    catch (err) {
+      if (err && err.code === "ENOENT") {
+        return { ok: false, status: 404, code: "MEDIA_FILE_NOT_FOUND", message: "Target media file does not exist in the project media directory" };
+      }
+      return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+    }
+    if (lst.isSymbolicLink()) {
+      return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+    }
+    const realCur = await fs.promises.realpath(cur);
+    if (!isStrictlyInside(realRoot, realCur)) {
+      return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+    }
+  }
+
+  let realTarget, st;
+  try {
+    realTarget = await fs.promises.realpath(candidate);
+    st = await fs.promises.stat(realTarget);
+  } catch {
+    return { ok: false, status: 404, code: "MEDIA_FILE_NOT_FOUND", message: "Target media file does not exist in the project media directory" };
+  }
+  if (!isStrictlyInside(realRoot, realTarget)) {
+    return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+  }
+  if (!st.isFile()) {
+    return { ok: false, status: 400, code: "INVALID_MEDIA_PATH", message: "Target media path must name a file" };
+  }
+  return {
+    ok: true,
+    file: realTarget,
+    size: st.size,
+    src: "/media/" + rawSegments.map(encodeURIComponent).join("/"),
+  };
+}
+
+module.exports = {
+  APP_DIR, DATA_DIR, SPLIT,
+  MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE,
+  LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
+  hashFileSync, isStrictlyInside, resolveSafeUnderRoot, resolveControlledMediaPath,
+};
