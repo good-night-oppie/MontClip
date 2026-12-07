@@ -1416,8 +1416,68 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
-  if (p === "/api/project/patch" && req.method === "POST") {
+  const POST_PATCH_OPS = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
+  const PUT_PATCH_OPS = [
+    ...POST_PATCH_OPS,
+    "addMedia", "updateMedia", "removeMedia", "relinkMedia", "replaceMedia", "setAudioTrack", "setSongs",
+    "setCollection", "removeCollection", "setProject", "setTrack", "removeTrack", "setBus", "removeBus",
+    "setFx", "setFxKeys", "setGrade", "setGradeLayer", "setMask", "removeMask", "setMaskKeys", "setMatte",
+    "setShape", "removeShape", "setParent", "setMotionPath", "setTextPath",
+    "split", "rippleDelete", "closeGap", "lift", "extract", "rippleTrim", "roll", "slip", "slide", "insert", "overwrite", "crossfade",
+    "addComp", "updateComp", "removeComp", "precompose", "inComp", "applyPreset", "addTemplate", "setTemplate",
+    "addSequence", "openSequence", "updateSequence", "removeSequence", "inSequence",
+  ];
+  const evaluateServerPatch = async (current, patchArgs, allowedOps) => {
     const { evaluatePatch, failure } = require("./patch-transaction");
+    const toProbe = new Set();
+    const walkOps = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const o of list) {
+        if (!o || typeof o !== "object") continue;
+        if ((o.op === "relinkMedia" || o.op === "replaceMedia") && /^\/(media|library)\//.test(String(o.src || ""))) toProbe.add(String(o.src));
+        if (o.op === "addClip" && o.clip && o.clip.mediaId) {
+          const m = (current.media || []).find((x) => x && x.id === o.clip.mediaId);
+          if (m && /^\/(media|library)\//.test(String(m.src || ""))) toProbe.add(String(m.src));
+        }
+        if (Array.isArray(o.ops)) walkOps(o.ops);
+      }
+    };
+    walkOps(patchArgs && patchArgs.ops);
+    const probedBySrc = new Map();
+    await Promise.all([...toProbe].map(async (src) => {
+      const f = resolveSrc(src);
+      probedBySrc.set(src, f ? await probeFile(f) : null);
+    }));
+    const result = evaluatePatch(current, patchArgs, {
+      allowedOps,
+      savedItems: (kind) => readSaved(kind).map((x) => (kind === "presets" ? Templates.normalizePreset(x.data) : Templates.normalizeTemplate(x.data))).filter(Boolean),
+      audioChannels: (m) => {
+        if (!m || !m.src) return null;
+        const p = probedBySrc.get(m.src);
+        if (p && Number.isInteger(p.audioChannels)) return p.audioChannels;
+        return Number.isInteger(m.audioChannels) ? m.audioChannels : null;
+      },
+      mediaInfo: (src) => {
+        if (probedBySrc.has(src)) {
+          const p = probedBySrc.get(src);
+          if (p === null) return null;
+          if (p && p.duration > 0) return p;
+          const known = (current.media || []).find((x) => x && x.src === src);
+          if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
+          return p;
+        }
+        return resolveSrc(src) ? undefined : null;
+      },
+      checkProfile: (id) => { const enc = loadEncodeProfiles(); if (!enc.profiles[id]) throw new Error("Unknown encoding profile: " + id); },
+      deliveryPresets: savedDeliveryPresets(),
+    });
+    if (result.ok && result.toSave.length) {
+      return failure(current, "INVALID_PATCH", "Project patches cannot save library items", null, patchArgs && (patchArgs.language || patchArgs.lang));
+    }
+    return result;
+  };
+  if (p === "/api/project/patch" && req.method === "POST") {
+    const { failure } = require("./patch-transaction");
     const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
     try {
       const args = JSON.parse((await readBody(req)).toString("utf8"));
@@ -1427,10 +1487,8 @@ async function handleRequest(req, res) {
         sendJSON(res, 409, failure(current, "PROJECT_CHANGED", "Read the active project before retrying"));
         return;
       }
-      const actions = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
-      const result = evaluatePatch(current, args, { allowedOps: actions });
+      const result = await evaluateServerPatch(current, args, POST_PATCH_OPS);
       if (!result.ok) { sendJSON(res, 409, result); return; }
-      if (result.toSave.length) throw new Error("Project patches cannot save library items");
       let revision = result.currentRevision;
       if (result.changed && !args.dryRun) {
         result.document.revision = ++revision;
@@ -1466,70 +1524,49 @@ async function handleRequest(req, res) {
         if (!Number.isSafeInteger(parsed) || parsed < 0) { sendJSON(res, 400, { error: "baseRevision must be a non-negative integer" }); return; }
         baseRevision = parsed;
       }
-      // Patch payload ({ops, baseRevision?, batchId?}) on the official project save channel
+      // Patch payload ({ops, baseRevision?, batchId?}) routed through shared evaluatePatch transaction gate
       if (Array.isArray(data.ops) && !Array.isArray(data.clips)) {
         if (data.batchId != null && (typeof data.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(data.batchId))) {
           sendJSON(res, 400, { error: "batchId must be 1–128 letters, digits, _, ., : or -" });
           return;
         }
         let cur = { revision: 0, media: [], clips: [] };
-        try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\uFEFF"), "")); } catch {}
+        try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
         const open = projects.peekActive();
         if (meant && meant !== "?" && meant !== open) {
-          sendJSON(res, 409, { error: "another project is open now", revision: cur.revision || 0, project: open });
+          sendJSON(res, 409, { ok: false, code: "PROJECT_CHANGED", error: "another project is open now", revision: cur.revision || 0, project: open });
           return;
         }
-        const curRev = cur.revision || 0;
-        if (baseRevision !== null && curRev !== baseRevision) throw ProjectOps.stalePlanError(lang);
-        const toProbe = new Set();
-        const walkOps = (list) => {
-          if (!Array.isArray(list)) return;
-          for (const o of list) {
-            if (!o || typeof o !== "object") continue;
-            if ((o.op === "relinkMedia" || o.op === "replaceMedia") && /^\/(media|library)\//.test(String(o.src || ""))) toProbe.add(String(o.src));
-            if (o.op === "addClip" && o.clip && o.clip.mediaId) {
-              const m = (cur.media || []).find((x) => x && x.id === o.clip.mediaId);
-              if (m && /^\/(media|library)\//.test(String(m.src || ""))) toProbe.add(String(m.src));
-            }
-            if (Array.isArray(o.ops)) walkOps(o.ops);
-          }
+        const patchArgs = {
+          ...data,
+          projectId: meant || open,
+          language: lang,
+          ...(rawBase !== undefined ? { baseRevision: baseRevision !== null ? baseRevision : rawBase } : {}),
         };
-        walkOps(data.ops);
-        const probedBySrc = new Map();
-        await Promise.all([...toProbe].map(async (src) => {
-          const f = resolveSrc(src);
-          probedBySrc.set(src, f ? await probeFile(f) : null);
-        }));
-        const draft = JSON.parse(JSON.stringify(cur));
-        const { notes, toSave } = ProjectOps.applyPatch(draft, structuredClone(data.ops), {
+        const result = await evaluateServerPatch(cur, patchArgs, PUT_PATCH_OPS);
+        if (!result.ok) {
+          if (result.code === "CONFLICT") {
+            sendJSON(res, 409, { ...result, status: 409, code: "STALE_PLAN", error: result.userMessage, message: result.userMessage });
+            return;
+          }
+          const status = result.code === "INVALID_PATCH" || result.code === "INVALID_BASE_REVISION" ? 400 : 409;
+          sendJSON(res, status, { ...result, error: result.message });
+          return;
+        }
+        if (patchArgs.dryRun || !result.changed) {
+          sendJSON(res, 200, { ok: true, revision: result.currentRevision, dryRun: !!patchArgs.dryRun, changes: result.changes, notes: result.notes });
+          return;
+        }
+        result.document.revision = result.currentRevision + 1;
+        projects.saveOpen(result.document, {
+          projectId: meant,
+          expectedRevision: result.currentRevision,
           baseRevision,
           language: lang,
-          savedItems: (kind) => readSaved(kind).map((x) => (kind === "presets" ? Templates.normalizePreset(x.data) : Templates.normalizeTemplate(x.data))).filter(Boolean),
-          audioChannels: (m) => {
-            if (!m || !m.src) return null;
-            const p = probedBySrc.get(m.src);
-            if (p && Number.isInteger(p.audioChannels)) return p.audioChannels;
-            return Number.isInteger(m.audioChannels) ? m.audioChannels : null;
-          },
-          mediaInfo: (src) => {
-            if (probedBySrc.has(src)) {
-              const p = probedBySrc.get(src);
-              if (p === null) return null;
-              if (p && p.duration > 0) return p;
-              const known = (cur.media || []).find((x) => x && x.src === src);
-              if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
-              return p;
-            }
-            return resolveSrc(src) ? undefined : null;
-          },
-          checkProfile: (id) => { const enc = loadEncodeProfiles(); if (!enc.profiles[id]) throw new Error("Unknown encoding profile: " + id); },
-          deliveryPresets: savedDeliveryPresets(),
+          batchId: data.batchId || null,
         });
-        draft.revision = curRev + 1;
-        projects.saveOpen(draft, { projectId: meant, expectedRevision: curRev, baseRevision, language: lang, batchId: data.batchId || null });
-        for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
         onFsChange();
-        sendJSON(res, 200, { ok: true, revision: draft.revision, notes });
+        sendJSON(res, 200, { ok: true, revision: result.document.revision, changes: result.changes, notes: result.notes });
         return;
       }
       if (data.batchId != null && (typeof data.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(data.batchId))) {
