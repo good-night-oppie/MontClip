@@ -121,7 +121,7 @@ const PAGES = [
   {
     slug: "sequences", nav: "Sequences", title: "Sequences", group: "The timeline",
     lede: "Several timelines in one project — a 16:9 and a 9:16 cut, cut-downs, alternatives — sharing its media and compositions, each with its own canvas, mix and delivery settings.",
-    parts: [["project.json schema", "Sequences"]],
+    parts: [["project.json schema", "Sequences"], ["project.json schema", "Multi-sequence packages (`montclip.scenes`, #395)"]],
   },
   {
     slug: "editing", nav: "Editing rules", title: "Editing rules", group: "The timeline",
