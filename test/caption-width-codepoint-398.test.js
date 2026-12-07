@@ -173,7 +173,7 @@ test("V2b: app/app.js shared drawFrame(t) -> drawText paints Emoji & 4-byte Hanz
   const TEXT_ANIMS = lift(/const TEXT_ANIMS = (\[[\s\S]*?\]);/);
   const EASE = lift(/const EASE = (\{[\s\S]*?\n\});/);
   const FONT_CUT_DEFAULT = lift(/const FONT_CUT_DEFAULT = (\[[\s\S]*?\]);/);
-  const textEngineCode = slice("/* ── Text direction (LTR / RTL)", "/* ══════════════════════════ FONTS");
+  const textEngineCode = slice("/* ── Text direction (LTR / RTL)", "/* ═══════════════════════════ FONTS");
 
   const calls = [];
   const ctx2d = {
