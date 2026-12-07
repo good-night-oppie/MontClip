@@ -15,6 +15,22 @@
    into ./media — the browser UI reloads instantly. Schema: see CLAUDE.md.
    ═══════════════════════════════════════════════════════════════════════════ */
 "use strict";
+const POST_PATCH_OPS = Object.freeze([
+  "addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions", "duplicateToOverlay",
+]);
+const PUT_PATCH_OPS = Object.freeze([
+  "addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions",
+  "duplicateToOverlay", "split", "rippleDelete", "closeGap", "lift", "extract",
+  "rippleTrim", "roll", "slip", "slide", "insert", "overwrite", "crossfade",
+  "addMedia", "updateMedia", "removeMedia", "relinkMedia", "replaceMedia", "setAudioTrack", "setSongs",
+  "setCollection", "removeCollection", "setProject", "setTrack", "removeTrack", "setBus", "removeBus",
+  "setFx", "setFxKeys", "setGrade", "setGradeLayer", "setMask", "removeMask", "setMaskKeys", "setMatte",
+  "setShape", "removeShape", "setParent", "setMotionPath", "setTextPath",
+  "addComp", "updateComp", "removeComp", "precompose", "inComp", "applyPreset", "addTemplate", "setTemplate",
+  "addSequence", "openSequence", "updateSequence", "removeSequence", "inSequence",
+]);
+module.exports = { POST_PATCH_OPS, PUT_PATCH_OPS };
+if (process.env.MONTCLIP_EXPORTS_ONLY === "1") return;
 const http = require("http");
 const crypto = require("crypto");
 const stream = require("stream");
@@ -58,6 +74,7 @@ const { denoiseFile, AMOUNT_IDS: DENOISE_AMOUNTS } = require("./denoise");
 
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR,
+  hashFile, resolveSafeUnderRoot, resolveControlledMediaPath,
   PROJECT_FILE, LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
 } = require("./paths");
 /** Uploads arrive here first (same volume as media/; a dot folder, so never served). At start only .part files older than
@@ -76,6 +93,7 @@ const { probeFile, infoForEntry } = require("./media-probe");
 const MakeEditable = require("./make-editable");
 const repairJobs = MakeEditable.createJobs({ prefix: "r_" });
 const MediaLib = require("../media-lib");
+const Scenes = require("../scenes");          // montclip.scenes: integer-tick export / import (#395)
 const { createProxies, PROXY_H264 } = require("./proxy");
 const { createTranscripts } = require("./transcripts");
 const Delivery = require("../delivery");
@@ -375,6 +393,7 @@ function bodyToFile(req, file) {
 const MAX_BODY = 1024 * 1024;
 const BODY_LIMITS = {
   "PUT /api/project": 64 * 1048576,              // the project document
+  "POST /api/scenes": 64 * 1048576,              // a montclip.scenes package (every sequence of a project)
   "POST /api/projects": 128 * 1048576,           // an imported project or backup, with its versions
   "POST /api/transcript": 16 * 1048576,          // the words of a long recording
   "PUT /api/ui/undo-stack": 64 * 1048576,        // up to 100 undo + redo snapshots of the timeline
@@ -468,13 +487,12 @@ function run(cmd, args) {
  *  Every src-accepting endpoint resolves through here: basename alone is not
  *  enough (library has subfolders) and a bare join is a traversal hole. */
 function resolveSrc(src) {
-  const p = decodeURIComponent(String(src || "").split("?")[0]);
-  const [root, rel] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7)]
-    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9)] : [null, null];
+  let p;
+  try { p = decodeURIComponent(String(src || "").split("?")[0]); } catch { return null; }
+  const [root, rel, checkData] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7), DATA_DIR]
+    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9), null] : [null, null, null];
   if (!root || !rel) return null;
-  const file = path.normalize(path.join(root, rel));
-  if (!file.startsWith(path.normalize(root + path.sep))) return null;
-  try { return fs.statSync(file).isFile() ? file : null; } catch { return null; }
+  return resolveSafeUnderRoot(root, rel, { dataDir: checkData });
 }
 
 /** An explicit absolute/relative path argument → an existing file, or null.
@@ -1410,6 +1428,66 @@ async function handleRequest(req, res) {
     } catch (e) { sendJSON(res, /^no (project|version)/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
+  if (p === "/api/scenes" && req.method === "GET") {
+    /* The open project as one montclip.scenes package (#395): every sequence with its cut points in
+       integer ticks (120000/s), media with size + SHA-256, project-level state. Read-only. */
+    try {
+      const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+      res.setHeader("Cache-Control", "no-store");
+      sendJSON(res, 200, Scenes.exportScenes(doc));
+    } catch (e) { sendJSON(res, 500, { ok: false, code: "SCENES_EXPORT_FAILED", error: String(e && e.message || e) }); }
+    return;
+  }
+  if (p === "/api/scenes" && req.method === "POST") {
+    /* Import a montclip.scenes package as the open project: the whole document is replaced in one save,
+       a version is kept first, and baseRevision (header `x-montclip-base-revision` or the body) guards
+       against overwriting an edit made meanwhile. Unknown extensions survive; __proto__ is refused. */
+    const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+    let pkg;
+    try { pkg = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
+    catch { sendJSON(res, 400, { ok: false, code: "INVALID_REQUEST", error: "body must be a montclip.scenes JSON object" }); return; }
+    try {
+      if (!pkg || typeof pkg !== "object" || Array.isArray(pkg))
+        throw Object.assign(new Error("body must be a montclip.scenes JSON object"), { code: "INVALID_SCENES" });
+      const current = readCurrent();
+      const rawBase = req.headers["x-montclip-base-revision"] !== undefined ? req.headers["x-montclip-base-revision"]
+        : url.searchParams.has("baseRevision") ? url.searchParams.get("baseRevision")
+        : Object.hasOwn(pkg, "baseRevision") ? pkg.baseRevision : undefined;
+      let baseRevision = null;
+      if (rawBase !== undefined && rawBase !== null) {
+        const parsed = typeof rawBase === "string" && /^\d+$/.test(rawBase.trim()) ? Number(rawBase.trim()) : rawBase;
+        if (!Number.isSafeInteger(parsed) || parsed < 0) { sendJSON(res, 400, { ok: false, code: "INVALID_BASE_REVISION", error: "baseRevision must be a non-negative integer" }); return; }
+        baseRevision = parsed;
+      }
+      const open = projects.peekActive();
+      const imported = Scenes.importScenes(pkg);
+      const nextDoc = imported.document;
+      nextDoc.revision = (current.revision ?? 0) + 1;
+      const guardRev = baseRevision === null ? (current.revision ?? 0) : baseRevision;
+      require("./project-save").saveProject(PROJECT_FILE, nextDoc, {
+        guard() {
+          const latest = readCurrent();
+          if (projects.peekActive() !== open) throw Object.assign(new Error("CONFLICT: active project changed before save"), { code: "PROJECT_CHANGED" });
+          if ((latest.revision ?? 0) !== guardRev) throw Object.assign(new Error("CONFLICT: project revision changed before save"), { code: "CONFLICT" });
+          history.beforeAgent("Before importing a montclip.scenes package");
+        },
+      });
+      broadcast("change");
+      sendJSON(res, 200, { ok: true, revision: nextDoc.revision, activeSequenceId: nextDoc.sequence || "main",
+        addedMain: imported.addedMain, sequences: imported.sequences });
+    } catch (err) {
+      const code = err && err.code;
+      if (code === "CONFLICT" || code === "PROJECT_CHANGED" || /^CONFLICT:/.test(String(err && err.message || ""))) {
+        const latestRev = (() => { try { return readCurrent().revision ?? 0; } catch { return 0; } })();
+        sendJSON(res, 409, { ok: false, code: code === "PROJECT_CHANGED" ? "PROJECT_CHANGED" : "CONFLICT",
+          error: "the project changed since this import was prepared", currentRevision: latestRev });
+        return;
+      }
+      sendJSON(res, 400, { ok: false, code: code === "PROTOTYPE_KEY" ? "PROTOTYPE_KEY" : "INVALID_SCENES",
+        error: String(err && err.message || err) });
+    }
+    return;
+  }
   if (p === "/api/projects/backup" && req.method === "GET") {
     try {
       const b = history.backup(url.searchParams.get("id") || null);
@@ -1433,17 +1511,6 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
-  const POST_PATCH_OPS = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
-  const PUT_PATCH_OPS = [
-    ...POST_PATCH_OPS,
-    "addMedia", "updateMedia", "removeMedia", "relinkMedia", "replaceMedia", "setAudioTrack", "setSongs",
-    "setCollection", "removeCollection", "setProject", "setTrack", "removeTrack", "setBus", "removeBus",
-    "setFx", "setFxKeys", "setGrade", "setGradeLayer", "setMask", "removeMask", "setMaskKeys", "setMatte",
-    "setShape", "removeShape", "setParent", "setMotionPath", "setTextPath",
-    "split", "rippleDelete", "closeGap", "lift", "extract", "rippleTrim", "roll", "slip", "slide", "insert", "overwrite", "crossfade",
-    "addComp", "updateComp", "removeComp", "precompose", "inComp", "applyPreset", "addTemplate", "setTemplate",
-    "addSequence", "openSequence", "updateSequence", "removeSequence", "inSequence",
-  ];
   const evaluateServerPatch = async (current, patchArgs, allowedOps) => {
     const { evaluatePatch, failure } = require("./patch-transaction");
     const toProbe = new Set();
@@ -1500,7 +1567,10 @@ async function handleRequest(req, res) {
       const args = JSON.parse((await readBody(req)).toString("utf8"));
       Idempotency.assertNoForbiddenFields(args);
       const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
-      if (hasKey) Idempotency.validateIdempotencyKey(args.idempotencyKey);
+      if (hasKey) {
+        Idempotency.validateIdempotencyKey(args.idempotencyKey);
+        Idempotency.requireIdempotentBaseRevision(args);
+      }
       if (Object.hasOwn(args || {}, "dryRun") && typeof args.dryRun !== "boolean") {
         sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", message: "dryRun must be boolean" });
         return;
@@ -1518,9 +1588,13 @@ async function handleRequest(req, res) {
       let digestInfo = null;
       if (scope) {
         const existing = idempotency.get(scope);
-        const required = existing ? existing.hasBaseRevision : needsBaseRevision(current);
-        try { digestInfo = Idempotency.patchRequestDigest(args, { required }); }
+        try { digestInfo = Idempotency.patchRequestDigest(args, { required: true }); }
         catch (err) {
+          if (err.code === "BASE_REVISION_REQUIRED") {
+            const fail = failure(current, "BASE_REVISION_REQUIRED", err.message);
+            sendJSON(res, 400, sanitizeHttp({ ...fail, error: fail.message }));
+            return;
+          }
           const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
           sendJSON(res, 409, sanitizeHttp(failure(current, c, err.message)));
           return;
@@ -1600,7 +1674,13 @@ async function handleRequest(req, res) {
         } catch (err) {
           let errStatus = 400;
           let errBody = { ok: false, code: "INVALID_PATCH", message: "Unable to apply project patch" };
-          if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
+          if (err && err.code === "BASE_REVISION_REQUIRED") {
+            let cur = { revision: 0, clips: [] };
+            try { cur = readCurrent(); } catch {}
+            const fail = failure(cur, "BASE_REVISION_REQUIRED", err.message);
+            errStatus = 400;
+            errBody = sanitizeHttp({ ...fail, error: fail.message });
+          } else if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
             errStatus = err.status || 400;
             errBody = sanitizeHttp({ ok: false, code: err.code, message: err.message });
           } else if (err && (err.code === "WRITER_BUSY" || err.message === "CONFLICT: another writer is saving this project")) {
@@ -1624,7 +1704,12 @@ async function handleRequest(req, res) {
         sendJSON(res, out.status, out.body);
       }
     } catch (err) {
-      if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
+      if (err && err.code === "BASE_REVISION_REQUIRED") {
+        let cur = { revision: 0, clips: [] };
+        try { cur = readCurrent(); } catch {}
+        const fail = failure(cur, "BASE_REVISION_REQUIRED", err.message);
+        sendJSON(res, 400, sanitizeHttp({ ...fail, error: fail.message }));
+      } else if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
         sendJSON(res, err.status || 400, sanitizeHttp({ ok: false, code: err.code, message: err.message }));
       } else if (err && (err.code === "WRITER_BUSY" || err.message === "CONFLICT: another writer is saving this project")) {
         let cur = { revision: 0, clips: [] };
@@ -1642,8 +1727,8 @@ async function handleRequest(req, res) {
   }
   if (p === "/api/project" && req.method === "PUT") {
     const mapPutException = (e) => {
-      if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY")) {
-        return { status: e.status || 400, body: sanitizeHttp({ ok: false, code: e.code, error: e.message }) };
+      if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY" || e.code === "BASE_REVISION_REQUIRED")) {
+        return { status: e.status || 400, body: sanitizeHttp({ ok: false, code: e.code, error: e.message, message: e.message }) };
       }
       if (e && e.code === "STALE_PLAN") {
         return { status: 409, body: sanitizeHttp({ ok: false, status: 409, code: "STALE_PLAN", error: e.userMessage, message: e.userMessage, userMessage: e.userMessage, messages: e.messages }) };
@@ -1675,11 +1760,30 @@ async function handleRequest(req, res) {
       let baseRevision = null;
       if (rawBase !== undefined && rawBase !== null) {
         const parsed = typeof rawBase === "string" && /^\d+$/.test(rawBase.trim()) ? Number(rawBase.trim()) : rawBase;
-        if (!Number.isSafeInteger(parsed) || parsed < 0) { sendJSON(res, 400, { error: "baseRevision must be a non-negative integer" }); return; }
+        if (!Number.isSafeInteger(parsed) || parsed < 0) {
+          if (hasPutKey && Array.isArray(data.ops) && !Array.isArray(data.clips)) {
+            sendJSON(res, 400, sanitizeHttp({ ok: false, code: "INVALID_BASE_REVISION", error: "baseRevision must be a non-negative integer", message: "baseRevision must be a non-negative integer" }));
+            return;
+          }
+          sendJSON(res, 400, { error: "baseRevision must be a non-negative integer" });
+          return;
+        }
         baseRevision = parsed;
       }
       // Patch payload ({ops, baseRevision?, batchId?}) routed through shared evaluatePatch transaction gate
       if (Array.isArray(data.ops) && !Array.isArray(data.clips)) {
+        const { failure } = require("./patch-transaction");
+        let cur = { revision: 0, media: [], clips: [] };
+        try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
+        if (hasPutKey) {
+          const baseArg = rawBase !== undefined ? { baseRevision: baseRevision !== null ? baseRevision : rawBase } : {};
+          try { Idempotency.requireIdempotentBaseRevision(baseArg); }
+          catch (err) {
+            const fail = failure(cur, "BASE_REVISION_REQUIRED", err.message, null, lang);
+            sendJSON(res, 400, sanitizeHttp({ ...fail, error: fail.message }));
+            return;
+          }
+        }
         if (Object.hasOwn(data, "dryRun") && typeof data.dryRun !== "boolean") {
           sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", error: "dryRun must be boolean", message: "dryRun must be boolean" });
           return;
@@ -1688,8 +1792,6 @@ async function handleRequest(req, res) {
           sendJSON(res, 400, { error: "batchId must be 1–128 letters, digits, _, ., : or -" });
           return;
         }
-        let cur = { revision: 0, media: [], clips: [] };
-        try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
         const open = projects.peekActive();
         if (meant && meant !== "?" && meant !== open) {
           sendJSON(res, 409, { ok: false, code: "PROJECT_CHANGED", error: "another project is open now", revision: cur.revision || 0, project: open });
@@ -1701,18 +1803,18 @@ async function handleRequest(req, res) {
           language: lang,
           ...(rawBase !== undefined ? { baseRevision: baseRevision !== null ? baseRevision : rawBase } : {}),
         };
-        const { needsBaseRevision, failure } = require("./patch-transaction");
         const sequenceId = require("../sequences").activeId(cur) || "default";
         const putOpsScope = hasPutKey && !patchArgs.dryRun
-          ? { projectId: open || "default", sequenceId, surface: "http:PUT:/api/project/ops", idempotencyKey: rawData.idempotencyKey }
+          ? { projectId: open || projects.activeId() || "default", sequenceId, surface: "http:PUT:/api/project/ops", idempotencyKey: rawData.idempotencyKey }
           : null;
         let digestInfo = null;
         if (putOpsScope) {
           const existing = idempotency.get(putOpsScope);
-          const required = existing ? existing.hasBaseRevision : needsBaseRevision(cur);
-          try { digestInfo = Idempotency.patchRequestDigest(patchArgs, { required }); }
+          try { digestInfo = Idempotency.patchRequestDigest(patchArgs, { required: true }); }
           catch (err) {
-            const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
+            const c = err.code === "BASE_REVISION_REQUIRED"
+              ? "BASE_REVISION_REQUIRED"
+              : err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
             const fail = failure(cur, c, err.message, null, lang);
             sendJSON(res, 400, sanitizeHttp({ ...fail, error: fail.message }));
             return;
@@ -1986,6 +2088,100 @@ async function handleRequest(req, res) {
   /* API: where might a missing file be now? Body {media:[{id, name, size?}]} →
      {candidates:{id:[{src, name, size, score, why}]}} — files under media/ and
      library/ ranked by name and size (MediaLib.relinkScore), best first, at most 5 each. */
+  /* API: one-step controlled media relink (MontClip #396).
+     Strictly validates target under MEDIA_DIR via dual-side fs.realpath (blocks .., external paths,
+     drive escapes, symlinks and Windows junctions without leaking host paths), and saves atomically
+     through server/project-save.js with projectId & baseRevision 409 optimistic concurrency checks. */
+  if (p === "/api/media/relink" && req.method === "POST") {
+    const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+    let body;
+    try { body = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
+    catch {
+      sendJSON(res, 400, { ok: false, code: "INVALID_REQUEST", message: "Request body must be valid JSON" });
+      return;
+    }
+    const mediaId = typeof (body?.mediaId ?? body?.id) === "string" ? String(body.mediaId ?? body.id).trim() : "";
+    if (!mediaId) {
+      sendJSON(res, 400, { ok: false, code: "INVALID_MEDIA_ID", message: "mediaId is required" });
+      return;
+    }
+    const rawTarget = body?.src ?? body?.targetPath ?? body?.newSrc ?? body?.path;
+    const resolved = await resolveControlledMediaPath(MEDIA_DIR, rawTarget, { dataDir: DATA_DIR });
+    if (!resolved.ok) {
+      sendJSON(res, resolved.status, { ok: false, code: resolved.code, message: resolved.message });
+      return;
+    }
+    let current;
+    try { current = readCurrent(); }
+    catch {
+      sendJSON(res, 500, { ok: false, code: "PROJECT_READ_FAILED", message: "Unable to read active project" });
+      return;
+    }
+    const currentRevision = current.revision ?? 0;
+    const open = projects.peekActive();
+    const reqProjectId = Object.hasOwn(body, "projectId") && body.projectId != null
+      ? body.projectId
+      : (req.headers["x-fablecut-project"] || undefined);
+    if (reqProjectId !== undefined && (typeof reqProjectId !== "string" || reqProjectId !== open)) {
+      sendJSON(res, 409, { ok: false, code: "PROJECT_CHANGED", message: "Read the active project before retrying", currentRevision });
+      return;
+    }
+    if (!Object.hasOwn(body, "baseRevision") || !Number.isSafeInteger(body.baseRevision) || body.baseRevision < 0) {
+      sendJSON(res, 400, { ok: false, code: "INVALID_BASE_REVISION", message: "baseRevision must be a non-negative safe integer", currentRevision });
+      return;
+    }
+    if (body.baseRevision !== currentRevision) {
+      sendJSON(res, 409, { ok: false, code: "CONFLICT", message: "Stale baseRevision — project changed since it was read", currentRevision });
+      return;
+    }
+    try {
+      const existingEntry = (current.media || []).find((m) => m && m.id === mediaId);
+      if (!existingEntry) {
+        sendJSON(res, 404, { ok: false, code: "MEDIA_NOT_FOUND", message: "Media entry not found in project", currentRevision });
+        return;
+      }
+      const probed = await probeFile(resolved.file);
+      const info = {
+        ...(probed ? infoForEntry(probed, {}) : { size: resolved.size }),
+        ...(probed && probed.duration > 0 ? { duration: probed.duration } : {}),
+        ...(probed && probed.width > 0 ? { width: probed.width, height: probed.height } : {}),
+        size: resolved.size,
+        sha256: await hashFile(resolved.file),
+      };
+      const nextDoc = structuredClone(current);
+      const { notes } = require("./project-ops").applyPatch(
+        nextDoc,
+        [{ op: "relinkMedia", id: mediaId, src: resolved.src, ...(typeof body.name === "string" && body.name.trim() ? { name: body.name } : {}) }],
+        { mediaInfo: () => info }
+      );
+      nextDoc.revision = currentRevision + 1;
+      require("./project-save").saveProject(PROJECT_FILE, nextDoc, {
+        guard() {
+          const latest = readCurrent();
+          if (projects.peekActive() !== open) {
+            throw Object.assign(new Error("CONFLICT: active project changed before save"), { code: "PROJECT_CHANGED" });
+          }
+          if ((latest.revision ?? 0) !== currentRevision) {
+            throw Object.assign(new Error("CONFLICT: project revision changed before save"), { code: "CONFLICT" });
+          }
+          history.beforeAgent("Before media relink");
+        },
+      });
+      broadcast("change");
+      const updated = nextDoc.media.find((m) => m && m.id === mediaId);
+      sendJSON(res, 200, { ok: true, revision: nextDoc.revision, media: updated, notes });
+    } catch (err) {
+      if (err && (err.code === "CONFLICT" || err.code === "PROJECT_CHANGED" || /^CONFLICT:/.test(String(err.message || "")))) {
+        const latestRev = (() => { try { return readCurrent().revision ?? 0; } catch { return currentRevision; } })();
+        const code = err.code === "PROJECT_CHANGED" ? "PROJECT_CHANGED" : "CONFLICT";
+        sendJSON(res, 409, { ok: false, code, message: "Project changed before relink could be saved", currentRevision: latestRev });
+      } else {
+        sendJSON(res, 400, { ok: false, code: "INVALID_RELINK", message: "Unable to relink media entry to target file" });
+      }
+    }
+    return;
+  }
+
   if (p === "/api/relink/candidates" && req.method === "POST") {
     try {
       const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
@@ -1995,7 +2191,7 @@ async function handleRequest(req, res) {
         let list = [];
         try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
         for (const e of list) {
-          if (e.name.startsWith(".")) continue;
+          if (e.name.startsWith(".") || e.isSymbolicLink()) continue;
           const full = path.join(d, e.name);
           if (e.isDirectory()) { if (depth < 6 && !(root === LIBRARY_DIR && /^(presets|templates|fonts)$/.test(e.name) && depth === 0)) walk(root, prefix, full, depth + 1); continue; }
           let size = 0;
@@ -2213,7 +2409,13 @@ async function handleRequest(req, res) {
       // the page's 「正在导入… n%」 for this file (?ticket= from importFiles): how far the faststart tidy is, over SSE
       const ticket = url.searchParams.get("ticket");
       await faststart(target, /^[A-Za-z0-9_-]{1,40}$/.test(ticket || "") ? { onProgress: (frac) => broadcast("upload", JSON.stringify({ ticket, frac })) } : undefined);
-      sendJSON(res, 200, { ok: true, ...await prepareMedia(target) });
+      const prepared = await prepareMedia(target);
+      let sha256;
+      try {
+        const finalFile = (typeof resolveSrc === "function" ? resolveSrc(prepared.src) : null) || target;
+        if (typeof hashFile === "function") sha256 = await hashFile(finalFile);
+      } catch {}
+      sendJSON(res, 200, { ok: true, ...prepared, ...(sha256 ? { sha256 } : {}) });
     } catch (e) { sendJSON(res, ["FLV_TRANSCODE_REQUIRED","FLV_READABLE_CONSENT_REQUIRED","FLV_TIMELINE_GAP"].includes(e.code) ? 409 : 500, publicPreparationError(e)); }
     return;
   }
@@ -3299,8 +3501,9 @@ async function handleRequest(req, res) {
     if (!file) { sendJSON(res, 404, { error: "src must name an existing file under /media/ or /library/" }); return; }
     if (!HAS_FFMPEG) { sendJSON(res, 400, ffmpegMissingBody()); return; }
     const from = Number(url.searchParams.get("from")), to = Number(url.searchParams.get("to"));
-    // the exported sound is track 0 whatever the entry picks for analysis (JJ on #177); `track` names another (试听)
-    const track = audioTrackFor(url.searchParams.get("src") || "", url.searchParams.get("track") || "0");
+    // the entry's track (media-lib.js audioTrackOf, 0 by default) — the exported sound is the one every other reader
+    // reads (#397); `track` names another one to listen to, and wins over the project's pick
+    const track = audioTrackFor(url.searchParams.get("src") || "", url.searchParams.get("track"));
     if (Number.isNaN(track)) { sendJSON(res, 400, BAD_TRACK); return; }
     if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from || to - from > 3600) {
       sendJSON(res, 400, { error: "from and to are seconds, 0 ≤ from < to, at most an hour apart" }); return;
@@ -3530,10 +3733,26 @@ async function handleRequest(req, res) {
     return;
   }
 
-  /* Media files (subfolders too — relinked footage can sit in one) */
+  /* Media files (subfolders too — relinked footage can sit in one; symlinks/junctions blocked) */
   if (p.startsWith("/media/")) {
-    const file = path.normalize(path.join(MEDIA_DIR, p.slice("/media/".length)));
-    if (!file.startsWith(MEDIA_DIR + path.sep)) { res.writeHead(403); res.end(); return; }
+    const rel = p.slice("/media/".length);
+    if (!rel || rel.replace(/\\/g, "/").split("/").some((s) => !s || s === "." || s === "..")) {
+      res.writeHead(403); res.end(); return;
+    }
+    const candidate = path.resolve(MEDIA_DIR, ...rel.replace(/\\/g, "/").split("/"));
+    let escaped = false;
+    try {
+      let cur = path.resolve(MEDIA_DIR);
+      if (fs.lstatSync(cur).isSymbolicLink()) escaped = true;
+      for (const seg of rel.replace(/\\/g, "/").split("/")) {
+        if (escaped) break;
+        cur = path.join(cur, seg);
+        if (fs.existsSync(cur) && fs.lstatSync(cur).isSymbolicLink()) escaped = true;
+      }
+    } catch {}
+    if (escaped) { res.writeHead(403); res.end(); return; }
+    const file = resolveSafeUnderRoot(MEDIA_DIR, rel, { dataDir: DATA_DIR });
+    if (!file) { res.writeHead(fs.existsSync(candidate) ? 403 : 404); res.end(); return; }
     serveFile(req, res, file, { data: true });
     return;
   }
@@ -3620,6 +3839,8 @@ async function handleRequest(req, res) {
           skippedSegments: 0, words: had.words.length, duration: had.duration, speech: 0, punctuated: null, spans: had.spans || null, already: true });
         return;
       }
+      // #388: the seam counts describe one finished run; an older run's counts must not outlive a new one that fails
+      transcripts.removeSeams(src, track);
       const r = await A.transcribe(file, { signal: ac.signal, duration: dur, ranges: plan ? plan.read : null, track,
         onCheckpoint: (part) => {
           let add = TR.validate({ ...part, src, model: TR.DEFAULT_MODEL, created: new Date().toISOString(), gaps: part.gaps.map(g => [g.start, g.end, g.reason]) });
@@ -3632,6 +3853,8 @@ async function handleRequest(req, res) {
       if (r.spans && plan) add = TR.keepIn(add, plan.core);
       // what was listened to before (other clips' windows of this file) stays; a new part replaces its own stretch
       const doc = transcripts.put(src, r.spans ? TR.mergeDocs(transcripts.get(src, track) || null, add) : add, track);
+      // #388: seam counts beside the transcript (<transcript>.seams.json), only once it is saved: no file = not known, never 0
+      try { transcripts.putSeams(src, { v: 1, src, model: r.model, created: new Date().toISOString(), spans: plan ? plan.read : null, seams: r.seams }, track); } catch { }
       broadcast("transcript", JSON.stringify({ src }));
       const gapSeconds = Math.round(doc.gaps.reduce((t, g) => t + g[1] - g[0], 0) * 10) / 10;
       sendJSON(res, 200, { src, status: TR.status(doc), gaps: doc.gaps.length, gapSeconds, skippedSegments: r.skippedSegments, words: doc.words.length, duration: doc.duration, speech: Math.round(r.speech * 10) / 10, punctuated: r.punctuated, spans: doc.spans || null });
