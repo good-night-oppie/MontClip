@@ -118,7 +118,8 @@ function addSeams(total, one) {
  *                   decoded twice, so no word there is merged with another, even with the same text or overlapping
  *                   times. The two become one word that spans both: from the earlier start to the later end (a word
  *                   is never moved later; Rea on PR #405: keeping only the longer one moved 「真的」 0.32 s later),
- *                   with the text of the longer of the two (the earlier one's when they are as long). The later
+ *                   with the text `wins` picks (below: the one containing the other's text, else the one with more
+ *                   characters, else the longer, else the earlier). The later
  *                   piece's next words are still checked against the earlier word as it was heard, not against the
  *                   merged one, which reaches further. Everything else is kept: two words that do not overlap
  *                   are never merged for starting close together, and two different words that only touch
@@ -131,9 +132,11 @@ function addSeams(total, one) {
  *  were, at how many of them the word before the cut and the word after it have the same text (`repeats`: after a
  *  cut in a quiet both are kept, so a word said once may read twice there), and how many words the pieces after
  *  those cuts added (`words`; a word that took the place of the same sound before the cut is not counted again), and
- *  how many characters they added to the text (`chars`; a merge that took the longer text counts the difference),
- *  and how many times two words became one there (`merges`: only after a forced cut; with `repeats` and `chars` it
- *  shows both sides, a word said twice and a word heard twice and kept once; Cindy and Rea on PR #405).
+ *  how many characters they added to the text (`chars`; a merge that took the later word's text counts the
+ *  difference; never below 0 at a cut, QQ on PR #405), and how many times two words became one there (`merges`: only
+ *  after a forced cut, every merge, the ones that took the later word's text too; so a cut where two words became one
+ *  never reads as all zeros, even when `words` and `chars` are 0; with `repeats` and `chars` it shows both sides, a
+ *  word said twice and a word heard twice and kept once; Cindy, QQ and Rea on PR #405).
  *  `repeats` is only a lower bound: it misses the same sound heard as different text, half a word on each side and
  *  repeats that end up apart; `chars` is there for S3 to compare the old and the new transcripts.
  *  → {words, gaps, seams: {quiet: {cuts, repeats, words, chars, merges}, forced: {cuts, repeats, words, chars, merges}}}. */
@@ -149,6 +152,24 @@ function mergePieces(parts, opts = {}) {
     const a = String(p[0]), b = String(w[0]);
     return w[1] - p[2] <= o.eps && a !== "" && b !== "" && (a.includes(b) || b.includes(a));
   };
+  // The text a merged word keeps (QQ and Cindy on PR #405), in this order:
+  //   1. when one text contains the other (「真的」 and 「的」), the one that contains it;
+  //   2. else the one with more characters;
+  //   3. else the one that lasts longer;
+  //   4. else the earlier one, so a tie goes the same way every time.
+  // same() has already said the two are one sound, so the fuller text is kept. That leans toward more characters,
+  // and the extra ones may not have been said (「好」 on the left and 「好的」 on the right gives 「好的」). It is
+  // chosen because the other way is sure to lose a character: of two errors, the lighter one. It is not the more
+  // accurate text; what decides that is S3 listening to the sound against the transcript. (Taking the longer one
+  // first turned 「真的」 19.60-19.80 and 「的」 19.82-20.37 into 「的」: a character lost.)
+  // → true when the later word's text is kept.
+  const wins = (p, w) => {
+    const a = String(p[0]), b = String(w[0]);
+    if (a !== b && b.includes(a)) return true;
+    if (a !== b && a.includes(b)) return false;
+    if (chars(w) !== chars(p)) return chars(w) > chars(p);
+    return len(w) > len(p);
+  };
   const fit = (k) => { if (k > 0 && words[k - 1][2] > words[k][1]) words[k - 1][2] = Math.max(words[k - 1][1], words[k][1]); };
   parts.forEach((p, k) => {
     const first = k === 0, forced = !first && p.overlap > 0;
@@ -162,9 +183,9 @@ function mergePieces(parts, opts = {}) {
     for (const w of own) {
       if (!seam || !words.length) { words.push(w); fit(words.length - 1); seam = false; continue; }
       const k = words.length - 1, prev = cmp || (cmp = words[k].slice());
-      if (same(prev, w, forced)) {   // one sound: one word over both times, the longer one's text
+      if (same(prev, w, forced)) {   // one sound: one word over both times, with the text wins() picks
         const after = k < 1 || w[1] > words[k - 1][1];   // w may not start before the word ahead
-        const take = len(w) > len(prev) && after;
+        const take = after && wins(prev, w);
         words[k] = [take ? w[0] : words[k][0], after ? Math.min(words[k][1], w[1]) : words[k][1], Math.max(words[k][2], w[2])];
         fit(k); merged++;
         if (take) seam = false;
@@ -176,7 +197,8 @@ function mergePieces(parts, opts = {}) {
     if (!first) {
       const c = seams[forced ? "forced" : "quiet"];
       c.cuts++; c.words += words.length - before; c.merges += merged;
-      c.chars += words.slice(Math.max(0, before - 1)).reduce((n, w) => n + chars(w), 0) - lastChars;
+      // never below 0 (QQ on PR #405); with wins() a merge never shortens the text, so this only guards the count
+      c.chars += Math.max(0, words.slice(Math.max(0, before - 1)).reduce((n, w) => n + chars(w), 0) - lastChars);
       if (before > 0 && words.length > before && String(words[before - 1][0]) === String(words[before][0])) c.repeats++;
     }
     for (const g of p.gaps || []) {
