@@ -1491,6 +1491,15 @@ test("Pass 2 (#392): idempotencyKey requires explicit baseRevision (BASE_REVISIO
       assert.equal(mcpRes.result.isError, true, `MCP ${kind}/${subLabel}: ${JSON.stringify(mcpRes)}`);
       assert.equal(mcpRes.result.structuredContent.code, "BASE_REVISION_REQUIRED");
       assertNoPathLeak(`MCP-${kind}-${subLabel}`, mcpRes);
+
+      // Snake-case idempotency_key (accepted by dispatchTool) must also enforce BASE_REVISION_REQUIRED without touching disk or toolTasks
+      const mcpSnakeRes = await mcp.request("tools/call", {
+        name: "montclip_patch_project",
+        arguments: { idempotency_key: `${key}-snake`, ops: setNameOps, ...extra },
+      });
+      assert.equal(mcpSnakeRes.result.isError, true, `MCP snake ${kind}/${subLabel}: ${JSON.stringify(mcpSnakeRes)}`);
+      assert.equal(mcpSnakeRes.result.structuredContent.code, "BASE_REVISION_REQUIRED");
+      assertNoPathLeak(`MCP-snake-${kind}-${subLabel}`, mcpSnakeRes);
     }
 
     assert.equal(readProject(dir).revision, 0, `${kind}: revision must stay 0`);

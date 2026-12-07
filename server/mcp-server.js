@@ -1840,11 +1840,29 @@ async function dispatchTool(name, args, opts = {}) {
   if ((LONG_TOOLS.has(name) && (args.wait_ms != null || args.taskId)) || (args.idempotency_key && !(name === "montclip_patch_project" && args.dryRun === true))) {
     const { wait_ms, taskId, idempotency_key, ...input } = args;
     if (name === "montclip_patch_project" && !taskId) {
+      const hasSnakeKey = Object.hasOwn(args || {}, "idempotency_key") && idempotency_key !== undefined;
       const hasPublicKey = Object.hasOwn(input, "idempotencyKey") && input.idempotencyKey !== undefined;
+      if (hasSnakeKey && !hasPublicKey) {
+        try {
+          Idempotency.validateIdempotencyKey(idempotency_key);
+          Idempotency.requireIdempotentBaseRevision(input);
+        } catch (err) {
+          let cur = { revision: 0, clips: [] };
+          try { cur = readProject(); } catch {}
+          const { failure } = require("./patch-transaction");
+          if (err.code === "BASE_REVISION_REQUIRED") {
+            throw Object.assign(
+              new Error(JSON.stringify(sanitizeMcp(failure(cur, "BASE_REVISION_REQUIRED", err.message)))),
+              { code: "BASE_REVISION_REQUIRED" }
+            );
+          }
+          throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: err.code || "INVALID_IDEMPOTENCY_KEY", currentRevision: cur.revision || 0, failedOpIndex: null, message: err.message, snapshot: [] })));
+        }
+      }
       if (!hasPublicKey) {
         const current = readProject();
         const { checkBaseRevision, needsBaseRevision } = require("./patch-transaction");
-        checkBaseRevision(input, needsBaseRevision(current));
+        checkBaseRevision(input, needsBaseRevision(current) || hasSnakeKey);
       }
     }
     const projectId = o.project || taskProjects.activeId();
@@ -1997,9 +2015,10 @@ async function runTool(name, args, attempt = 0) {
       const { evaluatePatch, failure } = require("./patch-transaction");
       Idempotency.assertNoForbiddenFields(args);
       const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
-      if (hasKey) {
+      const hasSnakeKey = Object.hasOwn(args || {}, "idempotency_key") && args.idempotency_key !== undefined;
+      if (hasKey || hasSnakeKey) {
         try {
-          Idempotency.validateIdempotencyKey(args.idempotencyKey);
+          Idempotency.validateIdempotencyKey(hasKey ? args.idempotencyKey : args.idempotency_key);
           Idempotency.requireIdempotentBaseRevision(args);
         } catch (err) {
           let cur = { revision: 0, clips: [] };
