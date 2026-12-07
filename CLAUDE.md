@@ -849,10 +849,13 @@ A stretch of speech longer than 20.3 s is transcribed in pieces of at most 20 s,
 cut in the longest pause (about 0.2 s or more) 12 to 20 s into the piece
 (`server/asr-split.js`, #388). With no pause there it is cut at 20 s and both pieces
 read 0.3 s past the cut, so a piece is decoded for at most 20.6 s; at the seam a word
-heard on both sides is kept once, and a word only one side heard is kept. Speech that
-never pauses for 55 s is also cut there by the VAD itself, with no overlap. Every word
-keeps its time in the file. A transcript made before stays as it was until the file is
-transcribed again (`again:true`).
+heard on both sides is kept once, and a word only one side heard is kept; but two
+separate words there are kept as one, the longer of the two, if their times overlap,
+or if they are at most 30 ms apart and one's text is the same as or contains the
+other's. At a seam cut in a pause no words are merged, so a word there may appear
+twice. Speech that never pauses for 55 s is also cut there by the VAD itself, with no
+overlap. Every word keeps its time in the file. A transcript made before stays as it
+was until the file is transcribed again (`again:true`).
 
 The model hears Mandarin, with English words mixed in. Chinese words are single
 characters and read without spaces (`MontClipTranscribe.join`); English words keep
