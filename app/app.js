@@ -16788,8 +16788,9 @@ els.preview.addEventListener("pointercancel", endCanvasDrag);
 function drawClip(c, W, H, t, asMatte = false) {
   if (c.kind === "null") return;   // a null only carries a transform for its children
   if (+c.props.motionBlur > 0 && c.kind !== "adjust" && drawMotionBlurred(c, W, H, t, asMatte)) return;
-  drawClipCut(c, W, H, t, asMatte, false);
-  if (!asMatte) drawMotionSpec(c, W, H, t);   // a matte track only cuts; a graphic drawn into it would change the cut
+  const wasMatte = runtime.paintingMatte;
+  runtime.paintingMatte = asMatte;            // a matte track only cuts: the graphic must not enter it
+  try { drawClipCut(c, W, H, t, asMatte, false); } finally { runtime.paintingMatte = wasMatte; }
 }
 /* A clip may carry a declarative motion graphic in `props.motionSpec` (#400): data, never code, drawn over the
    clip's own picture on this same canvas. Because it hangs off drawClip, preview and export both get it through
@@ -16797,7 +16798,7 @@ function drawClip(c, W, H, t, asMatte = false) {
    (#395), once, never accumulated. This file keeps no tick constant of its own. */
 function drawMotionSpec(c, W, H, t) {
   const spec = c.props && c.props.motionSpec;
-  if (!spec) return;
+  if (!spec || runtime.paintingMatte) return;   // a graphic drawn into a matte would change what it cuts
   const M = self.MotionSchema, S = self.MontClipScenes;
   if (!M || !S) return;                     // the scripts are not loaded: nothing to draw, nothing to guess
   const r = M.drawLayer(ctx2d, spec, { nowTicks: S.toTicks(t), clipStartTicks: S.toTicks(c.start), W, H });
@@ -16840,8 +16841,10 @@ function drawMotionBlurred(c, W, H, t, asMatte) {
       smp.setTransform(1, 0, 0, 1, 0, 0); smp.globalAlpha = 1; smp.globalCompositeOperation = "source-over"; smp.filter = "none";
       smp.clearRect(0, 0, W, H);
       ctx2d = smp;
-      // the graphic is part of the clip, so it is blurred with it: drawn into each sample, not once at the end
-      try { drawClipCut(c, W, H, ts, asMatte, true); if (!asMatte) drawMotionSpec(c, W, H, ts); } finally { ctx2d = main; }
+      // the graphic is part of the picture, so it is sampled (and blurred) with it, not drawn once at the end
+      const wasMatte = runtime.paintingMatte;
+      runtime.paintingMatte = asMatte;
+      try { drawClipCut(c, W, H, ts, asMatte, true); } finally { runtime.paintingMatte = wasMatte; ctx2d = main; }
       // running average, exact in transparent areas too: acc = acc·(1−a) + sample·a with a = 1/(i+1).
       // (Adding every sample at 1/n instead rounds each 8-bit contribution and bands the result.)
       const a = 1 / (i + 1);
@@ -16951,6 +16954,7 @@ function drawClipPicture(c, W, H, t, layered) {
     ctx2d.filter = buildFilter(p);
     Motion.draw(ctx2d, shapeItemsAt(c, t), [+p.trimStart || 0, p.trimEnd == null ? 100 : +p.trimEnd, +p.trimOffset || 0]);
     ctx2d.filter = "none";
+    drawMotionSpec(c, W, H, t);
     ctx2d.restore();
     return { p, geom };
   }
@@ -16958,6 +16962,7 @@ function drawClipPicture(c, W, H, t, layered) {
     const b = layerBox(c, p, W, H, t);   // a path's box is usually off the origin (ox / oy)
     geom = noteMaskGeom(c, ctx2d.getTransform(), (b.ox || 0) - b.hw, (b.oy || 0) - b.hh, b.hw * 2, b.hh * 2);
     drawText(c, p, t - c.start);
+    drawMotionSpec(c, W, H, t);
     ctx2d.restore();
     return { p, geom };
   }
@@ -17030,6 +17035,7 @@ function drawClipPicture(c, W, H, t, layered) {
     }
     if (p.grain > 0) drawGrain(p.grain, -dw / 2, -dh / 2, dw, dh, t);
   }
+  drawMotionSpec(c, W, H, t);   // inside the clip's own transform, opacity and blend: the graphic is part of its picture
   ctx2d.restore();
   return { p, geom };
 }
