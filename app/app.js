@@ -2352,6 +2352,13 @@ function listenSSE() {
   es.addEventListener("transcript", (e) => onTranscriptEvent(e.data));
   es.addEventListener("asr", (e) => onAsrEvent(e.data));
   es.addEventListener("ui-command", (e) => onUiCommand(e.data));
+  es.addEventListener("ui-channel", (e) => {
+    try { runtime.uiChannelToken = JSON.parse(e.data).uiChannelToken || null; } catch { }
+  });
+  es.addEventListener("approval-required", (e) => {
+    try { showRuntimeApprovalCard(JSON.parse(e.data)); } catch { }
+  });
+  es.addEventListener("approval-settled", () => { closeRuntimeApprovalCard(); });
   // embedded in Cindy: this stream's own id, bound to the task by its one-time ticket (host-embed.js, MontClip-Cindy#18)
   es.addEventListener("conn", (e) => {
     try { runtime.sseConn = JSON.parse(e.data).conn; } catch { return; }
@@ -25975,6 +25982,50 @@ function agentReframeProgress(text){
  el.querySelector('[data-rf-progress]').textContent=text;
 }
 function agentReframeDone(){if(agentReframeRun.el){agentReframeRun.el.remove();agentReframeRun.el=null;}}
+let runtimeApprovalEl=null;
+function closeRuntimeApprovalCard(){if(runtimeApprovalEl){runtimeApprovalEl.remove();runtimeApprovalEl=null;}}
+function showRuntimeApprovalCard(info){
+ if(EXPORT_WORKER||!info||typeof info.targetDigest!=='string'||!info.card)return;
+ closeRuntimeApprovalCard();
+ const lang=mcView.get().language==='en'?'en':'zh-CN';
+ const card=info.card[lang]||info.card['zh-CN'];
+ if(!card)return;
+ const dlg=document.createElement('dialog');
+ dlg.className='agent-approval runtime-batch-approval';
+ dlg.setAttribute('data-runtime-approval','');
+ const h3=document.createElement('h3');h3.textContent=card.title||'';dlg.append(h3);
+ for(const line of [card.summary,card.scopeLine,card.undoLine,card.restartLine]){
+  if(!line)continue;
+  const p=document.createElement('p');p.textContent=line;dlg.append(p);
+ }
+ const row=document.createElement('div');row.className='tr-row';
+ const denyBtn=document.createElement('button');denyBtn.type='button';denyBtn.className='btn';denyBtn.textContent=card.denyLabel||uiText('own.ap-deny');
+ const okBtn=document.createElement('button');okBtn.type='button';okBtn.className='btn primary';okBtn.textContent=card.approveLabel||uiText('own.ap-once');
+ const sendDecision=async(decision)=>{
+  denyBtn.disabled=true;okBtn.disabled=true;
+  try{
+   const headers={'Content-Type':'application/json'};
+   if(runtime.uiChannelToken)headers['X-MontClip-Ui-Channel']=runtime.uiChannelToken;
+   const r=await fetch('/api/approval',{method:'POST',headers,body:JSON.stringify({
+    targetDigest:info.targetDigest,
+    projectId:info.projectId,
+    sequenceId:info.sequenceId,
+    baseRevision:info.baseRevision,
+    ...(info.turnId?{turnId:info.turnId}:{}),
+    decision,
+   })});
+   closeRuntimeApprovalCard();
+   if(!r.ok){toast(uiText('own.rt-ap-stale'));return;}
+   toast(uiText(decision==='approve'?'own.rt-ap-approved':'own.rt-ap-denied'));
+  }catch{closeRuntimeApprovalCard();toast(uiText('own.rt-ap-stale'));}
+ };
+ denyBtn.addEventListener('click',()=>void sendDecision('deny'));
+ okBtn.addEventListener('click',()=>void sendDecision('approve'));
+ dlg.addEventListener('cancel',(e)=>{e.preventDefault();void sendDecision('deny');});
+ row.append(denyBtn,okBtn);dlg.append(row);
+ document.body.append(dlg);dlg.show();denyBtn.focus();
+ runtimeApprovalEl=dlg;
+}
 /** Read the footage, then make and open the copy. → {ok:true, sequence, name} | {ok:false, code}. */
 async function runAgentReframe(aspect,{eventId=null,token=null}={}){
  if(state.exporting||state.gesture||reframeRun.busy||agentReframeRun.busy)return {ok:false,code:'BUSY'};

@@ -87,6 +87,17 @@ function requireIdempotentBaseRevision(args) {
   }
 }
 
+function stripApprovalCarriers(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(stripApprovalCarriers);
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === "approval" || k === "approvalTicket") continue;
+    out[k] = stripApprovalCarriers(v);
+  }
+  return out;
+}
+
 function patchRequestDigest(args, { required = false } = {}) {
   assertNoForbiddenFields(args);
   if (!args || typeof args !== "object" || Array.isArray(args)) {
@@ -102,13 +113,18 @@ function patchRequestDigest(args, { required = false } = {}) {
   if (!Array.isArray(args.ops) || !args.ops.length) {
     throw Object.assign(new Error("ops must be a non-empty array"), { code: "INVALID_PATCH", status: 409 });
   }
+  if (args.turnId != null && (typeof args.turnId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(args.turnId))) {
+    throw Object.assign(new Error("turnId must be 1–128 letters, digits, _, ., : or -"), { code: "INVALID_PATCH", status: 400 });
+  }
   const normalized = {
     hasBaseRevision,
     baseRevision: hasBaseRevision ? baseRevision : null,
     sequenceId: Object.hasOwn(args, "sequenceId") ? args.sequenceId : null,
     ...(args.batchId != null ? { batchId: args.batchId } : {}),
+    ...(args.turnId != null ? { turnId: args.turnId } : {}),
+    ...(args.confirmed !== undefined ? { confirmed: args.confirmed } : {}),
     force: args.force === true,
-    ops: args.ops,
+    ops: stripApprovalCarriers(args.ops),
   };
   return { digest: sha256Hex(canonicalJSON(normalized)), hasBaseRevision, baseRevision };
 }
@@ -172,7 +188,7 @@ function sanitizeReceipt(value, options = {}) {
     if (v === null || v === undefined) return v;
     if (typeof v === "string") {
       if (/^data:image\//i.test(v)) return v;
-      if (key === "idempotencyKey" || key === "id" || key === "jobId" || key === "projectId" || key === "sequenceId" || key === "code" || key === "digest" || key === "sha256" || key === "scopeKey" || key === "surface") {
+      if (key === "idempotencyKey" || key === "id" || key === "jobId" || key === "projectId" || key === "sequenceId" || key === "code" || key === "digest" || key === "targetDigest" || key === "actionKind" || key === "turnId" || key === "sha256" || key === "scopeKey" || key === "surface") {
         return v;
       }
       return scrubText(v, options);
