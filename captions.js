@@ -258,9 +258,11 @@
     let out = "";
     for (let k = from; k <= to; k++) {
       const tok = tokens[k];
-      if (!tok || !tok.text) continue;
-      if (k > from && out && (tok.spaceBefore || needsSpaceBetween(out, tok.text))) out += " ";
-      out += tok.text;
+      const txt = tok ? String((tok.text ?? tok.w) ?? "") : "";
+      if (!txt) continue;
+      const addSpace = typeof tok.spaceBefore === "boolean" ? tok.spaceBefore : needsSpaceBetween(out, txt);
+      if (k > from && out && addSpace) out += " ";
+      out += txt;
     }
     return out;
   }
@@ -268,11 +270,13 @@
   function expandWrapTokens(tokens, maxW) {
     const expanded = [];
     for (const tok of tokens) {
-      if (weightedWidth(tok.text) <= maxW + 1e-9) {
-        expanded.push(tok);
+      const tokText = String((tok && (tok.text ?? tok.w)) ?? "");
+      if (!tokText) continue;
+      if (weightedWidth(tokText) <= maxW + 1e-9) {
+        expanded.push(tok.w != null && tok.text != null ? tok : { ...tok, text: tokText, w: tokText });
         continue;
       }
-      const pieces = splitOversizedToken(tok.text, maxW);
+      const pieces = splitOversizedToken(tokText, maxW);
       const totalCp = Math.max(1, pieces.reduce((n, p) => n + codePoints(p).length, 0));
       let consumed = 0;
       pieces.forEach((piece, idx) => {
@@ -283,9 +287,10 @@
         const e = hasTime ? (idx === pieces.length - 1 ? r4(tok.e) : r4(tok.s + (tok.e - tok.s) * (nextConsumed / totalCp))) : undefined;
         expanded.push({
           text: piece,
-          spaceBefore: idx === 0 ? !!tok.spaceBefore : false,
+          w: piece,
+          spaceBefore: idx === 0 ? tok.spaceBefore : false,
           pauseBefore: idx === 0 ? tok.pauseBefore || 0 : 0,
-          ...(hasTime ? { w: piece, s, e } : {}),
+          ...(hasTime ? { s, e } : {}),
         });
         consumed = nextConsumed;
       });
@@ -356,9 +361,12 @@
           if (seg.space) { spaceBefore = true; return; }
           toks.push({
             text: seg.text,
-            spaceBefore: si === 0 ? (toks.length > 0 && needsSpaceBetween(toks[toks.length - 1].text, seg.text)) : spaceBefore,
+            w: seg.text,
+            spaceBefore: si === 0
+              ? (toks.length > 0 && (w && typeof w === "object" && typeof w.spaceBefore === "boolean" ? w.spaceBefore : needsSpaceBetween(toks[toks.length - 1].text, seg.text)))
+              : spaceBefore,
             pauseBefore: si === 0 ? pauseBefore : 0,
-            ...(num(s) && num(e) ? { w: seg.text, s, e } : {}),
+            ...(num(s) && num(e) ? { s, e } : {}),
           });
           spaceBefore = false;
         });
@@ -386,14 +394,19 @@
 
   /** Wrap timed cue tokens into <= lines lines, each <= maxW, honoring Priority ①/② and balance. */
   function wrapWeightedWords(wordObjs, maxW, lines, gap) {
-    const toks = wordObjs.map((x, i) => ({
-      text: x.w,
-      w: x.w,
-      s: x.s,
-      e: x.e,
-      spaceBefore: i > 0 && needsSpaceBetween(wordObjs[i - 1].w, x.w),
-      pauseBefore: i > 0 && num(x.s) && num(wordObjs[i - 1].e) ? Math.max(0, x.s - wordObjs[i - 1].e) : 0,
-    }));
+    const wordText = (x) => String((x && (x.w ?? x.text)) ?? "");
+    const toks = wordObjs.map((x, i) => {
+      const txt = wordText(x);
+      return {
+        text: txt,
+        w: txt,
+        s: x.s,
+        e: x.e,
+        spaceBefore: i > 0 && (typeof x.spaceBefore === "boolean" ? x.spaceBefore : needsSpaceBetween(wordText(wordObjs[i - 1]), txt)),
+        pauseBefore: i > 0 && num(x.s) && num(wordObjs[i - 1].e) ? Math.max(0, x.s - wordObjs[i - 1].e) : (x.pauseBefore || 0),
+      };
+    }).filter((x) => x.text);
+    if (!toks.length) return [];
     const full = joinSpan(toks, 0, toks.length - 1);
     if (weightedWidth(full) <= maxW + 1e-9) return [toks];
     if (lines === 2 && toks.length >= 2) {
@@ -424,9 +437,17 @@
       const o = charsOrOpts || {};
       const maxW = validateMaxWeightedWidth(o.maxWeightedWidth);
       const maxLines = o.lines > 0 ? o.lines : lines || 2;
-      const objs = (words || []).map((w) => ({ w: String(wordOf(w) ?? "") })).filter((x) => x.w);
+      const objs = (words || []).map((w) => ({
+        w: String(wordOf(w) ?? ""),
+        spaceBefore: w && typeof w === "object" && typeof w.spaceBefore === "boolean" ? w.spaceBefore : undefined,
+      })).filter((x) => x.w);
       const expanded = expandWrapTokens(
-        objs.map((x, i) => ({ text: x.w, w: x.w, spaceBefore: i > 0 && needsSpaceBetween(objs[i - 1].w, x.w), pauseBefore: 0 })),
+        objs.map((x, i) => ({
+          text: x.w,
+          w: x.w,
+          spaceBefore: i > 0 && (typeof x.spaceBefore === "boolean" ? x.spaceBefore : needsSpaceBetween(objs[i - 1].w, x.w)),
+          pauseBefore: 0,
+        })),
         maxW
       );
       return wrapWeightedWords(expanded, maxW, maxLines, 0.6).map((g) => g.map((x) => x.text));
@@ -551,7 +572,8 @@
       const maxLines = o.lines > 0 ? o.lines : lines || 2;
       return (list || []).map((c) => {
         const flat = String(c.text == null ? "" : c.text).replace(/\s*\n\s*/g, (m, off, s) => {
-          const left = sliceByCodePoints(s, 0, [...s.slice(0, off)].length);
+          if (/[ \t]/.test(m)) return " ";
+          const left = s.slice(0, off);
           const right = s.slice(off + m.length);
           return needsSpaceBetween(left, right) ? " " : "";
         });

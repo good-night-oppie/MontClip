@@ -409,3 +409,125 @@ test("V3: editing caption text without new words clears stale words/wordTimes ac
   assert.equal(savedDirty.props.wordTimes, undefined);
   assert.equal(savedDirty.props.textAnim, "none");
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// V4a: Oversized single tokens (> 18.0 weighted width) in wrap / fit / breakLines
+//      never drop to null / undefined / empty string (VV #433 review item 1)
+// ═══════════════════════════════════════════════════════════════════════════
+test("V4a (#398): oversized URLs, build IDs and unbroken words keep 100% of characters in wrap() and SRT/VTT fit()", () => {
+  const wrapped = C.wrap(
+    ["访问", "https://github.com/good-night-oppie/MontClip", "看看效果"],
+    { maxWeightedWidth: 18, lines: 2 }
+  );
+  assert.ok(wrapped.length >= 2, `expected multi-line wrap, got ${JSON.stringify(wrapped)}`);
+  for (const line of wrapped) {
+    assert.ok(Array.isArray(line) && line.length > 0);
+    for (const tok of line) {
+      assert.equal(typeof tok, "string", `wrap() emitted non-string token: ${JSON.stringify(wrapped)}`);
+      assert.ok(tok.length > 0, `wrap() emitted empty token: ${JSON.stringify(wrapped)}`);
+    }
+  }
+  assert.equal(
+    wrapped.flat().join(""),
+    "访问https://github.com/good-night-oppie/MontClip看看效果"
+  );
+
+  const rawTexts = [
+    "访问 https://github.com/good-night-oppie/MontClip 看看效果",
+    "https://github.com/good-night-oppie/MontClip/releases/tag/v1.18.0",
+    "MONTCLIP-2026-12-07-RELEASE-CANDIDATE-BUILD-1234567890 已发布",
+    "averylongsingleenglishwordwithoutanyspacesatallhere 已经上线",
+  ];
+  const srt = rawTexts
+    .map((txt, idx) => `${idx + 1}\n00:00:0${idx},000 --> 00:00:0${idx + 1},000\n${txt}\n`)
+    .join("\n");
+  const fitted = C.fit(C.parse(srt));
+  assert.equal(fitted.length, rawTexts.length);
+
+  fitted.forEach((cue, idx) => {
+    assert.ok(cue.text.length > 0, `cue ${idx + 1} became empty`);
+    assertNoLoneSurrogates(cue.text, `fitted oversized cue ${idx + 1}`);
+    assert.equal(
+      cue.text.replace(/\s+/g, ""),
+      rawTexts[idx].replace(/\s+/g, ""),
+      `cue ${idx + 1} dropped characters: ${JSON.stringify(cue.text)}`
+    );
+    for (const ln of cue.text.split("\n")) {
+      assert.ok(ln.length > 0);
+      assert.ok(
+        C.weightedWidth(ln) <= 18.0,
+        `line "${ln}" weightedWidth=${C.weightedWidth(ln)} > 18.0`
+      );
+    }
+  });
+  assert.equal(
+    fitted[0].text,
+    "访问\nhttps://github.com/good-night-oppie/\nMontClip 看看效果"
+  );
+  assert.equal(
+    fitted[1].text,
+    "https://github.com/good-night-oppie/\nMontClip/releases/tag/v1.18.0"
+  );
+  assert.equal(
+    fitted[2].text,
+    "MONTCLIP-2026-12-07-RELEASE-CANDIDAT\nE-BUILD-1234567890 已发布"
+  );
+
+  const bl = C.breakLines(["访问", "https://github.com/good-night-oppie/MontClip", "看看效果"]);
+  assert.equal(bl.join("").replace(/\s+/g, ""), "访问https://github.com/good-night-oppie/MontClip看看效果");
+  for (const ln of bl) assert.ok(C.weightedWidth(ln) <= 18.0);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// V4b: Explicit CJK–ASCII spaces are preserved on SRT/VTT import while
+//      spaceless CJK–ASCII and ASR cues() stay tight (VV #433 review item 2)
+// ═══════════════════════════════════════════════════════════════════════════
+test("V4b (#398): fit(parse(srt)) preserves author CJK-ASCII spaces without adding spaces to spaceless text or ASR cues()", () => {
+  const spacedSrt = [
+    "1",
+    "00:00:00,000 --> 00:00:03,000",
+    "全新的 MontClip 编辑器在 2026-12-07 发布了新版本，大家快来看",
+    "",
+    "2",
+    "00:00:03,200 --> 00:00:06,000",
+    "欢迎使用 MontClip 1.18 版本，",
+    "支持 SRT 与 WebVTT 字幕",
+    "",
+  ].join("\n");
+  const fittedSpaced = C.fit(C.parse(spacedSrt));
+  assert.equal(
+    fittedSpaced[0].text,
+    "全新的 MontClip 编辑器在 2026-12-07\n发布了新版本，大家快来看"
+  );
+  assert.equal(
+    fittedSpaced[1].text,
+    "欢迎使用 MontClip 1.18 版本，\n支持 SRT 与 WebVTT 字幕"
+  );
+  assert.deepEqual(
+    C.breakLines("全新的 MontClip 编辑器在 2026-12-07 发布了新版本，大家快来看"),
+    ["全新的 MontClip 编辑器在 2026-12-07", "发布了新版本，大家快来看"]
+  );
+  for (const cue of fittedSpaced) {
+    for (const ln of cue.text.split("\n")) {
+      assert.equal(ln, ln.trim(), `unexpected leading/trailing space in "${ln}"`);
+      assert.ok(C.weightedWidth(ln) <= 18.0, `line "${ln}" weightedWidth=${C.weightedWidth(ln)} > 18.0`);
+    }
+  }
+  assert.ok(C.toSRT(fittedSpaced).includes("全新的 MontClip 编辑器在 2026-12-07\n发布了新版本，大家快来看"));
+
+  // Control 1: Spaceless CJK-ASCII text must NOT gain spaces
+  const tightSrt = "1\n00:00:00,000 --> 00:00:03,000\n全新的MontClip编辑器在2026-12-07发布了新版本\n";
+  const fittedTight = C.fit(C.parse(tightSrt));
+  assert.ok(!fittedTight[0].text.includes(" "), `unexpected space inserted: ${JSON.stringify(fittedTight[0].text)}`);
+  assert.equal(fittedTight[0].text.replace(/\n/g, ""), "全新的MontClip编辑器在2026-12-07发布了新版本");
+
+  // Control 2: ASR word stream cues() keeps tight CJK-ASCII and spaced ASCII-number
+  const asrCues = C.cues([
+    { w: "今天", s: 0.0, e: 0.4 },
+    { w: "iPhone", s: 0.4, e: 0.8 },
+    { w: "16", s: 0.8, e: 1.1 },
+    { w: "发布了", s: 1.1, e: 1.6 },
+  ]);
+  assert.equal(asrCues.length, 1);
+  assert.equal(asrCues[0].text, "今天iPhone 16发布了");
+});
