@@ -31,15 +31,16 @@
                      place to cut; 0.12 to 0.18 s pauses are not. The VAD already cut every pause of 0.5 s.
      overlap  0.3 s  each side of a forced cut: one Mandarin syllable is about 0.2 to 0.25 s. Also the shortest
                      last piece, so the longest decode stays 20.6 s.
-     seam    0.15 s  two words at a seam are the same sound when their starts are this close: under one syllable
-                     (two different syllables start 0.2 s or more apart), over how far two decodes of the same
-                     syllable put its start apart.
+     seam    0.15 s  two words at a seam that share time are the same sound when their starts are this close:
+                     under one syllable (two different syllables start 0.2 s or more apart).
+     jitter  0.08 s  two words at a seam are the same sound when their starts are this close, whatever else: well
+                     under a syllable (0.2 to 0.25 s), over how far two decodes of one syllable put its start apart.
    Plain arithmetic over the samples already in memory: no model, no new dependency, nothing downloaded or sent.
    The same samples always give the same pieces. */
 "use strict";
 const { rmsEnvelope, WIN } = require("../ducking");
 
-const SPLIT = Object.freeze({ target: 20, search: 8, floor: -40, drop: 20, minQuiet: 0.1, overlap: 0.3, hop: 0.01, seam: 0.15 });
+const SPLIT = Object.freeze({ target: 20, search: 8, floor: -40, drop: 20, minQuiet: 0.1, overlap: 0.3, hop: 0.01, seam: 0.15, jitter: 0.08 });
 
 /** Where to cut one stretch of speech. → [{from, to, keepFrom, keepTo, cut}] in sample indices: decode samples
  *  [from, to), keep the words that start in [keepFrom, keepTo); cut says how the piece ends: "quiet", "forced", or
@@ -94,11 +95,14 @@ const r3 = (x) => Math.round(x * 1000) / 1000 || 0;
  *                   words starting up to `seam` s before the cut. The earlier piece keeps the words starting before
  *                   the cut.
  *    nothing twice  the later piece's first words are checked against the earlier piece's last word, and are the
- *                   same sound when the starts are within `seam` s, or the two share at least half of the shorter
- *                   word's time, or the text is the same (or one ends the other) with the starts within `overlap` s
- *                   and the later starting at most `seam` s after the earlier ends. Time decides; the text only
- *                   widens the window. Of the two, the longer is kept. A later word starting no later than the
- *                   earlier one that is not the same sound is the earlier piece's to say, and is dropped.
+ *                   same sound when the starts are within `jitter` s (two decodes of one syllable); or when the two
+ *                   share time and either their starts are within `seam` s or they share at least half of the
+ *                   shorter word; or when the text is the same (or one ends the other) with the starts within
+ *                   `overlap` s and the later starting at most `seam` s after the earlier ends. Two different words
+ *                   that only touch, starts a syllable apart (「我」 19.85-20.0, 「们」 20.0-20.15), are two words. Time
+ *                   decides; the text only widens the window. Of the two, the longer is kept. A later word starting
+ *                   no later than the earlier one that is not the same sound is the earlier piece's to say, and is
+ *                   dropped.
  *  Then no word ends after the next one starts. A gap {start, end, reason} is clipped to its piece's kept range.
  *  → {words, gaps}. */
 function mergePieces(parts, opts = {}) {
@@ -106,9 +110,10 @@ function mergePieces(parts, opts = {}) {
   const words = [], gaps = [];
   const len = (w) => w[2] - w[1];
   const same = (p, w) => {
-    if (Math.abs(w[1] - p[1]) <= o.seam) return true;
+    const apart = Math.abs(w[1] - p[1]);
+    if (apart <= o.jitter) return true;
     const shared = Math.min(p[2], w[2]) - Math.max(p[1], w[1]);
-    if (shared > 0 && shared >= 0.5 * Math.min(len(p), len(w))) return true;
+    if (shared > 0 && (apart <= o.seam || shared >= 0.5 * Math.min(len(p), len(w)))) return true;
     const a = String(p[0]), b = String(w[0]);
     return (a === b || a.endsWith(b) || b.startsWith(a)) && w[1] - p[1] <= o.overlap && w[1] <= p[2] + o.seam;
   };
