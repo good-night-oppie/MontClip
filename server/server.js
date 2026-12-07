@@ -1505,7 +1505,10 @@ async function handleRequest(req, res) {
       const args = JSON.parse((await readBody(req)).toString("utf8"));
       Idempotency.assertNoForbiddenFields(args);
       const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
-      if (hasKey) Idempotency.validateIdempotencyKey(args.idempotencyKey);
+      if (hasKey) {
+        Idempotency.validateIdempotencyKey(args.idempotencyKey);
+        Idempotency.requireIdempotentBaseRevision(args);
+      }
       if (Object.hasOwn(args || {}, "dryRun") && typeof args.dryRun !== "boolean") {
         sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", message: "dryRun must be boolean" });
         return;
@@ -1523,9 +1526,13 @@ async function handleRequest(req, res) {
       let digestInfo = null;
       if (scope) {
         const existing = idempotency.get(scope);
-        const required = existing ? existing.hasBaseRevision : needsBaseRevision(current);
-        try { digestInfo = Idempotency.patchRequestDigest(args, { required }); }
+        try { digestInfo = Idempotency.patchRequestDigest(args, { required: true }); }
         catch (err) {
+          if (err.code === "BASE_REVISION_REQUIRED") {
+            const fail = failure(current, "BASE_REVISION_REQUIRED", err.message);
+            sendJSON(res, 400, sanitizeHttp({ ...fail, error: fail.message }));
+            return;
+          }
           const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
           sendJSON(res, 409, sanitizeHttp(failure(current, c, err.message)));
           return;
@@ -1605,7 +1612,13 @@ async function handleRequest(req, res) {
         } catch (err) {
           let errStatus = 400;
           let errBody = { ok: false, code: "INVALID_PATCH", message: "Unable to apply project patch" };
-          if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
+          if (err && err.code === "BASE_REVISION_REQUIRED") {
+            let cur = { revision: 0, clips: [] };
+            try { cur = readCurrent(); } catch {}
+            const fail = failure(cur, "BASE_REVISION_REQUIRED", err.message);
+            errStatus = 400;
+            errBody = sanitizeHttp({ ...fail, error: fail.message });
+          } else if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
             errStatus = err.status || 400;
             errBody = sanitizeHttp({ ok: false, code: err.code, message: err.message });
           } else if (err && (err.code === "WRITER_BUSY" || err.message === "CONFLICT: another writer is saving this project")) {
@@ -1629,7 +1642,12 @@ async function handleRequest(req, res) {
         sendJSON(res, out.status, out.body);
       }
     } catch (err) {
-      if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
+      if (err && err.code === "BASE_REVISION_REQUIRED") {
+        let cur = { revision: 0, clips: [] };
+        try { cur = readCurrent(); } catch {}
+        const fail = failure(cur, "BASE_REVISION_REQUIRED", err.message);
+        sendJSON(res, 400, sanitizeHttp({ ...fail, error: fail.message }));
+      } else if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
         sendJSON(res, err.status || 400, sanitizeHttp({ ok: false, code: err.code, message: err.message }));
       } else if (err && (err.code === "WRITER_BUSY" || err.message === "CONFLICT: another writer is saving this project")) {
         let cur = { revision: 0, clips: [] };
@@ -1647,8 +1665,8 @@ async function handleRequest(req, res) {
   }
   if (p === "/api/project" && req.method === "PUT") {
     const mapPutException = (e) => {
-      if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY")) {
-        return { status: e.status || 400, body: sanitizeHttp({ ok: false, code: e.code, error: e.message }) };
+      if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY" || e.code === "BASE_REVISION_REQUIRED")) {
+        return { status: e.status || 400, body: sanitizeHttp({ ok: false, code: e.code, error: e.message, message: e.message }) };
       }
       if (e && e.code === "STALE_PLAN") {
         return { status: 409, body: sanitizeHttp({ ok: false, status: 409, code: "STALE_PLAN", error: e.userMessage, message: e.userMessage, userMessage: e.userMessage, messages: e.messages }) };
@@ -1680,11 +1698,30 @@ async function handleRequest(req, res) {
       let baseRevision = null;
       if (rawBase !== undefined && rawBase !== null) {
         const parsed = typeof rawBase === "string" && /^\d+$/.test(rawBase.trim()) ? Number(rawBase.trim()) : rawBase;
-        if (!Number.isSafeInteger(parsed) || parsed < 0) { sendJSON(res, 400, { error: "baseRevision must be a non-negative integer" }); return; }
+        if (!Number.isSafeInteger(parsed) || parsed < 0) {
+          if (hasPutKey && Array.isArray(data.ops) && !Array.isArray(data.clips)) {
+            sendJSON(res, 400, sanitizeHttp({ ok: false, code: "INVALID_BASE_REVISION", error: "baseRevision must be a non-negative integer", message: "baseRevision must be a non-negative integer" }));
+            return;
+          }
+          sendJSON(res, 400, { error: "baseRevision must be a non-negative integer" });
+          return;
+        }
         baseRevision = parsed;
       }
       // Patch payload ({ops, baseRevision?, batchId?}) routed through shared evaluatePatch transaction gate
       if (Array.isArray(data.ops) && !Array.isArray(data.clips)) {
+        const { failure } = require("./patch-transaction");
+        let cur = { revision: 0, media: [], clips: [] };
+        try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
+        if (hasPutKey) {
+          const baseArg = rawBase !== undefined ? { baseRevision: baseRevision !== null ? baseRevision : rawBase } : {};
+          try { Idempotency.requireIdempotentBaseRevision(baseArg); }
+          catch (err) {
+            const fail = failure(cur, "BASE_REVISION_REQUIRED", err.message, null, lang);
+            sendJSON(res, 400, sanitizeHttp({ ...fail, error: fail.message }));
+            return;
+          }
+        }
         if (Object.hasOwn(data, "dryRun") && typeof data.dryRun !== "boolean") {
           sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", error: "dryRun must be boolean", message: "dryRun must be boolean" });
           return;
@@ -1693,8 +1730,6 @@ async function handleRequest(req, res) {
           sendJSON(res, 400, { error: "batchId must be 1–128 letters, digits, _, ., : or -" });
           return;
         }
-        let cur = { revision: 0, media: [], clips: [] };
-        try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
         const open = projects.peekActive();
         if (meant && meant !== "?" && meant !== open) {
           sendJSON(res, 409, { ok: false, code: "PROJECT_CHANGED", error: "another project is open now", revision: cur.revision || 0, project: open });
@@ -1706,18 +1741,18 @@ async function handleRequest(req, res) {
           language: lang,
           ...(rawBase !== undefined ? { baseRevision: baseRevision !== null ? baseRevision : rawBase } : {}),
         };
-        const { needsBaseRevision, failure } = require("./patch-transaction");
         const sequenceId = require("../sequences").activeId(cur) || "default";
         const putOpsScope = hasPutKey && !patchArgs.dryRun
-          ? { projectId: open || "default", sequenceId, surface: "http:PUT:/api/project/ops", idempotencyKey: rawData.idempotencyKey }
+          ? { projectId: open || projects.activeId() || "default", sequenceId, surface: "http:PUT:/api/project/ops", idempotencyKey: rawData.idempotencyKey }
           : null;
         let digestInfo = null;
         if (putOpsScope) {
           const existing = idempotency.get(putOpsScope);
-          const required = existing ? existing.hasBaseRevision : needsBaseRevision(cur);
-          try { digestInfo = Idempotency.patchRequestDigest(patchArgs, { required }); }
+          try { digestInfo = Idempotency.patchRequestDigest(patchArgs, { required: true }); }
           catch (err) {
-            const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
+            const c = err.code === "BASE_REVISION_REQUIRED"
+              ? "BASE_REVISION_REQUIRED"
+              : err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
             const fail = failure(cur, c, err.message, null, lang);
             sendJSON(res, 400, sanitizeHttp({ ...fail, error: fail.message }));
             return;
