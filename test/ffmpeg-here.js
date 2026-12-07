@@ -34,14 +34,19 @@ function has(program = "ffmpeg") {
   return r.status === 0;
 }
 
-/** True only when ffmpeg refused *because this build does not have that encoder*: the expected exit code AND its
- *  own words naming the encoder as unknown / unselectable. Anything else — a permission error, a missing file,
- *  a crash — is not a reason to skip a sample and must reach the runner. */
-function isMissingEncoder(status, stderr) {
-  if (!status) return false;   // a zero/absent status is not a failure; the exact code differs between builds (1, 8, …)
-  const words = String(stderr || "");
-  return /Unknown encoder|Encoder not found|Error selecting an encoder|not supported by this build|Unrecognized option/i.test(words)
-    && /encoder/i.test(words);
+/** The encoder names in `ffmpeg -encoders` output (V……/A……/S…… lines). Pure: the text in, the names out. */
+function parseEncoders(text) {
+  // " V....D libx264  …": one capability letter, five capability chars, then the name
+  return new Set([...String(text || "").matchAll(/^\s*[VAS][.A-Z]{5}\s+(\S+)/gm)].map((m) => m[1]));
 }
 
-module.exports = { bin, has, isMissingEncoder };
+/** What this ffmpeg can encode, asked directly. A test that needs libx265 asks this instead of running ffmpeg and
+ *  reading why it failed: error text is a moving target ("Unknown encoder", "Unrecognized option 'x265-params'"),
+ *  and a list is not. A load/run failure here throws — it is never a reason to skip. */
+function encoders() {
+  const { execFileSync } = require("node:child_process");
+  const out = execFileSync(bin("ffmpeg"), ["-hide_banner", "-encoders"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return parseEncoders(out);
+}
+
+module.exports = { bin, has, parseEncoders, encoders };
