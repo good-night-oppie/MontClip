@@ -55,9 +55,13 @@
   }
 
   /** Chinese and Japanese script, and full-width punctuation: written without spaces. */
-  const TIGHT = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/;
+  const TIGHT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
   /** The space between two words as read: " ", or "" next to Chinese (or Japanese) script or punctuation. */
-  const gap = (a, b) => (a && b && !TIGHT.test(String(a).slice(-1)) && !TIGHT.test(String(b)[0]) ? " " : "");
+  const gap = (a, b) => {
+    if (!a || !b) return "";
+    const acp = Array.from(String(a)), bcp = Array.from(String(b));
+    return acp.length && bcp.length && !TIGHT.test(acp[acp.length - 1]) && !TIGHT.test(bcp[0]) ? " " : "";
+  };
   /** Words read as text: a space between two words, except next to Chinese (or Japanese) script or punctuation. */
   function join(list) {
     let out = "";
@@ -81,7 +85,7 @@
     let prev = 0;
     for (const w of doc.words) {
       if (!Array.isArray(w) || typeof w[0] !== "string" || !num(w[1]) || !num(w[2])) throw new Error("each word must be [text, start, end]");
-      const t = w[0].trim().slice(0, MAX_WORD);
+      const t = Array.from(w[0].trim()).slice(0, MAX_WORD).join("");
       if (!t) continue;
       let s = Math.max(0, w[1], prev), e = Math.max(s, w[2]);
       if (duration != null) { s = Math.min(s, duration); e = Math.min(e, duration); }

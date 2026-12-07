@@ -477,6 +477,13 @@
             throw new Error(`addClip: unknown mediaId ${c.mediaId}`);
           if (!NO_MEDIA.includes(c.kind)) cutRefused("addClip", proj.media.find((m) => m.id === c.mediaId));
           if (NO_MEDIA.includes(c.kind)) c.mediaId = null;
+          if (c.kind === "text" && (c.words !== undefined || (c.props && (c.props.words !== undefined || c.props.wordTimes !== undefined)))) {
+            const hasExplicit = c.words !== undefined || (c.props && c.props.words !== undefined);
+            Captions.reconcileClipWords(c, undefined, {
+              ...(c.words !== undefined ? { words: c.words } : {}),
+              props: { ...(c.props || {}), ...(hasExplicit ? {} : {}) },
+            });
+          }
           checkMasks(c, "addClip");
           checkShapes(c, "addClip");
           checkParent(c, "addClip");
@@ -497,7 +504,7 @@
             refuseLocked("updateClip", lockReason(c), {});
             if (!op.set || typeof op.set !== "object" || Array.isArray(op.set)) throw new Error("updateClip needs set");
             const fields = ["kind", "mediaId", "track", "start", "duration", "in", "props", "keyframes", "grade",
-              "compId", "parent", "transitionIn", "transitionOut", "locked", "disabled", "name", "linkGroup", "unlinked", "fx", "fxKeys"];
+              "compId", "parent", "transitionIn", "transitionOut", "locked", "disabled", "name", "linkGroup", "unlinked", "fx", "fxKeys", "words", "text"];
             for (const key of Object.keys(op.set)) if (!fields.includes(key)) throw new Error("updateClip: unknown field " + key);
             if (Object.hasOwn(op.set, "mediaId") && op.set.mediaId !== null && !proj.media.some(m => m.id === op.set.mediaId))
               throw new Error("updateClip: unknown mediaId");
@@ -518,7 +525,16 @@
           // swap, including old agent documents with no stored linkGroup.
           if (c.kind === "video" && op.set?.mediaId && op.set.mediaId !== c.mediaId)
             EditOps.forDoc(proj).relinkClips();
+          const prevText = c.props && typeof c.props.text === "string" ? c.props.text : (typeof c.text === "string" ? c.text : undefined);
           mergeInto(c, op.set);
+          if (op.set && Object.hasOwn(op.set, "text") && c.kind === "text") {
+            c.props = c.props || {};
+            if (typeof op.set.text === "string") c.props.text = op.set.text;
+            delete c.text;
+          }
+          if (c.kind === "text" || c.words !== undefined || (c.props && (c.props.words !== undefined || c.props.wordTimes !== undefined))) {
+            Captions.reconcileClipWords(c, prevText, op.set);
+          }
           if (ctx?.transaction && ["kind", "track", "mediaId", "in", "duration"].some(key => Object.hasOwn(op.set, key)))
             checkPlacement(c);
           // a pan set on purpose is no longer the program's default (panAuto), unless the op says so
@@ -1407,14 +1423,15 @@
           kept[k] = v;
           continue;
         }
-        if (k === "masks" || k === "tracks" || k === "shapes" || k === "textPath" || k === "wordTimes") continue;   // summarized below — point lists and samples are long
+        if (k === "masks" || k === "tracks" || k === "shapes" || k === "textPath" || k === "wordTimes" || k === "words") continue;   // summarized below — point lists and samples are long
         if (hex(PROP_DEFAULTS[k]) !== hex(v)) kept[k] = v;
       }
       const masks = Mask.describe(Mask.normalizeMasks(o.masks)), tracks = Tracker.describe(Tracker.normalizeTracks(o.tracks));
       const shapes = Motion.describe(Motion.normalizeShapes(o.shapes));
       const tp = o.textPath && Motion.normalizeTextPath(o.textPath);
       if (tp) kept.textPath = tp.type + (tp.points ? `(${tp.points.length})` : tp.w ? ` ${tp.w}×${tp.h}` : "");
-      const timed = Array.isArray(o.wordTimes) && o.wordTimes.length ? ` [${o.wordTimes.length} words timed to speech]` : "";
+      const timedCount = Array.isArray(o.wordTimes) && o.wordTimes.length ? o.wordTimes.length : (Array.isArray(o.words) && o.words.length ? o.words.length : 0);
+      const timed = timedCount ? ` [${timedCount} words timed to speech]` : "";
       return (Object.keys(kept).length ? " " + JSON.stringify(kept) : "") + (shapes ? ` [${shapes}]` : "") + (masks ? ` [${masks}]` : "") + (tracks ? ` [tracks: ${tracks}]` : "") + timed;
     };
     // Mixer: only off-default faders / pans, so a fresh project adds no line.
