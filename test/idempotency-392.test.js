@@ -8,8 +8,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { makeDataDir, tmpDir, seedProject, readProject, startServer, startMcp } = require("./helpers");
 
-let HAS_FFMPEG = false;
-try { HAS_FFMPEG = require("../server/ffmpeg-path").available("ffmpeg"); } catch {}
+const HAS_FFMPEG = require("./ffmpeg-here").has();
 const skipFfmpeg = HAS_FFMPEG ? false : "export requests need ffmpeg on PATH";
 
 function fakeTab(t, base) {
