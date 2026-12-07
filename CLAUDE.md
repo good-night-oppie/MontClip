@@ -127,9 +127,30 @@ and `props.caption:true`. An empty list clears that selection. Supply stable
 clip IDs for additions. Caption edits check both source and destination locks.
 
 `dryRun:true` returns the expected changes without a save, revision increment,
-broadcast or approval consumption. Requests containing `force:true` require a
-runtime approval and currently return `APPROVAL_REQUIRED`, even for an unlocked
-target. A transaction blocked by an actual clip or track lock returns `LOCKED`.
+broadcast or approval consumption. Requests containing `force:true` (or any
+caller-supplied `confirmed` / `approval` / `approvalTicket` field) require a
+single-turn, exact-target-bound, single-use runtime approval (#393) and return
+`APPROVAL_REQUIRED` (even for an unlocked target) with a plain-language summary
+(`userMessage`, `messages`, `approvalRequired.card` — no `sha256` or internal op
+names in card prose) and the exact 64-hex `targetDigest` covering
+`{projectId, sequenceId, baseRevision, turnId, batchId, force, ops, lockedTargets}`.
+Free-text chat history ("可以 / 同意 / 都批准") and self-filled booleans
+(`confirmed:true`, `force:true`) never authorize writes. Only an HTTP
+`POST /api/approval` call carrying the explicit 64-hex `targetDigest` shown on
+the approval card (never recomputed by the server from current project state,
+and never exposed in `server/mcp-tools.js` or `manifest.json`) issues a
+single-use in-memory ticket: `dryRun:true` and pre-save validation failures do
+not consume it, the first successful disk commit consumes it immediately, any
+change to ops/targets/`baseRevision`/`turnId` or a MontClip restart invalidates
+it (`重启 MontClip 后需要再确认一次`), and `analysis/approval-audit.jsonl` records a
+bounded zero-privacy audit log (`{ts, action, result, targetDigest, channel}`
+with `"ui"` vs `"non_ui"`, never read back to restore tickets). **Non-security-boundary
+note:** the local HTTP API has no OS-process identity authentication, so a
+malicious local process running under the same OS user account can still call
+local loopback endpoints directly; this gate prevents accidental edits and
+unconfirmed AI force-edits and leaves an audit trail rather than acting as a
+security sandbox boundary against malicious same-user local processes. A
+transaction blocked by an actual clip or track lock without `force:true` returns `LOCKED`.
 This protection applies to patch transactions. The existing whole-document
 save routes (`montclip_set_project` and `PUT /api/project`) check revisions
 but do not enforce per-clip or per-track locks. For a failed timeline operation,
