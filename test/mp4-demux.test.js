@@ -14,7 +14,9 @@ const { execFileSync } = require("node:child_process");
 const M = require("../app/mp4-demux.js");
 
 const FF = require("./ffmpeg-here");
-const hasFfmpeg = () => FF.has();
+/* This file runs ffmpeg to make the samples and ffprobe to read their packets: both have to be here, or the case
+   skips. Testing only ffmpeg let a machine with ffmpeg and no ffprobe fail instead of skipping. */
+const hasFfmpeg = () => FF.has("ffmpeg") && FF.has("ffprobe");
 
 /* ── tiny box writer ── */
 const be32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
