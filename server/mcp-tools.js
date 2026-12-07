@@ -40,6 +40,10 @@ const TOOLS = [
           maximum: Number.MAX_SAFE_INTEGER,
           description: "Exact revision the edits were planned against. Required on a populated timeline, including revision zero.",
         },
+        batchId: {
+          type: "string",
+          description: "Optional assistant turn/batch identifier (1–128 chars). Consecutive patches sharing the same batchId coalesce into a single Undo/Redo step in the editor.",
+        },
         dryRun: { type: "boolean", description: "Evaluate on a copy and return the expected changes without saving." },
         projectId: { type: "string", description: "Project these edits were planned against." },
         sequenceId: { type: "string", description: "Open sequence these edits were planned against." },
