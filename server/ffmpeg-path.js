@@ -143,7 +143,8 @@ function resolveTool(name, opts = {}) {
     const g = gate(first.path);
     return g.ok ? first : tooOldResult(name, first, g);
   }
-  if (first.ok) return first;
+  // #411: packaged mode and explicit overrides (MONTCLIP_FFMPEG*, MONTCLIP_FFMPEG_DIR) fail closed — never fall back to PATH / chosen.
+  if (first.ok || first.source !== "vendor") return first;
   const env = opts.env || process.env, platform = opts.platform || process.platform, exists = opts.exists || isFile;
   const allowed = opts.exists ? () => true : placeAllowed;   // tests that fake the file system fake its places too
   const exe = exeName(name, platform), p = platform === "win32" ? path.win32 : path.posix;
@@ -205,7 +206,7 @@ function resolveBundled(name, opts = {}) {
   }
 
   const p = path.join(appDir, "vendor", "ffmpeg", `${platform}-${arch}`, exe);
-  return exists(p) ? { ok: true, path: p, source: "vendor" }
+  return env.MONTCLIP_TEST_NO_VENDOR !== "1" && exists(p) ? { ok: true, path: p, source: "vendor" }
     : missing(p, "vendor", `The bundled ${name} is not installed (${p}). Run "node desktop/fetch-ffmpeg.cjs", ` +
       `or set MONTCLIP_FFMPEG and MONTCLIP_FFPROBE to the full paths of the programs.`);
 }
