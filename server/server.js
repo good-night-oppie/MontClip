@@ -1010,6 +1010,8 @@ const freshExports = new Set();
 const Idempotency = require("./idempotency");
 const idempotency = Idempotency.createIdempotencyLedger({ dataDir: DATA_DIR });
 const sanitizeHttp = (v) => Idempotency.sanitizeReceipt(v, { dataDir: DATA_DIR });
+const RuntimeApproval = require("./runtime-approval");
+const approvalGate = RuntimeApproval.createApprovalGate({ dataDir: DATA_DIR });
 const singleJobCallbacks = new Map();
 const segmentedJobs = new Map();
 const inFlightExports = new Map();
@@ -1118,6 +1120,14 @@ const isPageReq = (req) => { const h = req.headers["x-montclip-page"]; return !!
    a page script, another program that does not have the key — is treated like the page: send:true needs the streamer's click. */
 const isAgentReq = (req) => McpKey.matches(req, MCP_KEY);
 const isLoopback = (req) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket && req.socket.remoteAddress);
+const isVerifiedUiChannel = (req) => {
+  if (isAgentReq(req) || (embed && embed.worker(req))) return false;
+  if (isPageReq(req) || isMainReq(req)) return true;
+  const h = req.headers["x-montclip-ui-channel"];
+  if (typeof h !== "string" || !/^[a-f0-9]{64}$/.test(h)) return false;
+  return [...sseClients].some((c) => typeof c.montclipUiToken === "string" && sameSecret(h, c.montclipUiToken));
+};
+const approvalChannelOf = (req) => (isVerifiedUiChannel(req) ? "ui" : "non_ui");
 
 /* Static file with HTTP Range support (required for <video> seeking) */
 /* #366 (QQ 6930008236 ③): the editor page's own policy, the desktop window's (desktop/main.js) plus only what the browser
@@ -1449,6 +1459,93 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
+  /* Runtime execution approval gate (#393): single-turn, exact-targetDigest, single-use, in-memory only.
+     NON-SECURITY-BOUNDARY DISCLOSURE: Local HTTP API has no OS-process authentication; a malicious local process
+     under the same OS user account can call local HTTP endpoints directly. This gate prevents accidental edits and
+     unconfirmed AI force-edits and writes a zero-privacy audit log (analysis/approval-audit.jsonl, ui vs non_ui),
+     not a security sandbox boundary against malicious same-user local processes. */
+  if (p === "/api/approval" && req.method === "POST") {
+    let body = null;
+    try { body = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
+    catch {
+      approvalGate.audit("reject", "invalid_request", null, approvalChannelOf(req));
+      sendJSON(res, 400, { ok: false, code: "INVALID_APPROVAL_REQUEST", error: "Approval body must be valid JSON" });
+      return;
+    }
+    if (isAgentReq(req)) {
+      const rawTd = body && typeof body === "object" ? (body.targetDigest ?? body.fingerprint ?? null) : null;
+      approvalGate.audit("reject", "agent_forbidden", rawTd, "non_ui");
+      sendJSON(res, 403, { ok: false, code: "AGENT_APPROVAL_FORBIDDEN", error: "MCP agent clients cannot issue approval tickets" });
+      return;
+    }
+    let cur = null;
+    try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
+    const activeProjectId = projects.peekActive() || "default";
+    const channel = approvalChannelOf(req);
+    const issued = approvalGate.issue({ body, activeProjectId, currentProject: cur, channel });
+    if (!issued.ok) {
+      sendJSON(res, issued.status || 400, sanitizeHttp({ ok: false, code: issued.code, error: issued.message, message: issued.message }));
+      return;
+    }
+    broadcast("approval-settled", JSON.stringify({ targetDigest: issued.targetDigest, approved: issued.approved }));
+    sendJSON(res, 200, issued);
+    return;
+  }
+  if ((p === "/api/approval/claim" || p === "/api/approval/settle") && req.method === "POST") {
+    if (!isAgentReq(req) || !isLoopback(req)) {
+      sendJSON(res, 403, { ok: false, code: "FORBIDDEN", error: "internal endpoint" });
+      return;
+    }
+    let body = {};
+    try { body = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
+    catch { sendJSON(res, 400, { ok: false, code: "INVALID_REQUEST", error: "invalid JSON" }); return; }
+    if (p === "/api/approval/claim") {
+      const claimed = approvalGate.claim({
+        targetSpec: body.targetSpec,
+        args: body.args,
+        headerTicket: body.headerTicket,
+        dryRun: body.dryRun === true,
+        channel: "non_ui",
+      });
+      if (!claimed.ok && body.approvalRequired && typeof body.approvalRequired === "object") {
+        broadcast("approval-required", JSON.stringify(body.approvalRequired));
+      }
+      sendJSON(res, 200, { ok: claimed.ok, claimId: claimed.claimId || null, dryRun: Boolean(claimed.dryRun), reason: claimed.reason || null });
+      return;
+    }
+    sendJSON(res, 200, approvalGate.settle({ claimId: body.claimId, committed: body.committed === true }));
+    return;
+  }
+  const prepareHttpPatchApproval = (current, patchArgs, projectId) => {
+    if (!RuntimeApproval.requiresRuntimeApproval(patchArgs)) return { claimId: null };
+    let targetSpec = null;
+    try { targetSpec = RuntimeApproval.buildPatchTarget(current, patchArgs, { projectId }); }
+    catch { return { claimId: null }; }
+    const activeSeq = require("../sequences").activeId(current) || "default";
+    const revMatches = !targetSpec.hasBaseRevision || targetSpec.baseRevision === (current.revision ?? 0);
+    const hasOps = Array.isArray(patchArgs?.ops) && patchArgs.ops.length > 0;
+    if (!hasOps || !revMatches || targetSpec.sequenceId !== activeSeq) {
+      Object.defineProperty(patchArgs, RuntimeApproval.APPROVAL_GRANT, {
+        value: { approved: false, targetSpec },
+        enumerable: false,
+        configurable: true,
+      });
+      return { claimId: null };
+    }
+    const claimed = approvalGate.claim({
+      targetSpec,
+      args: patchArgs,
+      headerTicket: req.headers["x-montclip-ticket"],
+      dryRun: Boolean(patchArgs.dryRun),
+      channel: approvalChannelOf(req),
+    });
+    Object.defineProperty(patchArgs, RuntimeApproval.APPROVAL_GRANT, {
+      value: { approved: Boolean(claimed.ok), targetSpec },
+      enumerable: false,
+      configurable: true,
+    });
+    return { claimId: claimed.ok ? claimed.claimId : null };
+  };
   const evaluateServerPatch = async (current, patchArgs, allowedOps) => {
     const { evaluatePatch, failure } = require("./patch-transaction");
     const toProbe = new Set();
@@ -1566,38 +1663,50 @@ async function handleRequest(req, res) {
         }
       }
       const execute = async () => {
-        const result = await evaluateServerPatch(current, args, POST_PATCH_OPS);
-        if (!result.ok) return { status: 409, body: sanitizeHttp(result) };
-        let revision = result.currentRevision;
-        if (result.changed && !args.dryRun) {
-          result.document.revision = ++revision;
-          require("./project-save").saveProject(PROJECT_FILE, result.document, { batchId: args.batchId || null, guard() {
-            const latest = readCurrent();
-            if (project !== projects.peekActive() || (latest.revision || 0) !== result.currentRevision)
-              throw new Error("CONFLICT: project changed before save");
-            history.beforeAgent("Before agent edits");
-          } });
-          onFsChange();
-        }
-        const receipt = sanitizeHttp({
-          ok: true,
-          revision,
-          dryRun: !!args.dryRun,
-          ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
-          ...(scope ? { replayed: false } : {}),
-          changes: result.changes,
-          notes: result.notes,
-        });
-        if (scope) {
-          idempotency.savePatch({
-            ...scope,
-            digest: digestInfo.digest,
-            hasBaseRevision: digestInfo.hasBaseRevision,
-            committedRevision: revision,
-            receipt,
+        const { claimId } = prepareHttpPatchApproval(current, args, project);
+        let committed = false;
+        try {
+          const result = await evaluateServerPatch(current, args, POST_PATCH_OPS);
+          if (!result.ok) {
+            if (result.code === "APPROVAL_REQUIRED" && result.approvalRequired) {
+              broadcast("approval-required", JSON.stringify(result.approvalRequired));
+            }
+            return { status: 409, body: sanitizeHttp(result) };
+          }
+          let revision = result.currentRevision;
+          if (result.changed && !args.dryRun) {
+            result.document.revision = ++revision;
+            require("./project-save").saveProject(PROJECT_FILE, result.document, { batchId: args.batchId || null, guard() {
+              const latest = readCurrent();
+              if (project !== projects.peekActive() || (latest.revision || 0) !== result.currentRevision)
+                throw new Error("CONFLICT: project changed before save");
+              history.beforeAgent("Before agent edits");
+            } });
+            committed = true;
+            onFsChange();
+          }
+          const receipt = sanitizeHttp({
+            ok: true,
+            revision,
+            dryRun: !!args.dryRun,
+            ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
+            ...(scope ? { replayed: false } : {}),
+            changes: result.changes,
+            notes: result.notes,
           });
+          if (scope) {
+            idempotency.savePatch({
+              ...scope,
+              digest: digestInfo.digest,
+              hasBaseRevision: digestInfo.hasBaseRevision,
+              committedRevision: revision,
+              receipt,
+            });
+          }
+          return { status: 200, body: receipt };
+        } finally {
+          if (claimId) approvalGate.settle({ claimId, committed });
         }
-        return { status: 200, body: receipt };
       };
       if (scope) {
         const sKey = Idempotency.scopeKeyOf(scope);
@@ -1790,19 +1899,54 @@ async function handleRequest(req, res) {
         }
         const batchField = typeof data.batchId === "string" && data.batchId ? { batchId: data.batchId } : {};
         const executePutOps = async () => {
-          const result = await evaluateServerPatch(cur, patchArgs, PUT_PATCH_OPS);
-          if (!result.ok) {
-            if (result.code === "CONFLICT") {
-              return { status: 409, body: sanitizeHttp({ ...result, status: 409, code: "STALE_PLAN", error: result.userMessage, message: result.userMessage }) };
+          const { claimId } = prepareHttpPatchApproval(cur, patchArgs, open || "default");
+          let committed = false;
+          try {
+            const result = await evaluateServerPatch(cur, patchArgs, PUT_PATCH_OPS);
+            if (!result.ok) {
+              if (result.code === "APPROVAL_REQUIRED" && result.approvalRequired) {
+                broadcast("approval-required", JSON.stringify(result.approvalRequired));
+              }
+              if (result.code === "CONFLICT") {
+                return { status: 409, body: sanitizeHttp({ ...result, status: 409, code: "STALE_PLAN", error: result.userMessage, message: result.userMessage }) };
+              }
+              const status = result.code === "INVALID_PATCH" || result.code === "INVALID_BASE_REVISION" ? 400 : 409;
+              return { status, body: sanitizeHttp({ ...result, error: result.message }) };
             }
-            const status = result.code === "INVALID_PATCH" || result.code === "INVALID_BASE_REVISION" ? 400 : 409;
-            return { status, body: sanitizeHttp({ ...result, error: result.message }) };
-          }
-          if (patchArgs.dryRun || !result.changed) {
-            const noOpReceipt = sanitizeHttp({
+            if (patchArgs.dryRun || !result.changed) {
+              const noOpReceipt = sanitizeHttp({
+                ok: true,
+                revision: result.currentRevision,
+                dryRun: !!patchArgs.dryRun,
+                ...batchField,
+                ...(putOpsScope ? { replayed: false } : {}),
+                changes: result.changes,
+                notes: result.notes,
+              });
+              if (putOpsScope) {
+                idempotency.savePatch({
+                  ...putOpsScope,
+                  digest: digestInfo.digest,
+                  hasBaseRevision: digestInfo.hasBaseRevision,
+                  committedRevision: result.currentRevision,
+                  receipt: noOpReceipt,
+                });
+              }
+              return { status: 200, body: noOpReceipt };
+            }
+            result.document.revision = result.currentRevision + 1;
+            projects.saveOpen(result.document, {
+              projectId: meant,
+              expectedRevision: result.currentRevision,
+              baseRevision,
+              language: lang,
+              batchId: data.batchId || null,
+            });
+            committed = true;
+            onFsChange();
+            const receipt = sanitizeHttp({
               ok: true,
-              revision: result.currentRevision,
-              dryRun: !!patchArgs.dryRun,
+              revision: result.document.revision,
               ...batchField,
               ...(putOpsScope ? { replayed: false } : {}),
               changes: result.changes,
@@ -1813,39 +1957,14 @@ async function handleRequest(req, res) {
                 ...putOpsScope,
                 digest: digestInfo.digest,
                 hasBaseRevision: digestInfo.hasBaseRevision,
-                committedRevision: result.currentRevision,
-                receipt: noOpReceipt,
+                committedRevision: result.document.revision,
+                receipt,
               });
             }
-            return { status: 200, body: noOpReceipt };
+            return { status: 200, body: receipt };
+          } finally {
+            if (claimId) approvalGate.settle({ claimId, committed });
           }
-          result.document.revision = result.currentRevision + 1;
-          projects.saveOpen(result.document, {
-            projectId: meant,
-            expectedRevision: result.currentRevision,
-            baseRevision,
-            language: lang,
-            batchId: data.batchId || null,
-          });
-          onFsChange();
-          const receipt = sanitizeHttp({
-            ok: true,
-            revision: result.document.revision,
-            ...batchField,
-            ...(putOpsScope ? { replayed: false } : {}),
-            changes: result.changes,
-            notes: result.notes,
-          });
-          if (putOpsScope) {
-            idempotency.savePatch({
-              ...putOpsScope,
-              digest: digestInfo.digest,
-              hasBaseRevision: digestInfo.hasBaseRevision,
-              committedRevision: result.document.revision,
-              receipt,
-            });
-          }
-          return { status: 200, body: receipt };
         };
         if (putOpsScope) {
           const sKey = Idempotency.scopeKeyOf(putOpsScope);
@@ -3658,6 +3777,8 @@ async function handleRequest(req, res) {
     });
     res.write("data: hello\n\n");
     res.montclipTabId = url.searchParams.get("tabId") || null;
+    res.montclipUiToken = crypto.randomBytes(32).toString("hex");
+    res.write(`event: ui-channel\ndata: ${JSON.stringify({ uiChannelToken: res.montclipUiToken })}\n\n`);
     if (embed) {
       // this connection's own id, sent only on its stream: what the page hands in with its task ticket (/api/embed/claim)
       res.montclipConn = crypto.randomBytes(16).toString("hex");
