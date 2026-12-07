@@ -307,7 +307,7 @@ const songJobs = new Map();   // src (+ "|a<track>" for another audio stream) �
 function audioTrackFor(src, given) {
   if (given != null && given !== "") { const n = Number(given); return Number.isInteger(n) && n >= 0 && n < 64 ? n : NaN; }
   try {
-    const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\@@MCUb0@@uFEFF/, ""));
+    const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
     const m = (Array.isArray(doc.media) ? doc.media : []).find((x) => x && x.src === src);
     return m ? MediaLib.audioTrackOf(m) : 0;
   } catch { return 0; }
@@ -1259,7 +1259,7 @@ async function handleRequest(req, res) {
   if (p === "/api/project" && req.method === "GET") {
     // strip UTF-8 BOM some editors/PowerShell prepend, which breaks JSON.parse
     try {
-      const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\@@MCUb1@@uFEFF"), ""));
+      const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\uFEFF"), ""));
       // which project this is, once there are several: the editor resets undo when it changes
       const id = projects.peekActive();
       res.setHeader("X-FableCut-Projects", "1");
@@ -1500,7 +1500,7 @@ async function handleRequest(req, res) {
   };
   if (p === "/api/project/patch" && req.method === "POST") {
     const { needsBaseRevision, failure } = require("./patch-transaction");
-    const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\@@MCUb2@@uFEFF/, ""));
+    const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
     try {
       const args = JSON.parse((await readBody(req)).toString("utf8"));
       Idempotency.assertNoForbiddenFields(args);
@@ -1694,7 +1694,7 @@ async function handleRequest(req, res) {
           return;
         }
         let cur = { revision: 0, media: [], clips: [] };
-        try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\@@MCUb3@@uFEFF/, "")); } catch {}
+        try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
         const open = projects.peekActive();
         if (meant && meant !== "?" && meant !== open) {
           sendJSON(res, 409, { ok: false, code: "PROJECT_CHANGED", error: "another project is open now", revision: cur.revision || 0, project: open });
@@ -1845,7 +1845,7 @@ async function handleRequest(req, res) {
       delete doc.batchId;
       delete doc.lastBatchId;
       let curDoc = {};
-      try { curDoc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\@@MCUb4@@uFEFF/, "")); } catch {}
+      try { curDoc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
       const openProj = projects.peekActive();
       const forcePut = url.searchParams.get("force") === "1";
       const putBatchField = typeof data.batchId === "string" && data.batchId ? { batchId: data.batchId } : {};
@@ -1996,7 +1996,7 @@ async function handleRequest(req, res) {
      drive escapes, symlinks and Windows junctions without leaking host paths), and saves atomically
      through server/project-save.js with projectId & baseRevision 409 optimistic concurrency checks. */
   if (p === "/api/media/relink" && req.method === "POST") {
-    const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\@@MCUb5@@uFEFF/, ""));
+    const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
     let body;
     try { body = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
     catch {
@@ -2536,7 +2536,7 @@ async function handleRequest(req, res) {
           let list = localOpts.outputs;
           if (list === true) {
             let proj = {};
-            try { proj = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\@@MCUb6@@uFEFF/, "")); } catch {}
+            try { proj = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
             list = (Array.isArray(proj.outputs) ? proj.outputs : []).filter((o) => o && o.on !== false);
             if (!list.length) throw Object.assign(new Error("the project has no checked batch outputs — pass outputs:[{preset…}, …], or add some with setProject {outputs}"), { code: 400 });
           }
@@ -2559,7 +2559,7 @@ async function handleRequest(req, res) {
         if (sampleNote) notes = [...notes, sampleNote];
         let startRevision = currentRevision;
         try {
-          const diskRev = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\@@MCUb7@@uFEFF/, "")).revision;
+          const diskRev = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")).revision;
           if (Number.isFinite(diskRev)) startRevision = diskRev;
         } catch {}
         checkProject();
@@ -3237,7 +3237,7 @@ async function handleRequest(req, res) {
     // the files the raw error names, as their type and size only (JJ, #161): looked up here, never copied by name
     // never a path the page sent, only a file name where the server keeps files (problem-files.js; QQ, #161)
     let srcs = [];
-    try { srcs = (JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\@@MCUb8@@uFEFF/, "")).media || []).map((m) => m && m.src); } catch {}
+    try { srcs = (JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")).media || []).map((m) => m && m.src); } catch {}
     const where = { mediaDir: MEDIA_DIR, exportsDir: EXPORTS_DIR, srcs, resolve: resolveSrc };
     const sizeOf = (name) => ProblemFiles.sizeOf(name, where, fs.statSync);
     const files = Redact.fileMentions(String(body.log || "").slice(0, 8000)).map((f) => ({ ext: f.ext, size: sizeOf(f.name) }));
@@ -3602,7 +3602,7 @@ async function handleRequest(req, res) {
     if (!updates) { sendJSON(res, 400, { error: "updates must be a list of {id, src, duration | durationUnknown}" }); return; }
     if (sseClients.size) { broadcast("media-backfill", JSON.stringify({ updates })); sendJSON(res, 200, { via: "editor", editors: sseClients.size }); return; }
     try {
-      const cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\@@MCUb9@@uFEFF"), ""));
+      const cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\uFEFF"), ""));
       const prevRev = cur.revision || 0;
       const changed = MediaLib.applyBackfill(cur, updates);
       if (changed) {
