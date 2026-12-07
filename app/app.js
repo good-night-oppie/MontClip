@@ -536,8 +536,10 @@ function removeTimelineTrack(trackId) {
     project.disabledTracks = [...state.disabledTracks].sort();
   }
   state.lockedTracks.delete(trackId);
+  state.hiddenTracks.delete(trackId);
   state.untargetedTracks.delete(trackId);
   project.lockedTracks = [...state.lockedTracks].sort();
+  project.hiddenTracks = [...state.hiddenTracks].sort();
   project.untargetedTracks = [...state.untargetedTracks].sort();
   if (Array.isArray(state.soloRestore)) {
     state.soloRestore = state.soloRestore.filter((id) => id !== trackId);
@@ -577,6 +579,16 @@ function showTrackCtxMenu(clientX, clientY, track) {
     });
   }
   menu.appendChild(btn);
+  const hideBtn = document.createElement("button");
+  hideBtn.type = "button";
+  hideBtn.className = "ctx-item";
+  const isHiddenProt = state.hiddenTracks.has(track.id);
+  hideBtn.textContent = uiText(isHiddenProt ? "own.track-unhide-protect" : "own.track-hide-protect");
+  hideBtn.addEventListener("click", () => {
+    hideTrackCtxMenu();
+    toggleTrackHiddenProtected(track.id);
+  });
+  menu.appendChild(hideBtn);
   document.body.appendChild(menu);
   trackCtxMenu = menu;
   const pad = 6;
@@ -619,6 +631,8 @@ function showClipCtxMenu(clientX, clientY, c) {
   }
   if (group.some((x) => x.kind === "audio" || x.kind === "video"))
     item("Find silences", "", () => findSilences(selectedClips()));
+  if (selectedClips().some((x) => x.kind !== "audio"))
+    item(uiText("own.clip-dup-overlay"), "", duplicateSelectedToOverlay);
   if (selectedClips().some((x) => isVisualClip(x) && x.kind !== "null"))
     item(uiText("own.clip-parent-null"), "", parentSelectionToNull, locked ? "Locked — unlock to change" : null);
   item(uiText("term.precompose"), "", precomposeSelection, locked ? "Locked — unlock to change" : null);
@@ -715,6 +729,7 @@ const project = {
   outPoint: null, // timeline work-area OUT (seconds), or null
   disabledTracks: [], // track ids (V4…A3) hidden from preview/export when listed
   lockedTracks: [],     // track ids no edit may change (UI and MCP patch)
+  hiddenTracks: [],     // track ids both hidden from output and write-protected
   untargetedTracks: [], // track ids edits skip (split, insert, ripple, close gap…)
   exportFrame: null, // optional {x,y,w,h} delivery crop inside width×height canvas
   encodeProfile: null, // optional fast-export profile id (overrides browser setting)
@@ -763,6 +778,7 @@ const state = {
   binTab: "project",     // project | elements | sfx | svg | shapes
   disabledTracks: new Set(), // mirror of project.disabledTracks for fast lookup
   lockedTracks: new Set(),   // mirror of project.lockedTracks
+  hiddenTracks: new Set(),   // mirror of project.hiddenTracks
   untargetedTracks: new Set(), // mirror of project.untargetedTracks
   tool: "select",            // timeline edit tool: select | ripple | roll | slip | slide
   soloId: null,              // track id when solo is active, else null
@@ -776,7 +792,7 @@ function normalizeDisabledTracks(raw) {
   return [...new Set(arr.filter((id) => TRACK_IDS.has(id)))].sort();
 }
 function isTrackEnabled(id) {
-  return !state.disabledTracks.has(id);
+  return !state.disabledTracks.has(id) && !(state.hiddenTracks && state.hiddenTracks.has(id));
 }
 /* ── Track targeting, locks and clip enable ──
    Three independent switches, Premiere-style:
@@ -788,7 +804,28 @@ function isTrackEnabled(id) {
    A clip can also be locked or disabled on its own. A linked A/V group with
    any locked member counts as locked as a whole, so sync lock never splits it. */
 function isTrackTargeted(id) { return !state.untargetedTracks.has(id); }
-function isTrackLocked(id) { return state.lockedTracks.has(id); }
+function isTrackLocked(id) { return state.lockedTracks.has(id) || !!(state.hiddenTracks && state.hiddenTracks.has(id)); }
+function syncAddedVideoTracks(addedIds) {
+  if (!Array.isArray(addedIds) || !addedIds.length) return;
+  for (const tid of addedIds) {
+    if (!TRACKS.some((t) => t.id === tid)) {
+      const tr = typeof makeTrack === "function" ? makeTrack(tid, "video") : { id: tid, kind: "video" };
+      TRACKS.push(tr);
+    }
+  }
+  TRACKS.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "video" ? -1 : 1;
+    const na = parseInt(a.id.slice(1), 10) || 0, nb = parseInt(b.id.slice(1), 10) || 0;
+    return a.kind === "video" ? nb - na : na - nb;
+  });
+  if (typeof syncTrackIds === "function") syncTrackIds();
+  if (typeof applyTrackHeights === "function") applyTrackHeights();
+  if (typeof serializeTracks === "function") project.tracks = serializeTracks();
+  if (typeof buildTrackDOM === "function") {
+    buildTrackDOM();
+    syncAllTrackDisabledUI();
+  }
+}
 /* Timeline edit ops (split, ripple, insert, trims, crossfade…) live in
    edit-ops.js, shared with the MCP server so an agent's patch op and the
    editor's shortcut run the same code. The wrappers below add undo,
@@ -806,6 +843,7 @@ const EDIT = MontClipEdit.create({
     if (m.kind === "video" && c) reconcileAudioChannels(c, true);
   },
   defaultProps: () => DEFAULT_PROPS,
+  onAddTracks: (ids) => syncAddedVideoTracks(ids),
 });
 const {
   isEditTarget, isClipLocked, isGroupLocked, withoutLocked, editTargetTracks, withLinked, relinkClips,
@@ -909,6 +947,16 @@ function toggleTrackLocked(id) {
   project.lockedTracks = [...state.lockedTracks].sort();
   syncAllTrackDisabledUI();
   state.dirtyTimeline = true; // clips on the lane redraw with the lock hatch
+  renderInspector();
+  scheduleSave();
+}
+function toggleTrackHiddenProtected(id) {
+  if (!TRACK_IDS.has(id)) return;
+  if (state.hiddenTracks.has(id)) state.hiddenTracks.delete(id);
+  else state.hiddenTracks.add(id);
+  project.hiddenTracks = [...state.hiddenTracks].sort();
+  syncAllTrackDisabledUI();
+  state.dirtyTimeline = true;
   renderInspector();
   scheduleSave();
 }
@@ -1966,8 +2014,10 @@ function applyProject(data, opts = {}) {
   }
   state.disabledTracks = new Set(disabledTracks);
   project.lockedTracks = normalizeDisabledTracks(data.lockedTracks);
+  project.hiddenTracks = normalizeDisabledTracks(data.hiddenTracks);
   project.untargetedTracks = normalizeDisabledTracks(data.untargetedTracks);
   state.lockedTracks = new Set(project.lockedTracks);
+  state.hiddenTracks = new Set(project.hiddenTracks);
   state.untargetedTracks = new Set(project.untargetedTracks);
   state.soloId = null;
   state.soloRestore = null;
@@ -2202,8 +2252,10 @@ function projectJSONHere() {
   const collections = MediaLib.normalizeCollections(project.collections, out.media);
   if (collections.length) out.collections = collections;
   const locked = normalizeDisabledTracks(project.lockedTracks);
+  const hidden = normalizeDisabledTracks(project.hiddenTracks);
   const untargeted = normalizeDisabledTracks(project.untargetedTracks);
   if (locked.length) out.lockedTracks = locked;
+  if (hidden.length) out.hiddenTracks = hidden;
   if (untargeted.length) out.untargetedTracks = untargeted;
   const ef = getExportFrame();
   if (ef) out.exportFrame = ef;
@@ -2739,7 +2791,7 @@ async function importFiles(fileList) {
     const kind = mediaKindFromFile(file);
     if (!kind) { skipped++; continue; }
     const flv = /\.flv$/i.test(file.name);
-    let src, originalSrc, preparation, gaps, flvImport = null, transient = false;
+    let src, originalSrc, preparation, gaps, sha256, flvImport = null, transient = false;
     // 「正在导入… n%」 in the bin while the server copies and tidies it (the desktop FLV import has its own dialog)
     const ticket = state.connected && !(flv && globalThis.montclipFlv) ? importingStart(file.name) : null;
     try {
@@ -2754,7 +2806,7 @@ async function importFiles(fileList) {
         try {
           const res = await uploadWithProgress(file, ticket, (sent) => importingSet(ticket, { sent }));
           if (!res.ok) throw refused(res.status, res.json);
-          ({src, originalSrc, preparation, gaps} = res.json);
+          ({src, originalSrc, preparation, gaps, sha256} = res.json);
         } catch (error) {
           if (!flv) { src = URL.createObjectURL(file); transient = true; }
           else {
@@ -2777,6 +2829,7 @@ async function importFiles(fileList) {
         src = URL.createObjectURL(file); transient = true;
       }
       const m = { id: "m_" + uid(), name: file.name, kind, src, transient, folderId };
+      if (sha256) m.sha256 = sha256;
       if (originalSrc) Object.assign(m, {originalSrc, preparation});
       // where the recording broke, for the timeline's marks (faint: a small drop; labelled: a break that was converted)
       const marks = MediaLib.normalizeGaps(gaps);
@@ -5120,6 +5173,12 @@ function restoreSnapshot(json) {
   else if (Array.isArray(snap.clipsOnly)) project.clips = snap.clipsOnly;   // a gesture's clips-only step with its event id
   else {
     project.clips = snap.clips; project.markers = snap.markers; if (snap.comps) project.comps = snap.comps;
+    if (Object.hasOwn(snap, "tracks")) {
+      applyTracksFromProject(snap.tracks);
+      project.tracks = snap.tracks ? serializeTracks() : null;
+      buildTrackDOM();
+      syncAllTrackDisabledUI();
+    }
     if (snap.rangeState) Object.assign(project, snap.rangeState);
     if (snap.media) {
       const before = new Map(project.media.map((m) => [m.id, m.src]));
@@ -5134,6 +5193,9 @@ function restoreSnapshot(json) {
 /** The current state to step back to, carrying the media list when `snap` does
  *  (removing, relinking or replacing media), so redo puts it back too. */
 function counterSnapshot(snap) {
+  if (typeof snap === "string" && snap.includes('"tracks":')) {
+    return JSON.stringify({ ...JSON.parse(undoSnapshot()), tracks: project.tracks ? serializeTracks() : null });
+  }
   if (snap.includes('"rangeState":')) return JSON.stringify({ ...JSON.parse(undoSnapshot()), ...(JSON.parse(snap).agentApplyId ? {agentApplyId:JSON.parse(snap).agentApplyId} : {}), rangeState: {
     inPoint: project.inPoint ?? null, outPoint: project.outPoint ?? null, captionOmissions: project.captionOmissions || [],
   } });
@@ -5962,6 +6024,31 @@ function rippleDeleteSelected() {
   setSelection([]);
   state.dirtyTimeline = true;
   scheduleSave(); renderInspector();
+}
+/** Copy selected visual clip(s) in-place onto an upper available video overlay track
+ *  as a single undoable step without lengthening total project duration. */
+function duplicateSelectedToOverlay(targetTrack) {
+  const sel = selectedClips().filter((c) => c.kind !== "audio");
+  if (!sel.length) {
+    toast("Select a visual clip to duplicate to an overlay track");
+    return null;
+  }
+  const tracksBefore = TRACKS.map((t) => ({ id: t.id, kind: t.kind }));
+  const baseSnap = undoSnapshot();
+  const snapObj = baseSnap ? JSON.parse(baseSnap) : { clips: JSON.parse(JSON.stringify(project.clips)), markers: JSON.parse(JSON.stringify(project.markers || [])), comps: JSON.parse(JSON.stringify(project.comps || [])) };
+  const snapWithTracks = JSON.stringify({ ...snapObj, tracks: project.tracks ? JSON.parse(JSON.stringify(project.tracks)) : tracksBefore });
+  const r = EDIT.duplicateToOverlay(sel, targetTrack ? { track: targetTrack } : {});
+  if (r.error) {
+    if (r.code === "LOCKED") toastLocked();
+    else toast(r.error);
+    return null;
+  }
+  pushUndo(r.addedTracks.length ? snapWithTracks : (baseSnap || JSON.stringify(snapObj)));
+  setSelection(r.created.map((c) => c.id));
+  state.dirtyTimeline = true;
+  if (typeof rebuildClips === "function") rebuildClips();
+  scheduleSave(); renderInspector();
+  return r;
 }
 const GAP_EPS = MontClipEdit.GAP_EPS;
 /* Sync-safe close (EDIT.closeGapAt): every targeted track must have a gap at
@@ -22754,6 +22841,7 @@ $("btnSplit").addEventListener("click", splitAtPlayhead);
 $("btnCloseGap").addEventListener("click", closeGapAtPlayhead);
 $("btnLift").addEventListener("click", () => liftExtract(false));
 $("btnExtract").addEventListener("click", () => liftExtract(true));
+$("btnDupOverlay")?.addEventListener("click", () => duplicateSelectedToOverlay());
 $("btnNextGap").addEventListener("click", goToNextGap);
 $("btnTrimIO").addEventListener("click", trimToWorkArea);
 $("btnWorkAreaPlay").addEventListener("click", () => {
