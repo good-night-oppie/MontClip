@@ -209,6 +209,65 @@ test('V3: GET /api/scenes exports, POST /api/scenes imports with a baseRevision 
   a.equal(readProject(dir).revision, before + 1);
 });
 
+test('V3: a 7-sequence project keeps every cut point through save, import and a server restart', async (t) => {
+  // the same independent table as scripts/verify-scenes-ticks.cjs: whole ticks a frame, from the rate's fraction
+  const RATES = [
+    { name: '24', num: 24, den: 1, per: 5000, project: 24 },
+    { name: '25', num: 25, den: 1, per: 4800, project: 25 },
+    { name: '30', num: 30, den: 1, per: 4000, project: 30 },
+    { name: '30000/1001', num: 30000, den: 1001, per: 4004, project: 29.97 },
+    { name: '60000/1001', num: 60000, den: 1001, per: 2002, project: 59.94 },
+  ];
+  for (const r of RATES) a.equal(BigInt(120000) * BigInt(r.den) / BigInt(r.num), BigInt(r.per), `${r.name}: the table is the rate's own fraction`);
+  const seqId = (r) => 'seq_' + r.name.replace(/[^0-9]/g, '_');
+  const secs = (frame, per) => Number(BigInt(frame) * BigInt(per)) / 120000;   // plain arithmetic, not toTicks
+  const frames = [0, 1, 2, 240, 241, 3600];                                     // 0, 1, adjacent, and an hour in
+  const doc = {
+    revision: 1, name: 'save and reopen', fps: 30, width: 1920, height: 1080,
+    media: [{ id: 'm_a', name: 'a.mp4', kind: 'video', src: '/media/a.mp4', duration: 3600, size: 11, sha256: 'aa' }],
+    clips: frames.map((f, i) => ({ id: 'c' + i, kind: 'video', track: 'V1', mediaId: 'm_a', start: secs(f, 4000), in: 0, duration: secs(2, 4000) })),
+    sequences: [
+      { id: 'main', name: 'Main' },
+      { id: 'highlights', name: 'Highlights', width: 1080, height: 1920, fps: 30,
+        clips: frames.map((f, i) => ({ id: 'h' + i, kind: 'video', mediaId: 'm_a', start: secs(f, 4000), in: 0, duration: secs(1, 4000) })) },
+      ...RATES.map((r) => ({ id: seqId(r), name: `Rate ${r.name}`, fps: r.project,
+        clips: frames.map((f, i) => ({ id: `${seqId(r)}_${i}`, kind: 'video', mediaId: 'm_a', start: secs(f, r.per), in: 0, duration: secs(1, r.per) })) })),
+    ],
+  };
+  const dir = makeDataDir(t, doc);
+  const env = { MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_NO_AUTOSTART: '1' };
+  const ticks = (pkg) => pkg.sequences.map((x) => [x.id, (x.clips || []).map((c) => c.startTicks), x.durationTicks]);
+  const get = async (s) => (await fetch(s.base + '/api/scenes')).json();
+  const post = async (s, body, base) => {
+    const r = await fetch(s.base + '/api/scenes', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-montclip-base-revision': String(base) }, body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json() };
+  };
+
+  const s1 = await startServer(t, dir, env);
+  const first = await get(s1);
+  a.equal(first.sequences.length, 7, '7 sequences in the package');
+  // independent ticks, from the table above
+  frames.forEach((f, i) => a.equal(first.sequences[0].clips[i].startTicks, f * 4000, `main frame ${f}`));
+  for (const r of RATES) {
+    const seq = first.sequences.find((x) => x.id === seqId(r));
+    frames.forEach((f, i) => a.equal(seq.clips[i].startTicks, f * r.per, `${r.name} frame ${f}`));
+  }
+  a.deepEqual(first.sequences.find((x) => x.id === 'main').clips.map((c) => c.startTicks),
+    first.sequences.find((x) => x.id === 'highlights').clips.map((c) => c.startTicks), 'the same frame is the same tick in both');
+
+  // save it back as the package: one revision on, then the same ticks
+  const saved = await post(s1, first, 1);
+  a.equal(saved.status, 200, JSON.stringify(saved.body));
+  const second = await get(s1);
+  a.deepEqual(ticks(second), ticks(first), 'export → import → export keeps every cut point');
+
+  // stop the server and reopen the same data folder
+  await s1.stop();
+  const s2 = await startServer(t, dir, env);
+  const third = await get(s2);
+  a.deepEqual(ticks(third), ticks(first), 'after a restart the ticks are unchanged');
+});
+
 test('V3: the MCP tool is declared, and the manual lists it', () => {
   const tool = TOOLS.find((x) => x.name === 'montclip_scenes');
   a.ok(tool, 'montclip_scenes is an MCP tool');
