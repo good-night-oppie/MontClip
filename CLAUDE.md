@@ -137,7 +137,7 @@ inspect `{ok:false,code,message,currentRevision,failedOpIndex,snapshot,recovery}
 The index is zero-based, or null for a request-level failure. Read the current
 timeline and preview a revised batch before submitting. HTTP clients use
 `POST /api/project/patch` with the active `projectId` from the project's
-`X-FableCut-Project` response header.
+`X-FableCut-Project` response header. Pass optional `batchId` (1–128 chars) across consecutive patches in the same assistant turn so the editor coalesces them into a single Undo/Redo unit alongside single-call multi-op batches; `PUT /api/project` also accepts `{ops, baseRevision?, batchId?}` and returns HTTP 409 (`STALE_PLAN`) with plain-language `userMessage` (`zh-CN` / `en`) when `baseRevision` is stale. Both `montclip_patch_project` and `POST /api/project/patch` accept a single optional `idempotencyKey` (1–128 identifier characters; `toolCallId` is never accepted): `dryRun`, formal commits and `idempotencyKey` request digests share `checkBaseRevision` (`typeof baseRevision === "number" && Number.isSafeInteger(baseRevision) && baseRevision >= 0`), exact retries at the committed revision return the stored receipt with `replayed: true` and zero disk writes, changed parameters with the same key return **409** `IDEMPOTENCY_CONFLICT`, retries after a newer revision return **409** `CONFLICT`, and `dryRun: true` never writes to the bounded local ledger (`analysis/idempotency-ledger.json`).
 
 The editor's own split / ripple / trim code (`edit-ops.js`), run on the
 document — so linked audio stems ride along, edits land on the **targeted**
@@ -146,6 +146,7 @@ as with the keyboard shortcuts. Times are seconds.
 
 | op | does |
 |---|---|
+| `{op:"duplicateToOverlay", id \| ids, track?}` | copy visual clip(s) in-place onto an upper available video overlay track (creating sequential `V*` when full) with identical `start`, `in`, `duration` — never appended to timeline end or lengthening project duration |
 | `{op:"split", at, ids?}` | cut at `at` — the named clips (and their stems), or every targeted track |
 | `{op:"rippleDelete", ids}` | remove clips; later clips on those tracks close the hole |
 | `{op:"closeGap", at}` | close the gap under `at` on every targeted track |
@@ -433,6 +434,8 @@ Examples in `library/svg/`: `sparkles.svg` (loop), `lower-third.svg`,
   // ^ optional — track ids (e.g. V4 V3 V2 V1 A1 A2 A3) omitted from preview/export when listed
   "lockedTracks": [ "A3" ],
   // ^ optional — locked lanes: nothing on them may be edited or moved (see Semantics)
+  "hiddenTracks": [ "V3" ],
+  // ^ optional — protected hidden lanes: hidden from output and write-protected like lockedTracks
   "untargetedTracks": [ "V2" ],
   // ^ optional — lanes edits skip (split, insert, ripple, close gap…); default: all targeted
   "encodeProfile": "hq",  // optional — fast-export profile id (see encoding-profiles.json)
@@ -811,7 +814,16 @@ edits the key under the playhead. Agents:
   kept no longer than the clip, as with a trim. The music clip itself (and its linked
   stems) is never re-cut, even when it sits on the track being re-cut. Cuts land
   on whole frames. A clip with a speed ramp is refused: its music doesn't keep
-  time on the timeline. In the editor: the Inspector's **Beats** section on an
+  time on the timeline. `images:{mediaIds:[…], track?, every?, from?, minDur?, maxDur?}`
+  is the pictures' way in: each picture takes `every` beats (default 1) of the
+  grid in the order given, back to back on one video track (V1 by default) from
+  the first beat — no overlap, no hole, the whole batch one revision. A locked
+  track, more pictures than the grid holds, or a beat interval longer than
+  `maxDur` refuses everything and writes nothing; a beat shorter than `minDur`
+  (default 0.05 s) merges, so the picture takes the next beat too. `clipId` may
+  be left out when `beats` already gives the grid as a list of timeline seconds
+  (a beat found earlier, or one the user measured). In the editor: the
+  Inspector's **Beats** section on an
   audio or video clip — **Find beats** shows the beat as ticks across the
   timeline and the BPM and drop below; then **Mark**, **Snap cuts**, and
   **Re-cut** a track every N beats (each one undo step).
@@ -2008,22 +2020,22 @@ proxy only changes how smoothly the preview runs, never the result.
   — organize files (`favorite:false` unstars; `tags:[]` clears). Metadata keys
   are refused: they come from the file.
 - **Audio tracks.** A recording with several audio streams (`audioTracks`) has
-  one its sound is *analysed* from: `audioTrack` (0 = the first, the default,
+  one every reader of its sound uses: `audioTrack` (0 = the first, the default,
   and not stored). Songs, loudness, the transcript and captions, beats,
-  silences and highlights listen to it. The *exported* sound — the export mix,
-  the waveform, the stems, and normalize / auto-duck, which work on it — is
-  always track 0, so picking the microphone for better song finding never
-  strips the game and the music out of the video. In an OBS recording the first
-  track is usually everything mixed together, so change it only when the
-  streamer's voice is on its own track. `{op:"setAudioTrack", id, track}` picks
+  silences, highlights, the waveform, the stems, the export mix and normalize /
+  auto-duck all read it (#397) — no reader takes one stream and writes another.
+  Nothing is ever mixed down: a recording with six streams is read one stream
+  at a time, and the default is the first, which in an OBS recording is usually
+  everything mixed together. Change it only when the streamer's voice is on its
+  own track. `{op:"setAudioTrack", id, track}` picks
   one (only tracks the file has; the songs found from the old one are dropped),
   or `montclip_audio_track {mediaId}` lists them, `{mediaId, listen: seconds}`
   cuts 6 s of each into `analysis/listen/` to play, `{mediaId, track}` picks one.
   Loudness, songs and transcripts are kept per track, so going back finds the
   first results again. The REST readers `/api/signals/loudness`, `/api/songs`,
-  `/api/transcript` and `/api/asr/transcribe` take `track`, and without it read
-  the open project's `audioTrack` for that file; `/api/audio-window` reads
-  track 0 unless `track` names another. In the editor: right-click the file →
+  `/api/transcript`, `/api/asr/transcribe` and `/api/audio-window` take
+  `track`, and without it read the open project's `audioTrack` for that file
+  (the export mix names it explicitly). In the editor: right-click the file →
   **Media info…** lists the tracks with **Listen**. Picking one reads the songs
   and loudness again in the background; captions are made again from the new
   track unless they were edited (a caption keeps the text it was made with in
@@ -2044,10 +2056,18 @@ proxy only changes how smoothly the preview runs, never the result.
   makes them (waits until done unless `wait:false`); `{delete:true, mediaIds?}`
   removes them. Proxies never change what you measure or export, so an agent
   only needs them when the user asks for smoother playback.
-- `{op:"relinkMedia", id, src:"/media/…", name?}` — the same footage found
-  elsewhere: put the file in `media/` (copy it, or `montclip_import_media` and
-  `removeMedia` the extra entry it registers), then relink. The note warns when
-  the new file's length differs.
+- `{op:"relinkMedia", id, src:"/media/…", name?}` (and `POST /api/media/relink`
+  `{projectId?, baseRevision, mediaId, src}` for REST/agent callers; the UI's
+  **Relink…** dialog saves through `PUT /api/project` and flags same-name
+  candidates whose size or `sha256` differs) — the same footage moved inside
+  `media/`: updates `src` and probed metadata (`POST /api/media/relink` and
+  media import compute `sha256` asynchronously via `hashFile`'s 256-entry LRU
+  cache keyed on `realpath + size + mtimeNs + ctimeNs + head/tail 4 KiB sample`,
+  never inside patch gates) while keeping `mediaId` and every sequence/comp
+  clip's cuts, keyframes and effects intact. Targets are verified inside
+  `media/` via dual-side `fs.realpath` (blocking `..`, symlinks and junctions
+  without leaking host paths), and `POST /api/media/relink` writes through
+  `server/project-save.js` with `baseRevision` `409` conflict protection.
 - `{op:"replaceMedia", id, src, name?}` — a different file behind the entry;
   clips keep their timing, trimmed to fit (the note says how many). `src` must
   be an existing file under `/media/` or `/library/` of the same kind (an
@@ -2346,10 +2366,13 @@ user drops favourite takes on, cut into the edit from the Source monitor.
     the picture lands on V1 if it is targeted, else the lowest targeted video
     lane (none → the edit lands audio-only); stems land on the first two
     targeted audio lanes. A **selection** is always edited wherever it sits.
-  - **Lock (padlock)** → `lockedTracks`. Nothing on a locked lane can be
-    moved, trimmed, split, deleted or edited in the inspector, and ripples leave
-    it where it is while the other lanes shift. A locked lane is never an edit
-    target. Typical use: lock the music bed, then ripple the picture freely.
+  - **Lock (padlock)** → `lockedTracks`, and **Protect & hide (shield)** on the
+    track header (or right-click **Hide & protect track**) → `hiddenTracks`.
+    The three track switches (`disabledTracks`, `hiddenTracks`, `lockedTracks`)
+    are independent on the track header; nothing on a locked or protected hidden
+    lane can be moved, trimmed, split, deleted, replaced or targeted by
+    `duplicateToOverlay`; patch batches touching them are rejected atomically
+    (`code: "LOCKED"`) with `project.json` bytes and `revision` unchanged.
 - **Clip lock / enable** — right-click a clip, or use the toggles at the top of
   the inspector. `locked: true` pins one clip the same way a locked lane does.
   `disabled: true` (⇧E) keeps the clip on the timeline but drops it from
@@ -2699,7 +2722,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   `EXPORT_BLANK_PICTURE` / `EXPORT_BLANK_SOUND` / `EXPORT_BLANK_BOTH` when the file came out black or
   silent from start to end while the footage in `check` (`{video:[{t, src, at}], audio:[{src, at, dur}]}`) is not
 - Export jobs (what `montclip_export` drives): `POST /api/export/request`
-  `{range? | start?+end?, preview?, profile?, preset?, delivery?, outputs?, where?:"auto"|"tab"|"headless"}` → `{id, status, via, …}`
+  `{range? | start?+end? | segments?:[{start, end, label?}], concat?, idempotencyKey?, preview?, profile?, preset?, delivery?, outputs?, where?:"auto"|"tab"|"headless"}` → `{id, status, via, …}` (with `idempotencyKey`, an in-flight match returns the same job id, a finished match whose output still exists in `exports/` returns `replayed: true`, a multi-segment retry re-encodes only missing segments, and mismatched parameters return **409** `IDEMPOTENCY_CONFLICT`)
   (409 if one is already running, or nothing can render it). `start` / `end` at the top level are the same as
   `range:{start, end}` (both given: they must agree, else `RANGE_CONFLICT`; one alone: `RANGE_INCOMPLETE`). Any other
   field, at the top level or inside `range`, is refused with **400** `{code:"UNKNOWN_FIELD", fields, error}` and nothing
@@ -3313,7 +3336,7 @@ SRT/WebVTT parsing preserves the full normalized cue body instead of truncating 
 
 ### Highlight candidate cards (P2, MontClip)
 
-The Transcript tab's **高光候选 / Highlight candidates** reads local signals only and runs no model. The signals are the timeline's sentences (caption clips), the loudness of each sounding clip's file (read once by the server through ffmpeg as a stream, 8 kHz mono, 0.5 s bins, cached in `analysis/signals/` per file version — `GET /api/signals/loudness?src=` — and mapped onto the timeline through start, in point, speed, volume and gain; without a server, the mix itself in 60 s pieces), and imported danmaku (`project.danmaku`, mapped onto the timeline through each clip that plays its recording, and kept by the editor as it is through load and save) when present. It shows up to 12 candidate ranges, best first, each with reasons that name the signal, the value, the baseline and the window. `highlight-candidates.js` holds the pure logic. **Go to** only moves the playhead; **Keep the ticked ones** keeps the ranges through the range engine as one undo step. With nothing to go on, it says why. Design and clean-room exception: `docs/decisions/2026-11-02-p2-highlight-cards.md`.
+The Transcript tab's **高光候选 / Highlight candidates** reads local signals only and runs no model. The signals are the timeline's sentences (caption clips), the loudness of each sounding clip's file (read once by the server through ffmpeg as a stream, 8 kHz mono, 0.5 s bins, cached in `analysis/signals/` per file version — `GET /api/signals/loudness?src=` — and mapped onto the timeline through start, in point, speed, volume and gain; without a server, the mix itself in 60 s pieces), and imported danmaku (`project.danmaku`, mapped onto the timeline through each clip that plays its recording, and kept by the editor as it is through load and save) when present. It shows up to 12 candidate ranges, best first, each with reasons that name the signal, the value, the baseline and the window. `highlight-candidates.js` holds the pure logic (`loudestWindow` picks the 6 s `[peak - 2s, peak + 4s]` preview window inside `[from, to)`). **听最响的 6 秒 / Play loudest 6s** (shown only when the card has local loudness samples) auditions that window and auto-stops without touching `project.json`, `IN / OUT` or undo; **Go to** moves the playhead; **Keep the ticked ones** keeps the full card ranges through the range engine as one undo step. With nothing to go on, it says why. Design and clean-room exception: `docs/decisions/2026-11-02-p2-highlight-cards.md`.
 
 ### Danmaku (Bilibili recordings)
 
@@ -3379,7 +3402,7 @@ mostly is — let it look, singing, chatting, gaming, watching together — at m
 whole songs, the best part, or 30 s – 1 min), **找高光** (each recording's loudness, its lively parts through the
 highlight engine and, unless the stream is not singing, its songs through `/api/songs`; it can be stopped, and closing
 the dialog keeps it going), **看一遍** (cards best first, the best 3 ticked; each with why it was picked, a strip to drag
-its start and end over 40 s with the sound drawn under it, ±1 / ±5 s, ▶ hear the start or the end, ▶ preview, take it
+its start and end over 40 s with the sound drawn under it, ±1 / ±5 s, ▶ hear the start or the end, ▶ preview, Play loudest 6s when local loudness data is present, take it
 out and put it back; an overview of the whole recording with a box per card) and **导出**. `songs.js` is not accurate
 enough yet to call any song right, so a song card is 「1:12:04 那段」, typed 「可能在唱歌」. Beside each start and end
 time is its level (design v8): 比较可能 (listen before deciding), 估的 (where `songs.js` marked
