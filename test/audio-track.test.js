@@ -177,11 +177,12 @@ test('the editor: the media info lists the tracks with 试听, picking one is an
  const set=app.slice(app.indexOf('function setAudioTrack('),app.indexOf('function setAudioTrack(')+1400);
  a.match(set,/pushUndo\(/);a.match(set,/delete project\.songs\[m\.id\]/);a.match(set,/flushSave\(\)/);
  a.match(set,/redoTrackAnalysis\(m, track, hadSongs\)/,'songs, loudness and captions are redone without a click');
- a.doesNotMatch(set,/m\.channels =|wavePeaks/,'the stems and the waveform follow the entry on their own');
+ a.match(set,/ensureWave\(m\)/,'picking a track reads its waveform again (#425)');
+ a.match(set,/delete m\.channels;/,'and its channel count belongs to that track too (#425)');
  a.match(app,/&to=\$\{to\}&track=\$\{track\}`\)/,'the export mix names the entry\'s track (#397)');
  a.match(app,/const buf = await getAudioBuffer\(m\);\n    await new Promise/,'beats read the picked track, like the export');
  a.match(app,/const buf = await getAudioBuffer\(media\);/,'highlights read the picked track, like the export');
- a.match(app,/const have = runtime\.wavePeaks\.get\(m\.id\), src = m\.src;/,'the waveform is the exported sound');
+ a.match(app,/const key = waveKey\(m\), src = m\.src;/,'the waveform is the exported sound, kept per track (#425)');
  a.match(app,/if \(MediaLib\.audioTrackOf\(m\)\) mo\.audioTrack = m\.audioTrack;/,'the save keeps the pick (the media list is written field by field)');
  a.match(app,/if \(track == null\) track = m \? MediaLib\.audioTrackOf\(m\) : 0;/,'transcription names the track (with main\'s ranges / again after it)');
  a.match(app,/"\/api\/transcript\?src=" \+ encodeURIComponent\(src\) \+ "&track=" \+ track/);
