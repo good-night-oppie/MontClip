@@ -73,7 +73,7 @@ test("transcribe sums the seam counts of its segments: one forced cut in the ton
   a.equal(r.segments, 2);
   a.equal(r.seams.forced.cuts, 1, JSON.stringify(r.seams));
   a.equal(r.seams.quiet.cuts, 1, JSON.stringify(r.seams));
-  for (const k of ["quiet", "forced"]) for (const f of ["cuts", "repeats", "words", "chars"]) a.ok(Number.isInteger(r.seams[k][f]) && r.seams[k][f] >= 0, k + "." + f);
+  for (const k of ["quiet", "forced"]) for (const f of ["cuts", "repeats", "words", "chars", "merges"]) a.ok(Number.isInteger(r.seams[k][f]) && r.seams[k][f] >= 0, k + "." + f);
   a.ok(r.seams.forced.words > 0 && r.seams.quiet.words > 0, "the pieces after each cut added words: " + JSON.stringify(r.seams));
   a.ok(r.words.length > 0 && r.words.every((w) => Array.isArray(w) && w.length === 3), "words stay [text, start, end]");
   a.ok(r.gaps.every((g) => "start" in g && "end" in g && "reason" in g), "gaps stay {start, end, reason}");
@@ -84,7 +84,7 @@ test("a segment decoded whole adds no seam counts: all zeros, still both groups"
   fs.writeFileSync(file, "synthetic media identity");
   const asr = asrWith(pcm(12, 0)).createAsr({ asrDir: E.dir, store: E.store, ffmpeg: "synthetic-pcm", sherpa: fakeSherpa(12) });
   const r = await asr.transcribe(file, {});
-  a.deepEqual(r.seams, { quiet: { cuts: 0, repeats: 0, words: 0, chars: 0 }, forced: { cuts: 0, repeats: 0, words: 0, chars: 0 } });
+  a.deepEqual(r.seams, { quiet: { cuts: 0, repeats: 0, words: 0, chars: 0, merges: 0 }, forced: { cuts: 0, repeats: 0, words: 0, chars: 0, merges: 0 } });
 });
 
 /** server.js with a stand-in speech engine whose transcribe answers each of `results` in turn ({fail} throws). */
