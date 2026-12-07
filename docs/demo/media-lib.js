@@ -32,7 +32,7 @@
   /** Fields the server probes. Written back to the entry; never user-set. */
   // storedWidth / storedHeight: what the file stores, when its pixels aren't square (P6); width / height show.
   // start / audioOffset: where a file's clock starts, when it isn't 0 (#161)
-  const INFO_KEYS = ["size", "fps", "codec", "audioCodec", "audioChannels", "sampleRate", "bitrate", "durationFrom", "start", "audioOffset", "storedWidth", "storedHeight", "audioTracks"];
+  const INFO_KEYS = ["size", "fps", "codec", "audioCodec", "audioChannels", "sampleRate", "bitrate", "durationFrom", "start", "audioOffset", "storedWidth", "storedHeight", "audioTracks", "sha256"];
   const MAX_TAGS = 24, MAX_TAG_LEN = 32;
   const SORT_KEYS = ["name", "kind", "duration", "resolution", "fps", "codec", "audio", "size", "usage"];
 
@@ -570,8 +570,63 @@
    *  linked silently. Two or more such candidates are ambiguous, so the dialog asks. */
   function autoRelinkPick(m, opts) {
     if (!(m && m.size > 0)) return null;
-    const sure = (opts || []).filter((o) => o && o.score >= 150 && o.size === m.size);
+    const sure = (opts || []).filter((o) =>
+      o && o.score >= 150 && o.size === m.size && !(m.sha256 && o.sha256 && m.sha256 !== o.sha256)
+    );
     return sure.length === 1 ? sure[0] : null;
+  }
+
+  /** Strict media resolution by clip.mediaId — never falls back to bare file name. */
+  function resolveClipMedia(doc, clip) {
+    if (!doc || !clip || typeof clip.mediaId !== "string" || !clip.mediaId) return null;
+    const list = Array.isArray(doc.media) ? doc.media : [];
+    return list.find((m) => m && m.id === clip.mediaId) || null;
+  }
+
+  /** Allocate a non-colliding controlled /media/ relative src for same-named imports. */
+  function disambiguateMediaSrc(existingSrcs, desiredName) {
+    const used = new Set((existingSrcs || []).map((s) => String(s || "")));
+    const clean = String(desiredName || "media").replace(/^[\\/]+/, "").split(/[\\/]/).pop() || "media";
+    const dot = clean.lastIndexOf(".");
+    const stemPart = dot > 0 ? clean.slice(0, dot) : clean;
+    const extPart = dot > 0 ? clean.slice(dot) : "";
+    let candidate = clean;
+    let src = "/media/" + encodeURIComponent(candidate);
+    let i = 1;
+    while (used.has(src)) {
+      candidate = `${stemPart}_${i++}${extPart}`;
+      src = "/media/" + encodeURIComponent(candidate);
+    }
+    return { fileName: candidate, src };
+  }
+
+  /** Point media entry `mediaId` at `nextSrc` and refresh probed metadata while leaving
+   *  `mediaId` and all referencing clips across sequences and compositions untouched. */
+  function relinkMedia(doc, mediaId, nextSrc, info, opts = {}) {
+    if (!doc || !Array.isArray(doc.media)) throw new Error("relinkMedia: invalid project document");
+    const m = doc.media.find((x) => x && x.id === mediaId);
+    if (!m) throw Object.assign(new Error(`relinkMedia: no media ${mediaId}`), { code: "MEDIA_NOT_FOUND" });
+    const src = String(nextSrc || "");
+    const allowLib = opts.allowLibrary !== false;
+    if (!(src.startsWith("/media/") || (allowLib && src.startsWith("/library/"))))
+      throw Object.assign(new Error(`relinkMedia: src must be a /media/…${allowLib ? " or /library/…" : ""} path`), { code: "MEDIA_PATH_OUTSIDE_ROOT" });
+    if (info === null) throw Object.assign(new Error(`relinkMedia: no file at ${src}`), { code: "MEDIA_FILE_NOT_FOUND" });
+    const kindOf = kindFromName(src);
+    if (kindOf && kindOf !== m.kind && !(m.kind === "audio" && kindOf === "video"))
+      throw Object.assign(new Error(`relinkMedia: ${src} is ${kindOf === "audio" || kindOf === "image" ? "an" : "a"} ${kindOf} file, but ${m.id} is ${m.kind}`), { code: "MEDIA_KIND_MISMATCH" });
+    const oldDur = m.duration;
+    m.src = src;
+    for (const k of INFO_KEYS) delete m[k];
+    if (opts.name) m.name = String(opts.name).trim().slice(0, 200);
+    if (info) {
+      for (const k of INFO_KEYS) if (info[k] != null) m[k] = info[k];
+      if (info.duration > 0 && m.kind !== "image" && m.kind !== "svg") m.duration = info.duration;
+      if (info.width > 0) { m.width = info.width; m.height = info.height; }
+    }
+    let warning = null;
+    if (oldDur > 0 && m.duration > 0 && Math.abs(oldDur - m.duration) > 0.1)
+      warning = `warning: ${m.duration}s, the media was ${oldDur}s — is it the same footage?`;
+    return { media: m, warning };
   }
 
   /* An import in the bin (「正在导入… n%」): the copy into the project, then — for the files the server tidies with
@@ -586,7 +641,7 @@
   return {
     importTidies, importPercent,
     KINDS, INFO_KEYS, SORT_KEYS, MAX_TAGS,
-    srcName, relinkScore, relinkWhyKeys, relinkWasParts, fmtHms, autoRelinkPick, kindFromName,
+    srcName, relinkScore, relinkWhyKeys, relinkWasParts, fmtHms, autoRelinkPick, kindFromName, resolveClipMedia, disambiguateMediaSrc, relinkMedia,
     parseProbe, probeClock, needsFirstAudioPts, needsInfo, audioTrackOf, sameInfo, serverDuration, cannotCut, displaySize, slowToSeek, swapMedia, applyBackfill, fitClips, fmtSize, fmtFps, fmtRes, fmtAudio, fmtDur, describe,
     STANDARD_FPS, standardFps, sourceCanvas, canvasFollowsSource,
     normalizeTags, allTags, normalizeCollections, normalizeGaps,

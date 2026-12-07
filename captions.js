@@ -226,13 +226,17 @@
    *  lane when it is free then; else a new one above it ({track, add:true}). */
   function trackFor(doc, from, to) {
     const clips = Array.isArray(doc.clips) ? doc.clips : [];
+    const protectedSet = new Set([
+      ...(Array.isArray(doc.lockedTracks) ? doc.lockedTracks : []),
+      ...(Array.isArray(doc.hiddenTracks) ? doc.hiddenTracks : []),
+    ]);
     const caps = clips.filter(isCaption);
     if (caps.length) return { track: caps[0].track, add: false };
     const lanes = (Array.isArray(doc.tracks) && doc.tracks.length ? doc.tracks : DEFAULT_TRACKS).filter((t) => t && t.kind === "video").map((t) => t.id);
     for (const c of clips) if (/^V\d+$/.test(c.track) && !lanes.includes(c.track)) lanes.push(c.track);
     lanes.sort((a, b) => +b.slice(1) - +a.slice(1));
     const top = lanes[0] || "V1";
-    const busy = clips.some((c) => c.track === top && c.start < to && c.start + c.duration > from);
+    const busy = protectedSet.has(top) || clips.some((c) => c.track === top && c.start < to && c.start + c.duration > from);
     const n = +top.slice(1) + 1;
     if (!busy || n > 16) return { track: top, add: false };
     return { track: "V" + n, add: true };

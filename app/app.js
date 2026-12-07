@@ -536,8 +536,10 @@ function removeTimelineTrack(trackId) {
     project.disabledTracks = [...state.disabledTracks].sort();
   }
   state.lockedTracks.delete(trackId);
+  state.hiddenTracks.delete(trackId);
   state.untargetedTracks.delete(trackId);
   project.lockedTracks = [...state.lockedTracks].sort();
+  project.hiddenTracks = [...state.hiddenTracks].sort();
   project.untargetedTracks = [...state.untargetedTracks].sort();
   if (Array.isArray(state.soloRestore)) {
     state.soloRestore = state.soloRestore.filter((id) => id !== trackId);
@@ -577,6 +579,16 @@ function showTrackCtxMenu(clientX, clientY, track) {
     });
   }
   menu.appendChild(btn);
+  const hideBtn = document.createElement("button");
+  hideBtn.type = "button";
+  hideBtn.className = "ctx-item";
+  const isHiddenProt = state.hiddenTracks.has(track.id);
+  hideBtn.textContent = uiText(isHiddenProt ? "own.track-unhide-protect" : "own.track-hide-protect");
+  hideBtn.addEventListener("click", () => {
+    hideTrackCtxMenu();
+    toggleTrackHiddenProtected(track.id);
+  });
+  menu.appendChild(hideBtn);
   document.body.appendChild(menu);
   trackCtxMenu = menu;
   const pad = 6;
@@ -608,17 +620,24 @@ function showClipCtxMenu(clientX, clientY, c) {
     return btn;
   };
   const anyEnabled = group.some((x) => x.disabled !== true);
-  const anyUnlocked = group.some((x) => x.locked !== true);
+  const selfLocked = group.some((x) => x.locked === true);
+  const hidTrk = group.find((x) => isTrackHiddenProtected(x.track))?.track || null;
+  const lckTrk = group.find((x) => isTrackExplicitlyLocked(x.track))?.track || null;
   const locked = group.some(isClipLocked);
-  item(anyEnabled ? uiText("own.clip-disable") : "Enable clip", "Shift+E", toggleClipsDisabled,
-    locked ? "Locked — unlock to change" : null);
-  item(anyUnlocked ? uiText("own.clip-lock") : "Unlock clip", "", toggleClipsLocked);
+  const blockedHint = hidTrk ? uiText("own.toast-blocked-hidden", { id: hidTrk })
+    : lckTrk ? uiText("own.toast-blocked-track", { id: lckTrk })
+    : (locked ? uiText("own.toast-blocked-clip") : null);
+  item(anyEnabled ? uiText("own.clip-disable") : "Enable clip", "Shift+E", toggleClipsDisabled, blockedHint);
+  item(selfLocked ? uiText("own.clip-unlock-hint") : uiText("own.clip-lock"), "", toggleClipsLocked,
+    !selfLocked && (hidTrk || lckTrk) ? blockedHint : null);
   if (group.some((x) => x.kind === "audio")) {
-    item("Crossfade with neighbours", "Shift+D", () => crossfadeSelected(), locked ? "Locked — unlock to change" : null);
-    item("Auto-duck under other tracks", "", () => autoDuckClips(selectedClips()), locked ? "Locked — unlock to change" : null);
+    item("Crossfade with neighbours", "Shift+D", () => crossfadeSelected(), blockedHint);
+    item("Auto-duck under other tracks", "", () => autoDuckClips(selectedClips()), blockedHint);
   }
   if (group.some((x) => x.kind === "audio" || x.kind === "video"))
     item("Find silences", "", () => findSilences(selectedClips()));
+  if (selectedClips().some((x) => x.kind !== "audio"))
+    item(uiText("own.clip-dup-overlay"), "", () => duplicateSelectedToOverlay());
   if (selectedClips().some((x) => isVisualClip(x) && x.kind !== "null"))
     item(uiText("own.clip-parent-null"), "", parentSelectionToNull, locked ? "Locked — unlock to change" : null);
   item(uiText("term.precompose"), "", precomposeSelection, locked ? "Locked — unlock to change" : null);
@@ -715,6 +734,7 @@ const project = {
   outPoint: null, // timeline work-area OUT (seconds), or null
   disabledTracks: [], // track ids (V4…A3) hidden from preview/export when listed
   lockedTracks: [],     // track ids no edit may change (UI and MCP patch)
+  hiddenTracks: [],     // track ids both hidden from output and write-protected
   untargetedTracks: [], // track ids edits skip (split, insert, ripple, close gap…)
   exportFrame: null, // optional {x,y,w,h} delivery crop inside width×height canvas
   encodeProfile: null, // optional fast-export profile id (overrides browser setting)
@@ -763,6 +783,7 @@ const state = {
   binTab: "project",     // project | elements | sfx | svg | shapes
   disabledTracks: new Set(), // mirror of project.disabledTracks for fast lookup
   lockedTracks: new Set(),   // mirror of project.lockedTracks
+  hiddenTracks: new Set(),   // mirror of project.hiddenTracks
   untargetedTracks: new Set(), // mirror of project.untargetedTracks
   tool: "select",            // timeline edit tool: select | ripple | roll | slip | slide
   soloId: null,              // track id when solo is active, else null
@@ -776,7 +797,7 @@ function normalizeDisabledTracks(raw) {
   return [...new Set(arr.filter((id) => TRACK_IDS.has(id)))].sort();
 }
 function isTrackEnabled(id) {
-  return !state.disabledTracks.has(id);
+  return !state.disabledTracks.has(id) && !(state.hiddenTracks && state.hiddenTracks.has(id));
 }
 /* ── Track targeting, locks and clip enable ──
    Three independent switches, Premiere-style:
@@ -788,7 +809,41 @@ function isTrackEnabled(id) {
    A clip can also be locked or disabled on its own. A linked A/V group with
    any locked member counts as locked as a whole, so sync lock never splits it. */
 function isTrackTargeted(id) { return !state.untargetedTracks.has(id); }
-function isTrackLocked(id) { return state.lockedTracks.has(id); }
+function isTrackExplicitlyLocked(id) { return state.lockedTracks.has(id); }
+function isTrackHiddenProtected(id) { return !!(state.hiddenTracks && state.hiddenTracks.has(id)); }
+function isTrackWriteBlocked(id) { return isTrackExplicitlyLocked(id) || isTrackHiddenProtected(id); }
+function isTrackLocked(id) { return isTrackWriteBlocked(id); }
+function sayUi(key, vars, fallback) {
+  return typeof uiText === "function" ? uiText(key, vars) : fallback;
+}
+function toastTrackBlocked(id) {
+  if (isTrackHiddenProtected(id)) {
+    toast(sayUi("own.toast-blocked-hidden", { id }, `Locked (hidden & protected track ${id}) — click the shield button on the track header to unprotect before editing`));
+  } else {
+    toast(sayUi("own.toast-blocked-track", { id }, `Locked — click the lock button on track ${id} to unlock before editing`));
+  }
+}
+function syncAddedVideoTracks(addedIds) {
+  if (!Array.isArray(addedIds) || !addedIds.length) return;
+  for (const tid of addedIds) {
+    if (!TRACKS.some((t) => t.id === tid)) {
+      const tr = typeof makeTrack === "function" ? makeTrack(tid, "video") : { id: tid, kind: "video" };
+      TRACKS.push(tr);
+    }
+  }
+  TRACKS.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "video" ? -1 : 1;
+    const na = parseInt(a.id.slice(1), 10) || 0, nb = parseInt(b.id.slice(1), 10) || 0;
+    return a.kind === "video" ? nb - na : na - nb;
+  });
+  if (typeof syncTrackIds === "function") syncTrackIds();
+  if (typeof applyTrackHeights === "function") applyTrackHeights();
+  if (typeof serializeTracks === "function") project.tracks = serializeTracks();
+  if (typeof buildTrackDOM === "function") {
+    buildTrackDOM();
+    syncAllTrackDisabledUI();
+  }
+}
 /* Timeline edit ops (split, ripple, insert, trims, crossfade…) live in
    edit-ops.js, shared with the MCP server so an agent's patch op and the
    editor's shortcut run the same code. The wrappers below add undo,
@@ -806,6 +861,7 @@ const EDIT = MontClipEdit.create({
     if (m.kind === "video" && c) reconcileAudioChannels(c, true);
   },
   defaultProps: () => DEFAULT_PROPS,
+  onAddTracks: (ids) => syncAddedVideoTracks(ids),
 });
 const {
   isEditTarget, isClipLocked, isGroupLocked, withoutLocked, editTargetTracks, withLinked, relinkClips,
@@ -818,22 +874,48 @@ function clipRenders(c) {
   if (c._comp) return c._on !== false && (c.kind !== "audio" || isTrackEnabled(c.track));
   return isTrackEnabled(c.track) && c.disabled !== true;
 }
-function toastLocked(partial = false) {
-  toast(partial ? "Locked clips were left untouched — unlock them to edit"
-    : "Locked — unlock the clip or its track to edit");
+function toastLocked(partial = false, targetTrack = null) {
+  if (partial) {
+    toast(sayUi("own.toast-blocked-partial", null, "Locked clips were left untouched — unlock them to edit"));
+    return;
+  }
+  const sel = typeof selectedClips === "function" ? withLinked(selectedClips()) : [];
+  const hidId = (targetTrack && isTrackHiddenProtected(targetTrack)) ? targetTrack
+    : (sel.find((c) => isTrackHiddenProtected(c.track))?.track || null);
+  if (hidId) { toastTrackBlocked(hidId); return; }
+  const lckId = (targetTrack && isTrackExplicitlyLocked(targetTrack)) ? targetTrack
+    : (sel.find((c) => isTrackExplicitlyLocked(c.track))?.track || null);
+  if (lckId) { toastTrackBlocked(lckId); return; }
+  toast(sayUi("own.toast-blocked-clip", null, "Locked — unlock the clip or its track to edit"));
 }
 function syncTrackDisabledUI(id) {
   const on = isTrackEnabled(id);
+  const manualOff = state.disabledTracks.has(id);
+  const hiddenProt = isTrackHiddenProtected(id);
+  const explicitLock = isTrackExplicitlyLocked(id);
   const solo = state.soloId === id;
   const head = els.trackHeaders.querySelector(`.track-head[data-track="${id}"]`);
   const row = els.tracks.querySelector(`.track[data-track="${id}"]`);
   if (head) {
-    head.classList.toggle("disabled", !on);
+    head.classList.toggle("disabled", manualOff);
+    head.classList.toggle("hidden-protected", hiddenProt);
     head.classList.toggle("solo", solo);
     const btn = head.querySelector(".track-toggle");
     if (btn) {
-      btn.setAttribute("aria-pressed", on ? "true" : "false");
-      btn.title = on ? "Disable track" : "Enable track";
+      btn.setAttribute("aria-pressed", manualOff ? "false" : "true");
+      btn.title = hiddenProt && !manualOff
+        ? sayUi("own.track-eye-under-protect", null, "Output hidden by track protection (click shield to unprotect)")
+        : (!manualOff ? "Disable track" : "Enable track");
+    }
+    const pBtn = head.querySelector(".track-protect-btn");
+    if (pBtn) {
+      const pTitle = hiddenProt
+        ? sayUi("own.track-unhide-protect", null, "Protected & hidden: click to unprotect")
+        : sayUi("own.track-hide-protect", null, "Hide & protect track (hide output and block edits)");
+      pBtn.setAttribute("aria-pressed", hiddenProt ? "true" : "false");
+      pBtn.setAttribute("aria-label", pTitle);
+      pBtn.classList.toggle("active", hiddenProt);
+      pBtn.title = pTitle;
     }
     const sBtn = head.querySelector(".track-solo");
     if (sBtn) {
@@ -842,9 +924,9 @@ function syncTrackDisabledUI(id) {
       sBtn.title = solo ? "Unsolo track" : "Solo track (mute all others)";
     }
   }
-  const locked = isTrackLocked(id), targeted = isTrackTargeted(id);
+  const targeted = isTrackTargeted(id);
   if (head) {
-    head.classList.toggle("locked", locked);
+    head.classList.toggle("locked", explicitLock);
     head.classList.toggle("untargeted", !targeted);
     const tBtn = head.querySelector(".track-id");
     if (tBtn) {
@@ -855,15 +937,20 @@ function syncTrackDisabledUI(id) {
     }
     const lBtn = head.querySelector(".track-lock");
     if (lBtn) {
-      lBtn.setAttribute("aria-pressed", locked ? "true" : "false");
-      lBtn.classList.toggle("on", locked);
-      lBtn.title = locked ? "Unlock track" : "Lock track — nothing on it can be edited or moved";
+      const lTitle = explicitLock
+        ? sayUi("own.track-unlock-title", null, "Unlock track")
+        : sayUi("own.track-lock-title", null, "Lock track — nothing on it can be edited or moved");
+      lBtn.setAttribute("aria-pressed", explicitLock ? "true" : "false");
+      lBtn.setAttribute("aria-label", lTitle);
+      lBtn.classList.toggle("on", explicitLock);
+      lBtn.title = lTitle;
     }
   }
   if (row) {
     row.classList.toggle("disabled", !on);
+    row.classList.toggle("hidden-protected", hiddenProt);
     row.classList.toggle("solo", solo);
-    row.classList.toggle("locked", locked);
+    row.classList.toggle("locked", explicitLock || hiddenProt);
   }
   syncMixerStrip(id);
 }
@@ -911,6 +998,22 @@ function toggleTrackLocked(id) {
   state.dirtyTimeline = true; // clips on the lane redraw with the lock hatch
   renderInspector();
   scheduleSave();
+}
+function toggleTrackHiddenProtected(id, { silent = false } = {}) {
+  if (!TRACK_IDS.has(id)) return;
+  const enabling = !state.hiddenTracks.has(id);
+  if (enabling) state.hiddenTracks.add(id);
+  else state.hiddenTracks.delete(id);
+  project.hiddenTracks = [...state.hiddenTracks].sort();
+  syncAllTrackDisabledUI();
+  state.dirtyTimeline = true;
+  renderInspector();
+  scheduleSave();
+  if (!silent) {
+    toast(enabling
+      ? sayUi("own.toast-track-protect-on", { id }, `Protected & hid track ${id}`)
+      : sayUi("own.toast-track-protect-off", { id }, `Unprotected track ${id}`));
+  }
 }
 function toggleTrackTargeted(id) {
   if (!TRACK_IDS.has(id)) return;
@@ -1967,8 +2070,10 @@ function applyProject(data, opts = {}) {
   }
   state.disabledTracks = new Set(disabledTracks);
   project.lockedTracks = normalizeDisabledTracks(data.lockedTracks);
+  project.hiddenTracks = normalizeDisabledTracks(data.hiddenTracks);
   project.untargetedTracks = normalizeDisabledTracks(data.untargetedTracks);
   state.lockedTracks = new Set(project.lockedTracks);
+  state.hiddenTracks = new Set(project.hiddenTracks);
   state.untargetedTracks = new Set(project.untargetedTracks);
   state.soloId = null;
   state.soloRestore = null;
@@ -2205,8 +2310,10 @@ function projectJSONHere() {
   const collections = MediaLib.normalizeCollections(project.collections, out.media);
   if (collections.length) out.collections = collections;
   const locked = normalizeDisabledTracks(project.lockedTracks);
+  const hidden = normalizeDisabledTracks(project.hiddenTracks);
   const untargeted = normalizeDisabledTracks(project.untargetedTracks);
   if (locked.length) out.lockedTracks = locked;
+  if (hidden.length) out.hiddenTracks = hidden;
   if (untargeted.length) out.untargetedTracks = untargeted;
   const ef = getExportFrame();
   if (ef) out.exportFrame = ef;
@@ -2754,7 +2861,7 @@ async function importFiles(fileList) {
     const kind = mediaKindFromFile(file);
     if (!kind) { skipped++; continue; }
     const flv = /\.flv$/i.test(file.name);
-    let src, originalSrc, preparation, gaps, flvImport = null, transient = false;
+    let src, originalSrc, preparation, gaps, sha256, flvImport = null, transient = false;
     // 「正在导入… n%」 in the bin while the server copies and tidies it (the desktop FLV import has its own dialog)
     const ticket = state.connected && !(flv && globalThis.montclipFlv) ? importingStart(file.name) : null;
     try {
@@ -2769,7 +2876,7 @@ async function importFiles(fileList) {
         try {
           const res = await uploadWithProgress(file, ticket, (sent) => importingSet(ticket, { sent }));
           if (!res.ok) throw refused(res.status, res.json);
-          ({src, originalSrc, preparation, gaps} = res.json);
+          ({src, originalSrc, preparation, gaps, sha256} = res.json);
         } catch (error) {
           if (!flv) { src = URL.createObjectURL(file); transient = true; }
           else {
@@ -2792,6 +2899,7 @@ async function importFiles(fileList) {
         src = URL.createObjectURL(file); transient = true;
       }
       const m = { id: "m_" + uid(), name: file.name, kind, src, transient, folderId };
+      if (sha256) m.sha256 = sha256;
       if (originalSrc) Object.assign(m, {originalSrc, preparation});
       // where the recording broke, for the timeline's marks (faint: a small drop; labelled: a break that was converted)
       const marks = MediaLib.normalizeGaps(gaps);
@@ -3953,7 +4061,7 @@ async function setMediaSource(m, src, mode, name, quiet = false) {
   mediaOffline.delete(m.id);
   reloadMediaSource(m, oldSrc);
   try { await loadMediaMetadata(m); } catch { }
-  let msg = mode === "replace" ? `Replaced ${m.name}` : `Relinked ${m.name}`;
+  let msg = mode === "replace" ? `Replaced ${m.name}` : sayUi("own.toast-relinked", { name: m.name }, `Relinked ${m.name}`);
   if (mode === "relink" && oldDur > 0 && m.duration > 0 && Math.abs(oldDur - m.duration) > 0.1)
     msg += ` — but it is ${fmt(m.duration)} long, the original was ${fmt(oldDur)}: is it the same footage?`;
   if (mode === "replace" && m.duration > 0) {
@@ -4143,7 +4251,11 @@ async function openRelinkDialog(list) {
       const opt = (v, label) => { const o = document.createElement("option"); o.value = v; o.textContent = label; sel.appendChild(o); };
       opt("", uiText(options.length || cur ? "own.rl-leave" : "own.rl-not-found"));
       if (cur && !options.some((o) => o.src === cur.src)) opt(cur.src, cur.label);
-      for (const o of options) opt(o.src, `${decodeURIComponent(o.path || o.src)} · ${MediaLib.fmtSize(o.size)} (${MediaLib.relinkWhyKeys(o.why).map((k) => uiText("own." + k)).join("")})`);
+      for (const o of options) {
+        const diffWarn = o.name === m.name && ((m.sha256 && o.sha256 && m.sha256 !== o.sha256) || (m.size > 0 && o.size > 0 && o.size !== m.size))
+          ? ` · ${uiText("own.rl-diff-warn")}` : "";
+        opt(o.src, `${decodeURIComponent(o.path || o.src)} · ${MediaLib.fmtSize(o.size)} (${MediaLib.relinkWhyKeys(o.why).map((k) => uiText("own." + k)).join("")})${diffWarn}`);
+      }
       sel.value = cur ? cur.src : "";
       sel.addEventListener("change", () => {
         const o = options.find((x) => x.src === sel.value);
@@ -4205,7 +4317,9 @@ async function openRelinkDialog(list) {
     for (const m of list) {
       const opts = optsOf(m);
       cands.set(m.id, opts);
-      if (opts[0] && opts[0].score >= 100 && !pick.get(m.id)) { pick.set(m.id, { src: opts[0].src, label: opts[0].name }); pre++; }
+      const safePre = opts[0] && !(m.sha256 && opts[0].sha256 && m.sha256 !== opts[0].sha256) &&
+        !(m.size > 0 && opts[0].size > 0 && (Math.max(m.size, opts[0].size) / Math.min(m.size, opts[0].size) > 1.2));
+      if (opts[0] && opts[0].score >= 100 && safePre && !pick.get(m.id)) { pick.set(m.id, { src: opts[0].src, label: opts[0].name }); pre++; }
     }
     status.textContent = pre ? uiText("own.rl-pre", { pre, n: list.length }) : "";
     render();
@@ -5150,7 +5264,7 @@ function timelineExtraSnapshot() {
   const out = {};
   if (typeof serializeTracks === "function") out.tracks = serializeTracks();
   else if (Array.isArray(project.tracks)) out.tracks = JSON.parse(JSON.stringify(project.tracks));
-  for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
+  for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "hiddenTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
     if (project[k] !== undefined) out[k] = JSON.parse(JSON.stringify(project[k]));
   }
   return out;
@@ -5218,6 +5332,12 @@ function restoreSnapshot(json) {
   else if (Array.isArray(snap.clipsOnly)) project.clips = snap.clipsOnly;   // a gesture's clips-only step with its event id
   else {
     project.clips = snap.clips; project.markers = snap.markers; if (snap.comps) project.comps = snap.comps;
+    if (Object.hasOwn(snap, "tracks")) {
+      applyTracksFromProject(snap.tracks);
+      project.tracks = snap.tracks ? serializeTracks() : null;
+      buildTrackDOM();
+      syncAllTrackDisabledUI();
+    }
     if (snap.rangeState) Object.assign(project, snap.rangeState);
     if (snap.timelineExtra && typeof snap.timelineExtra === "object") {
       if (Object.hasOwn(snap.timelineExtra, "tracks")) {
@@ -5230,10 +5350,10 @@ function restoreSnapshot(json) {
           project.tracks = Array.isArray(v) ? JSON.parse(JSON.stringify(v)) : [];
         }
       }
-      for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
+      for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "hiddenTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
         if (Object.hasOwn(snap.timelineExtra, k) && snap.timelineExtra[k] !== undefined) {
           project[k] = JSON.parse(JSON.stringify(snap.timelineExtra[k]));
-        } else if (k === "disabledTracks" || k === "lockedTracks" || k === "untargetedTracks" || k === "captionOmissions" || k === "buses") {
+        } else if (k === "disabledTracks" || k === "lockedTracks" || k === "hiddenTracks" || k === "untargetedTracks" || k === "captionOmissions" || k === "buses") {
           project[k] = [];
         } else if (k === "inPoint" || k === "outPoint" || k === "master" || k === "danmaku") {
           project[k] = null;
@@ -5245,10 +5365,12 @@ function restoreSnapshot(json) {
         : (Array.isArray(arr) ? [...new Set(arr.filter((x) => typeof x === "string"))].sort() : []);
       project.disabledTracks = normTrackList(project.disabledTracks);
       project.lockedTracks = normTrackList(project.lockedTracks);
+      project.hiddenTracks = normTrackList(project.hiddenTracks);
       project.untargetedTracks = normTrackList(project.untargetedTracks);
       if (typeof state !== "undefined" && state) {
         state.disabledTracks = new Set(project.disabledTracks);
         state.lockedTracks = new Set(project.lockedTracks);
+        state.hiddenTracks = new Set(project.hiddenTracks);
         state.untargetedTracks = new Set(project.untargetedTracks);
         state.soloId = null;
         state.soloRestore = null;
@@ -5273,7 +5395,7 @@ function restoreSnapshot(json) {
  *  so a single Undo or Redo puts the entire batch back at once. */
 function counterSnapshot(snap) {
   if (typeof snap !== "string" || !snap.startsWith("{")) return undoSnapshot();
-  const special = snap.includes('"rangeState":') || snap.includes('"media":') || snap.includes('"timelineExtra":')
+  const special = snap.includes('"tracks":') || snap.includes('"rangeState":') || snap.includes('"media":') || snap.includes('"timelineExtra":')
     || snap.includes('"batchId":') || snap.includes('"batchEvents":') || snap.includes('"outside":') || snap.includes('"agentApplyId":');
   if (!special) return undoSnapshot();
   let parsed = null;
@@ -5285,12 +5407,13 @@ function counterSnapshot(snap) {
   if (Array.isArray(parsed.batchEvents)) out.batchEvents = parsed.batchEvents;
   if (parsed.agentApplyId) out.agentApplyId = parsed.agentApplyId;
   Object.assign(out, JSON.parse(undoSnapshot()));
+  if (Object.hasOwn(parsed, "tracks")) out.tracks = project.tracks ? serializeTracks() : null;
   if (parsed.rangeState) {
     out.rangeState = { inPoint: project.inPoint ?? null, outPoint: project.outPoint ?? null, captionOmissions: project.captionOmissions || [] };
   }
   if (parsed.timelineExtra && typeof parsed.timelineExtra === "object") {
     const extra = { tracks: typeof serializeTracks === "function" ? serializeTracks() : JSON.parse(JSON.stringify(project.tracks || [])) };
-    for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
+    for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "hiddenTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
       if (project[k] !== undefined) extra[k] = JSON.parse(JSON.stringify(project[k]));
     }
     out.timelineExtra = extra;
@@ -5690,7 +5813,7 @@ function addClipFromMedia(m, trackId, at) {
   trackId = trackId || defaultTrackFor(kind);
   const tr = TRACKS.find((t) => t.id === trackId);
   if (!tr || (kind === "audio") !== (tr.kind === "audio")) trackId = defaultTrackFor(kind);
-  if (isTrackLocked(trackId)) { toast(`${trackId} is locked — unlock it to add clips`); return null; }
+  if (isTrackLocked(trackId)) { toastTrackBlocked(trackId); return null; }
   // nothing could read its length (a recording cut off before it was saved): never placed at a made-up 5 s (europa P3)
   if (MediaLib.cannotCut(m)) { toast(uiText("own.media-cannot-cut", { name: m.name })); return null; }
   pushUndo();
@@ -6126,7 +6249,7 @@ function openMediaPicker(anchor, c) {
 }
 function closeMediaPicker() { if (runtime.mediaMenu) runtime.mediaMenu.close(); }
 function addTitle() {
-  if (isTrackLocked("V2")) { toast("V2 is locked — unlock it to add a title"); return; }
+  if (isTrackLocked("V2")) { toastTrackBlocked("V2"); return; }
   pushUndo();
   const c = {
     id: "c_" + uid(), mediaId: null, kind: "text", track: "V2",
@@ -6140,7 +6263,7 @@ function addTitle() {
   selectClip(c.id); scheduleSave();
 }
 function addAdjust() {
-  if (isTrackLocked("V3")) { toast("V3 is locked — unlock it to add an adjustment layer"); return; }
+  if (isTrackLocked("V3")) { toastTrackBlocked("V3"); return; }
   pushUndo();
   const c = {
     id: "c_" + uid(), mediaId: null, kind: "adjust", track: "V3",
@@ -6169,6 +6292,35 @@ function rippleDeleteSelected() {
   setSelection([]);
   state.dirtyTimeline = true;
   scheduleSave(); renderInspector();
+}
+/** Copy selected visual clip(s) in-place onto an upper available video overlay track
+ *  as a single undoable step without lengthening total project duration. */
+function duplicateSelectedToOverlay(targetTrack) {
+  const explicitTrack = typeof targetTrack === "string" && targetTrack ? targetTrack : undefined;
+  const sel = selectedClips().filter((c) => c.kind !== "audio");
+  if (!sel.length) {
+    toast("Select a visual clip to duplicate to an overlay track");
+    return null;
+  }
+  const tracksBefore = TRACKS.map((t) => ({ id: t.id, kind: t.kind }));
+  const baseSnap = undoSnapshot();
+  const snapObj = baseSnap ? JSON.parse(baseSnap) : { clips: JSON.parse(JSON.stringify(project.clips)), markers: JSON.parse(JSON.stringify(project.markers || [])), comps: JSON.parse(JSON.stringify(project.comps || [])) };
+  const snapWithTracks = JSON.stringify({ ...snapObj, tracks: project.tracks ? JSON.parse(JSON.stringify(project.tracks)) : tracksBefore });
+  const r = EDIT.duplicateToOverlay(sel, explicitTrack ? { track: explicitTrack } : {});
+  if (r.error) {
+    if (r.code === "LOCKED") toastLocked(false, explicitTrack || null);
+    else toast(r.error);
+    return null;
+  }
+  pushUndo(r.addedTracks.length ? snapWithTracks : (baseSnap || JSON.stringify(snapObj)));
+  setSelection(r.created.map((c) => c.id));
+  state.dirtyTimeline = true;
+  if (typeof rebuildClips === "function") rebuildClips();
+  scheduleSave(); renderInspector();
+  const destTracks = [...new Set(r.created.map((c) => c.track))].join(", ");
+  const srcTracks = [...new Set(sel.map((c) => c.track))].join(", ");
+  toast(sayUi("own.toast-dup-overlay", { to: destTracks, from: srcTracks }, `Duplicated to overlay track ${destTracks} (from ${srcTracks})`));
+  return r;
 }
 const GAP_EPS = MontClipEdit.GAP_EPS;
 /* Sync-safe close (EDIT.closeGapAt): every targeted track must have a gap at
@@ -6496,15 +6648,22 @@ function buildTrackDOM() {
   els.tracks.innerHTML = "";
   for (const t of TRACKS) {
     const on = isTrackEnabled(t.id);
+    const manualOff = state.disabledTracks.has(t.id);
+    const hiddenProt = isTrackHiddenProtected(t.id);
     const solo = state.soloId === t.id;
     const h = document.createElement("div");
-    h.className = "track-head" + (on ? "" : " disabled") + (solo ? " solo" : "");
+    h.className = "track-head" + (manualOff ? " disabled" : "") + (hiddenProt ? " hidden-protected" : "") + (solo ? " solo" : "");
     h.dataset.track = t.id;
     h.style.height = t.h + "px";
+    const pTitle = hiddenProt
+      ? sayUi("own.track-unhide-protect", null, "Protected & hidden: click to unprotect")
+      : sayUi("own.track-hide-protect", null, "Hide & protect track (hide output and block edits)");
     h.innerHTML =
-      `<button type="button" class="track-toggle" aria-pressed="${escapeHtml(on)}" ` +
-      `title="${on ? "Disable track" : "Enable track"}" style="color:${t.color}">` +
+      `<button type="button" class="track-toggle" aria-pressed="${escapeHtml(!manualOff)}" ` +
+      `title="${!manualOff ? "Disable track" : "Enable track"}" style="color:${t.color}">` +
       `${trackToggleIcon(t.kind)}</button>` +
+      `<button type="button" class="track-protect-btn${hiddenProt ? " active" : ""}" aria-pressed="${escapeHtml(hiddenProt)}" ` +
+      `aria-label="${escapeHtml(pTitle)}" title="${escapeHtml(pTitle)}"><svg class="track-ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.5L2.5 3.8v4.1c0 3.5 2.3 6.5 5.5 7.6 3.2-1.1 5.5-4.1 5.5-7.6V3.8L8 1.5zm-.6 7.6L5.6 7.3l-.9.9 2.7 2.7 4.1-4.1-.9-.9-3.2 3.2z"/></svg></button>` +
       `<button type="button" class="track-id">${escapeHtml(t.id)}</button>` +
       `<button type="button" class="track-lock" aria-pressed="false">${TRACK_LOCK_ICON}</button>` +
       `<button type="button" class="track-solo${solo ? " on" : ""}" aria-pressed="${escapeHtml(solo)}" ` +
@@ -6513,6 +6672,11 @@ function buildTrackDOM() {
       ev.preventDefault();
       ev.stopPropagation();
       toggleTrackEnabled(t.id);
+    });
+    h.querySelector(".track-protect-btn").addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleTrackHiddenProtected(t.id);
     });
     h.querySelector(".track-solo").addEventListener("click", (ev) => {
       ev.preventDefault();
@@ -8381,16 +8545,33 @@ const selectedClips = () => project.clips.filter((c) => state.selIds.has(c.id));
 /* Enable / lock / link toggles at the top of the inspector. They stay live
    while the clip is locked — this is where you unlock it. */
 function clipStatusBar(c) {
-  const locked = isGroupLocked(c), disabled = c.disabled === true;
+  const group = withLinked([c]);
+  const selfLocked = group.some((x) => x.locked === true);
+  const hidTrk = group.find((x) => isTrackHiddenProtected(x.track))?.track || null;
+  const lckTrk = group.find((x) => isTrackExplicitlyLocked(x.track))?.track || null;
+  const disabled = c.disabled === true;
   const linked = !!(c.linkGroup || c.linkedId);
   const canLink = !linked && (c.kind === "video" || c.kind === "audio") && c.unlinked === true;
   const b = (cmd, on, label, title, extra = "") =>
     `<button type="button" class="clip-flag${on ? " on" : ""}" data-clip-cmd="${escapeHtml(cmd)}" aria-pressed="${escapeHtml(on)}" title="${escapeHtml(shortcutTitle(title))}"${extra}>${escapeHtml(label)}</button>`;
+  let lockLabel, lockTitle;
+  if (selfLocked) {
+    lockLabel = sayUi("own.clip-locked-state", null, "Locked");
+    lockTitle = sayUi("own.clip-unlock-hint", null, "Click to unlock clip");
+  } else if (hidTrk) {
+    lockLabel = sayUi("own.clip-protected-by-track", { id: hidTrk }, `Protected (${hidTrk})`);
+    lockTitle = sayUi("own.toast-blocked-hidden", { id: hidTrk }, "Track is hidden & protected");
+  } else if (lckTrk) {
+    lockLabel = sayUi("own.clip-locked-by-track", { id: lckTrk }, `Track locked (${lckTrk})`);
+    lockTitle = sayUi("own.toast-blocked-track", { id: lckTrk }, "Track is locked");
+  } else {
+    lockLabel = sayUi("own.clip-unlocked-state", null, "Unlocked");
+    lockTitle = sayUi("own.clip-lock-hint", null, "Click to lock — nothing can move or change it");
+  }
   return `<div class="clip-flags">` +
     b("disable", disabled, disabled ? "Disabled" : "Enabled",
       disabled ? "Hidden from preview and export — click to enable (Shift+E)" : "Click to disable: hide from preview and export without deleting (Shift+E)") +
-    b("lock", locked, locked ? "Locked" : "Unlocked",
-      locked ? (c.locked === true ? "Click to unlock" : `Locked by track ${c.track} or a linked clip`) : "Click to lock — nothing can move or change it") +
+    b("lock", selfLocked, lockLabel, lockTitle, (!selfLocked && (hidTrk || lckTrk)) ? " disabled" : "") +
     ((linked || canLink) ? b("link", linked, linked ? "Linked" : "Unlinked",
       linked ? "Video and audio move together — click to unlink (Ctrl/Cmd+L)" : "Click to relink with its audio (select both, Ctrl/Cmd+L)") : "") +
     `</div>`;
@@ -9069,6 +9250,7 @@ function renderInspector(lite) {
   }
   els.inspector.querySelectorAll("[data-clip-cmd]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (btn.disabled) return;
       const cmd = btn.dataset.clipCmd;
       if (!state.selIds.has(c.id)) selectClip(c.id);
       if (cmd === "disable") toggleClipsDisabled();
@@ -23084,6 +23266,7 @@ $("btnSplit").addEventListener("click", splitAtPlayhead);
 $("btnCloseGap").addEventListener("click", closeGapAtPlayhead);
 $("btnLift").addEventListener("click", () => liftExtract(false));
 $("btnExtract").addEventListener("click", () => liftExtract(true));
+$("btnDupOverlay")?.addEventListener("click", () => duplicateSelectedToOverlay());
 $("btnNextGap").addEventListener("click", goToNextGap);
 $("btnTrimIO").addEventListener("click", trimToWorkArea);
 $("btnWorkAreaPlay").addEventListener("click", () => {
