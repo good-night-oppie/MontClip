@@ -137,7 +137,7 @@ inspect `{ok:false,code,message,currentRevision,failedOpIndex,snapshot,recovery}
 The index is zero-based, or null for a request-level failure. Read the current
 timeline and preview a revised batch before submitting. HTTP clients use
 `POST /api/project/patch` with the active `projectId` from the project's
-`X-FableCut-Project` response header.
+`X-FableCut-Project` response header. Pass optional `batchId` (1–128 chars) across consecutive patches in the same assistant turn so the editor coalesces them into a single Undo/Redo unit alongside single-call multi-op batches; `PUT /api/project` also accepts `{ops, baseRevision?, batchId?}` and returns HTTP 409 (`STALE_PLAN`) with plain-language `userMessage` (`zh-CN` / `en`) when `baseRevision` is stale.
 
 The editor's own split / ripple / trim code (`edit-ops.js`), run on the
 document — so linked audio stems ride along, edits land on the **targeted**
