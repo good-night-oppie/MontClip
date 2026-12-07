@@ -38,14 +38,16 @@ test('reading text: no space between Chinese characters (or Chinese punctuation)
   a.equal(T.text([['hello', 0, 0.2], ['world', 0.2, 0.4]]), 'hello world');
   a.equal(C.join(['今', '天', 'ok', 'go']), W.join(['今', '天', 'ok', 'go']));
 });
-test('captions from Chinese words read without spaces, break at full stops, and carry no per-word times (one word per space)', () => {
+test('captions from Chinese words read without spaces, break at full stops, and keep measured per-character times (#398; sentence-only cues never invent them)', () => {
   const words = [...'大家好今天我们聊一聊直播'].map((ch, i) => ({ w: ch + (i === 2 ? '。' : ''), s: i * 0.3, e: i * 0.3 + 0.28 }));
   const cues = C.cues(words, { style: 'subtitle', width: 1920, height: 1080 });
   a.ok(cues.length >= 1);
   for (const c of cues) a.ok(!/[一-鿿] [一-鿿]/.test(c.text), 'no space between characters: ' + c.text);
   a.ok(cues[0].text.startsWith('大家好。'), cues[0].text);
   const clip = C.clip(cues[0], { style: 'subtitle', width: 1920, height: 1080 });
-  a.equal(clip.props.wordTimes, undefined, 'sentence timing only, like imported subtitles (#34)');
+  a.deepEqual(clip.props.wordTimes, [[0, 0.28], [0.3, 0.58], [0.6, 0.88]], 'measured character alignment preserved for karaoke/highlight (#398)');
+  const sentenceOnly = C.clip({ start: 0, end: 1, text: '大家好。' }, { style: 'karaoke', width: 1920, height: 1080 });
+  a.equal(sentenceOnly.props.wordTimes, undefined, 'sentence timing only, like imported subtitles (#34)');
 });
 test('segments read Chinese full stops as sentence ends', () => {
   const ws = [...'你好。我走了。'].reduce((out, ch) => { if ('。'.includes(ch)) out[out.length - 1][0] += ch; else out.push([ch, out.length * 0.6, out.length * 0.6 + 0.5]); return out; }, []);
