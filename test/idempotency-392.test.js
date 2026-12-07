@@ -540,3 +540,330 @@ test("HTTP and MCP API surfaces enforce shared checkBaseRevision across dryRun, 
   assert.equal(putConflict.status, 409);
   assert.equal(putConflict.body.code, "IDEMPOTENCY_CONFLICT");
 });
+
+test("Regression #1 (blocker): segmented concat:true failure marks job failed (never returns last segment as done) and preserves completed segments for retry", { skip: skipFfmpeg }, async (t) => {
+  const FF = require("../server/ffmpeg-path");
+  const ffBin = FF.path("ffmpeg");
+  const scratch = tmpDir(t, "concat-src-");
+  const valid0 = path.join(scratch, "valid0.mov");
+  const valid1 = path.join(scratch, "valid1.mov");
+  for (const [out, color] of [[valid0, "black"], [valid1, "blue"]]) {
+    const gen = spawnSync(ffBin, [
+      "-hide_banner", "-v", "error", "-y",
+      "-f", "lavfi", "-i", `color=c=${color}:s=64x64:r=10:d=0.2`,
+      "-c:v", "prores_ks", out,
+    ], { encoding: "utf8" });
+    assert.equal(gen.status, 0, gen.stderr);
+  }
+
+  const dir = makeDataDir(t, seedProject({ revision: 1 }));
+  const { base } = await startServer(t, dir, {
+    MONTCLIP_NO_FS_WATCH: "1",
+    MONTCLIP_CHROME: path.join(dir, "no-such-browser"),
+  });
+  await fetch(base + "/api/projects");
+  const tab = fakeTab(t, base);
+  await tab.connected();
+  fs.mkdirSync(path.join(dir, "exports"), { recursive: true });
+
+  const reqBody = {
+    idempotencyKey: "concat-fail-392",
+    where: "tab",
+    profile: "prores422",
+    concat: true,
+    segments: [
+      { start: 0, end: 1 },
+      { start: 1, end: 2 },
+    ],
+  };
+
+  const start1 = await postJSON(base, "/api/export/request", reqBody);
+  assert.equal(start1.status, 200, JSON.stringify(start1.body));
+
+  // Segment 0 writes a valid ProRes container; segment 1 writes corrupt non-container bytes so ffmpeg -f concat fails
+  const t0 = await tab.next();
+  await postJSON(base, "/api/export/job/claim?id=" + t0.id, { tabId: "tab_c", hidden: false });
+  fs.copyFileSync(valid0, path.join(dir, "exports", "cseg_0.mov"));
+  await postJSON(base, "/api/export/job/report?id=" + t0.id, { tabId: "tab_c", hidden: false, status: "done", src: "/exports/cseg_0.mov" });
+
+  const t1 = await tab.next();
+  await postJSON(base, "/api/export/job/claim?id=" + t1.id, { tabId: "tab_c", hidden: false });
+  fs.writeFileSync(path.join(dir, "exports", "cseg_1.mov"), Buffer.from("not-a-valid-mov-container"));
+  await postJSON(base, "/api/export/job/report?id=" + t1.id, { tabId: "tab_c", hidden: false, status: "done", src: "/exports/cseg_1.mov" });
+
+  let settled1 = null;
+  for (let i = 0; i < 80; i++) {
+    const st = await getJSON(base, "/api/export/job?id=" + encodeURIComponent(start1.body.id));
+    if (st.body.status !== "running" && st.body.status !== "pending") { settled1 = st.body; break; }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.ok(settled1, "segmented job settled");
+  assert.equal(settled1.status, "failed", `concat failure must NOT report done: ${JSON.stringify(settled1)}`);
+  assert.equal(settled1.src, null, "failed concat must NOT fall back to last segment src");
+  assert.equal(settled1.code, "EXPORT_CONCAT_FAILED");
+  assert.doesNotMatch(String(settled1.error || ""), /\/(?:tmp|home|Users)\/|[A-Za-z]:[\\/]/, "concat error message scrubbed of host paths");
+
+  const ledger1 = JSON.parse(fs.readFileSync(path.join(dir, "analysis", "idempotency-ledger.json"), "utf8"));
+  const entry1 = ledger1.entries.find((e) => e.idempotencyKey === "concat-fail-392");
+  assert.ok(entry1, "failed concat recorded in ledger");
+  assert.equal(entry1.status, "failed");
+  assert.equal(entry1.receipt, null, "failed concat must never store a done receipt");
+  assert.equal(entry1.segments.length, 2, "completed segment records preserved in ledger");
+
+  // Remove corrupt segment 1; retry with same key must reuse segment 0 and only re-encode segment 1, then succeed concat
+  fs.rmSync(path.join(dir, "exports", "cseg_1.mov"));
+  const spawnsBeforeRetry = tab.spawnCount;
+  const start2 = await postJSON(base, "/api/export/request", reqBody);
+  assert.equal(start2.status, 200, JSON.stringify(start2.body));
+
+  const t1Retry = await tab.next();
+  assert.deepEqual(t1Retry.range, { start: 1, end: 2 }, "reused valid segment 0 and requested only segment 1");
+  await postJSON(base, "/api/export/job/claim?id=" + t1Retry.id, { tabId: "tab_c", hidden: false });
+  fs.copyFileSync(valid1, path.join(dir, "exports", "cseg_1.mov"));
+  await postJSON(base, "/api/export/job/report?id=" + t1Retry.id, { tabId: "tab_c", hidden: false, status: "done", src: "/exports/cseg_1.mov" });
+
+  let settled2 = null;
+  for (let i = 0; i < 80; i++) {
+    const st = await getJSON(base, "/api/export/job?id=" + encodeURIComponent(start2.body.id));
+    if (st.body.status !== "running" && st.body.status !== "pending") { settled2 = st.body; break; }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.ok(settled2 && settled2.status === "done", JSON.stringify(settled2));
+  assert.equal(tab.spawnCount - spawnsBeforeRetry, 1);
+  assert.deepEqual(settled2.result.reusedSegments, [0]);
+  assert.deepEqual(settled2.result.encodedSegments, [1]);
+  assert.match(settled2.src, /^\/exports\/joined_xs_/);
+  const joinedPath = path.join(dir, "exports", decodeURIComponent(settled2.src.replace(/^\/exports\//, "")));
+  assert.ok(fs.existsSync(joinedPath) && fs.statSync(joinedPath).size > 0, "concatenated output exists and is non-empty");
+
+  // Delete ONLY the joined file while both valid segments remain: retry must reuse [0, 1] (0 spawns) and re-run concat
+  fs.rmSync(joinedPath);
+  const spawnsBeforeRemux = tab.spawnCount;
+  const start3 = await postJSON(base, "/api/export/request", reqBody);
+  assert.equal(start3.status, 200);
+  let settled3 = start3.body;
+  for (let i = 0; i < 80 && (settled3.status === "running" || settled3.status === "pending"); i++) {
+    await new Promise((r) => setTimeout(r, 25));
+    settled3 = (await getJSON(base, "/api/export/job?id=" + encodeURIComponent(start3.body.id))).body;
+  }
+  assert.equal(settled3.status, "done", JSON.stringify(settled3));
+  assert.equal(tab.spawnCount - spawnsBeforeRemux, 0, "0 segment renders needed when re-merging preserved valid segments");
+  assert.deepEqual(settled3.result.reusedSegments, [0, 1]);
+  assert.deepEqual(settled3.result.encodedSegments, []);
+});
+
+test("Regression #2 (major): multi-output export (result.outputs) records and verifies every output file hash on replay", { skip: skipFfmpeg }, async (t) => {
+  const dir = makeDataDir(t, seedProject({ revision: 1 }));
+  const { base } = await startServer(t, dir, {
+    MONTCLIP_NO_FS_WATCH: "1",
+    MONTCLIP_CHROME: path.join(dir, "no-such-browser"),
+  });
+  await fetch(base + "/api/projects");
+  const tab = fakeTab(t, base);
+  await tab.connected();
+  fs.mkdirSync(path.join(dir, "exports"), { recursive: true });
+
+  const reqBody = { idempotencyKey: "multi-out-392", where: "tab", start: 0, end: 2, profile: "prores422" };
+  const r1 = await postJSON(base, "/api/export/request", reqBody);
+  assert.equal(r1.status, 200);
+  const tk1 = await tab.next();
+  await postJSON(base, "/api/export/job/claim?id=" + tk1.id, { tabId: "tab_m", hidden: false });
+
+  const fileA = path.join(dir, "exports", "multi_a.mov");
+  const fileB = path.join(dir, "exports", "multi_b.mov");
+  fs.writeFileSync(fileA, Buffer.from("multi-output-primary-A"));
+  fs.writeFileSync(fileB, Buffer.from("multi-output-secondary-B"));
+  await postJSON(base, "/api/export/job/report?id=" + tk1.id, {
+    tabId: "tab_m",
+    hidden: false,
+    status: "done",
+    src: "/exports/multi_a.mov",
+    result: {
+      outputs: [
+        { file: "multi_a.mov", ok: true, src: "/exports/multi_a.mov" },
+        { file: "multi_b.mov", ok: true, src: "/exports/multi_b.mov" },
+      ],
+    },
+  });
+
+  // Both outputs intact -> replays done without spawning a new job
+  const replayOk = await postJSON(base, "/api/export/request", reqBody);
+  assert.equal(replayOk.status, 200);
+  assert.equal(replayOk.body.status, "done");
+  assert.equal(replayOk.body.replayed, true);
+  assert.equal(tab.spawnCount, 1);
+
+  // Delete ONLY the 2nd output (multi_b.mov), keeping ended.src (multi_a.mov) untouched -> MUST NOT replay stale done!
+  fs.rmSync(fileB);
+  const afterDeleteB = await postJSON(base, "/api/export/request", reqBody);
+  assert.equal(afterDeleteB.status, 200);
+  assert.equal(Boolean(afterDeleteB.body.replayed), false, "must re-run export when secondary output in result.outputs was deleted");
+  assert.notEqual(afterDeleteB.body.status, "done");
+  const tk2 = await tab.next();
+  assert.equal(tab.spawnCount, 2);
+
+  await postJSON(base, "/api/export/job/claim?id=" + tk2.id, { tabId: "tab_m", hidden: false });
+  fs.writeFileSync(fileA, Buffer.from("multi-output-primary-A"));
+  fs.writeFileSync(fileB, Buffer.from("multi-output-secondary-B"));
+  await postJSON(base, "/api/export/job/report?id=" + tk2.id, {
+    tabId: "tab_m",
+    hidden: false,
+    status: "done",
+    src: "/exports/multi_a.mov",
+    result: {
+      outputs: [
+        { file: "multi_a.mov", ok: true, src: "/exports/multi_a.mov" },
+        { file: "multi_b.mov", ok: true, src: "/exports/multi_b.mov" },
+      ],
+    },
+  });
+
+  // Mutate 1 byte in 2nd output (same size, different SHA-256) -> MUST NOT replay stale done!
+  fs.writeFileSync(fileB, Buffer.from("multi-output-secondary-X"));
+  const afterCorruptB = await postJSON(base, "/api/export/request", reqBody);
+  assert.equal(afterCorruptB.status, 200);
+  assert.equal(Boolean(afterCorruptB.body.replayed), false, "must re-run export when secondary output hash changed");
+  const tk3 = await tab.next();
+  assert.equal(tab.spawnCount, 3);
+  await postJSON(base, "/api/export/job/cancel?id=" + tk3.id, {});
+});
+
+test("Regression #3 (major): export completion binds startRevision captured at job creation and never stamps concurrent newer project revision", { skip: skipFfmpeg }, async (t) => {
+  const dir = makeDataDir(t, seedProject({ revision: 7 }));
+  const { base } = await startServer(t, dir, {
+    MONTCLIP_NO_FS_WATCH: "1",
+    MONTCLIP_CHROME: path.join(dir, "no-such-browser"),
+  });
+  await fetch(base + "/api/projects");
+  const projectId = (await fetch(base + "/api/project")).headers.get("x-fablecut-project");
+  const tab = fakeTab(t, base);
+  await tab.connected();
+  fs.mkdirSync(path.join(dir, "exports"), { recursive: true });
+
+  // 1. Regular single export started at revision 7, project advances to revision 8 before completion
+  const singleReq = { idempotencyKey: "start-rev-single-392", where: "tab", start: 0, end: 1, profile: "prores422" };
+  const sStart = await postJSON(base, "/api/export/request", singleReq);
+  assert.equal(sStart.status, 200);
+  const stk = await tab.next();
+  await postJSON(base, "/api/export/job/claim?id=" + stk.id, { tabId: "tab_r", hidden: false });
+
+  const patchTo8 = await postJSON(base, "/api/project/patch", {
+    projectId, baseRevision: 7, ops: [{ op: "updateClip", id: "c_a", set: { start: 0.5 } }],
+  });
+  assert.equal(patchTo8.status, 200);
+  assert.equal(patchTo8.body.revision, 8);
+
+  fs.writeFileSync(path.join(dir, "exports", "rev7_single.mov"), Buffer.from("rendered-from-rev-7"));
+  await postJSON(base, "/api/export/job/report?id=" + stk.id, {
+    tabId: "tab_r", hidden: false, status: "done", src: "/exports/rev7_single.mov",
+  });
+
+  const ledgerAfterSingle = JSON.parse(fs.readFileSync(path.join(dir, "analysis", "idempotency-ledger.json"), "utf8"));
+  const singleEntry = ledgerAfterSingle.entries.find((e) => e.idempotencyKey === "start-rev-single-392");
+  assert.equal(singleEntry.revision, 7, "single export completion must bind startRevision (7), not advanced PROJECT_FILE revision (8)");
+
+  const staleSingleReplay = await postJSON(base, "/api/export/request", singleReq);
+  assert.equal(staleSingleReplay.status, 409, "must refuse replaying revision-7 export when project is now at revision 8");
+  assert.equal(staleSingleReplay.body.code, "CONFLICT");
+
+  // 2. Segmented export started at revision 8, project advances to revision 9 before completion
+  const segReq = {
+    idempotencyKey: "start-rev-seg-392",
+    where: "tab",
+    profile: "prores422",
+    segments: [{ start: 0.5, end: 1.5 }, { start: 1.5, end: 2.5 }],
+  };
+  const segStart = await postJSON(base, "/api/export/request", segReq);
+  assert.equal(segStart.status, 200);
+
+  const seg0 = await tab.next();
+  await postJSON(base, "/api/export/job/claim?id=" + seg0.id, { tabId: "tab_r", hidden: false });
+  fs.writeFileSync(path.join(dir, "exports", "rev8_s0.mov"), Buffer.from("rev8-seg0"));
+  await postJSON(base, "/api/export/job/report?id=" + seg0.id, { tabId: "tab_r", hidden: false, status: "done", src: "/exports/rev8_s0.mov" });
+
+  const seg1 = await tab.next();
+  await postJSON(base, "/api/export/job/claim?id=" + seg1.id, { tabId: "tab_r", hidden: false });
+
+  const patchTo9 = await postJSON(base, "/api/project/patch", {
+    projectId, baseRevision: 8, ops: [{ op: "updateClip", id: "c_a", set: { start: 0.25 } }],
+  });
+  assert.equal(patchTo9.status, 200);
+  assert.equal(patchTo9.body.revision, 9);
+
+  fs.writeFileSync(path.join(dir, "exports", "rev8_s1.mov"), Buffer.from("rev8-seg1"));
+  await postJSON(base, "/api/export/job/report?id=" + seg1.id, { tabId: "tab_r", hidden: false, status: "done", src: "/exports/rev8_s1.mov" });
+
+  for (let i = 0; i < 60; i++) {
+    const st = await getJSON(base, "/api/export/job?id=" + encodeURIComponent(segStart.body.id));
+    if (st.body.status === "done") break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+
+  const ledgerAfterSeg = JSON.parse(fs.readFileSync(path.join(dir, "analysis", "idempotency-ledger.json"), "utf8"));
+  const segEntry = ledgerAfterSeg.entries.find((e) => e.idempotencyKey === "start-rev-seg-392");
+  assert.equal(segEntry.revision, 8, "segmented export completion must bind startRevision (8), not advanced PROJECT_FILE revision (9)");
+
+  const staleSegReplay = await postJSON(base, "/api/export/request", segReq);
+  assert.equal(staleSegReplay.status, 409, "must refuse replaying revision-8 segmented export when project is now at revision 9");
+  assert.equal(staleSegReplay.body.code, "CONFLICT");
+});
+
+test("Regression #4 (major): concurrent same-key MCP and HTTP patches settle all in-flight waiters when first execution fails", async (t) => {
+  const secretMarker = "secret_inflight_waiter_392";
+  const root = tmpDir(t, "inflight392-");
+  const dir = path.join(root, "Users", secretMarker, "proj_data");
+  fs.mkdirSync(path.join(dir, "media"), { recursive: true });
+  // Write a file at media/a.mp4 with storedWidth omitted on media entry so probeMissingMedia awaits async probeFile
+  fs.writeFileSync(path.join(dir, "media", "a.mp4"), Buffer.from("not-real-mp4-triggers-async-probe"));
+  fs.writeFileSync(path.join(dir, "project.json"), JSON.stringify(seedProject({ revision: 0 }), null, 2));
+
+  const { base, port } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(base + "/api/projects");
+  const projectId = (await fetch(base + "/api/project")).headers.get("x-fablecut-project");
+  const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
+  await mcp.request("initialize", { protocolVersion: "2025-11-25" });
+
+  const withTimeout = (promise, ms, label) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} hung past ${ms}ms`)), ms)),
+  ]);
+
+  // 1. Concurrent MCP montclip_patch_project calls with same idempotencyKey where async probe + patch validation throws
+  const failingMcpArgs = {
+    baseRevision: 0,
+    idempotencyKey: "inflight-mcp-fail-392",
+    ops: [{ op: "insert", mediaId: "m_missing_target", track: "V1", at: 0 }],
+  };
+  const [m1, m2] = await withTimeout(
+    Promise.all([
+      mcp.request("tools/call", { name: "montclip_patch_project", arguments: failingMcpArgs }),
+      mcp.request("tools/call", { name: "montclip_patch_project", arguments: failingMcpArgs }),
+    ]),
+    3000,
+    "concurrent failing MCP same-key patch"
+  );
+  assert.equal(m1.result.isError, true);
+  assert.equal(m2.result.isError, true);
+  assert.equal(JSON.stringify([m1, m2]).includes(secretMarker), false, "no private path leaked in concurrent MCP error");
+
+  // 2. Concurrent HTTP POST /api/project/patch calls with same idempotencyKey that fail validation
+  const failingHttpBody = {
+    projectId,
+    baseRevision: 0,
+    idempotencyKey: "inflight-http-fail-392",
+    ops: [{ op: "updateClip", id: "c_missing_target", set: { start: 1 } }],
+  };
+  const [h1, h2] = await withTimeout(
+    Promise.all([
+      postJSON(base, "/api/project/patch", failingHttpBody),
+      postJSON(base, "/api/project/patch", failingHttpBody),
+    ]),
+    3000,
+    "concurrent failing HTTP same-key patch"
+  );
+  assert.equal(h1.status, 409);
+  assert.equal(h2.status, 409);
+  assert.equal(h1.body.ok, false);
+  assert.equal(h2.body.ok, false);
+  assert.equal(JSON.stringify([h1, h2]).includes(secretMarker), false, "no private path leaked in concurrent HTTP error");
+});
