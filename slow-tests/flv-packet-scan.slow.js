@@ -19,7 +19,7 @@ const { accumulator, scanReadableRange } = require("../server/flv-readable-range
 const P = require("../server/prepare-media");
 const MediaLib = require("../media-lib");
 const { make, probe, samplesAV, withSound } = require("./flv-fixtures");
-const REA = path.join(__dirname, "fixtures", "flv-truth-v2");
+const REA = path.join(__dirname, "..", "test", "fixtures", "flv-truth-v2");
 const available = () => FF.available("ffmpeg") && FF.available("ffprobe");
 const tmp = (t) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "montclip-flvscan-")); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
 const AV = [{ codec_type: "video", avg_frame_rate: "30/1", time_base: "1/1000" }, { codec_type: "audio", codec_name: "aac", sample_rate: "48000", time_base: "1/1000" }];
