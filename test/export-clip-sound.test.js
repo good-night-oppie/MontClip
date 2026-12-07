@@ -20,7 +20,10 @@ function helpers(language = 'zh-CN') {
   const src = ['function exportAudioHeard(', 'function exportMixFailure(', 'function exportSegmentNumbers(', 'function exportClipPeak(',
     'function exportWindowShort(', 'function exportSilentSegments(', 'function exportClipWords('].map((h) => body(app, h)).join('\n');
   a.match(app, /const EXPORT_QUIET_DB = -50;/);
-  return new Function('uiText', 'EXPORT_QUIET_DB', 'mcView', 'MontClipAutoSlices', src + '\nreturn { exportAudioHeard, exportMixFailure, exportSegmentNumbers, exportClipPeak, exportWindowShort, exportSilentSegments, exportClipWords };')(
+  // exportSilentSegments names the track the export mixed (#397/#425): pickedTrack reads the entry's audioTrack
+  const prelude = 'const MediaLib = { audioTrackOf: (m) => (m && Number.isInteger(m.audioTrack) && m.audioTrack >= 0 ? m.audioTrack : 0) };\n' +
+    'function pickedTrack(m) { return MediaLib.audioTrackOf(m); }\nconst getMedia = () => null;\n';
+  return new Function('uiText', 'EXPORT_QUIET_DB', 'mcView', 'MontClipAutoSlices', prelude + src + '\nreturn { exportAudioHeard, exportMixFailure, exportSegmentNumbers, exportClipPeak, exportWindowShort, exportSilentSegments, exportClipWords };')(
     (k, v) => V.t(language, k, v), -50, { get: () => ({ language }) }, require('../auto-slices'));
 }
 /** A stand-in AudioBuffer: channels of Float32Array at 48 kHz. */
@@ -106,7 +109,8 @@ test('a timeline with one silent clip and loud music: the silent clip is still f
     { c: { id: 'b', kind: 'audio', props: {} }, n: 3, t: 20, heard: true, buf: loud, at: 0, m0: 2, m1: 12, src: '/media/rec2.mp4' },
     { c: { id: 'vo', kind: 'audio', props: {} }, n: null, t: 25, heard: true, buf: quiet, at: 0, m0: 0, m1: 5, src: '/media/vo.wav' },
   ];
-  a.deepEqual(exportSilentSegments(results), [{ n: 2, t: 10, src: '/media/rec.mp4', at: 1, dur: 10 }, { n: null, t: 25, src: '/media/vo.wav', at: 0, dur: 5 }]);
+  a.deepEqual(exportSilentSegments(results), [{ n: 2, t: 10, src: '/media/rec.mp4', at: 1, dur: 10, audioTrack: 0 },
+    { n: null, t: 25, src: '/media/vo.wav', at: 0, dur: 5, audioTrack: 0 }]);
 });
 
 test('a read that stops short of the clip is not silence: it stops the export', () => {
@@ -148,7 +152,8 @@ test('server check: each silent clip is measured at its source — silent there 
   const resolve = (src) => path.join(dir, src.replace('/media/', ''));
   const plan = C.cleanPlan({ video: [], audio: [{ src: '/media/music.wav', at: 0, dur: 10 }],
     silent: [{ n: 2, t: 10, src: '/media/quiet.wav', at: 1, dur: 10 }, { n: null, t: 4332, src: '/media/quiet.wav', at: 0, dur: 5 }, { n: 'x', t: 1 }] });
-  a.deepEqual(plan.silent, [{ n: 2, t: 10, src: '/media/quiet.wav', at: 1, dur: 10 }, { n: null, t: 4332, src: '/media/quiet.wav', at: 0, dur: 5 }], 'cleaned');
+  a.deepEqual(plan.silent, [{ n: 2, t: 10, src: '/media/quiet.wav', at: 1, dur: 10, audioTrack: 0 },
+    { n: null, t: 4332, src: '/media/quiet.wav', at: 0, dur: 5, audioTrack: 0 }], 'cleaned');
   const r = await C.check({ ffmpeg: FF.path('ffmpeg'), file: out, plan, resolve, silent: false, mix: null });
   a.equal(r.ok, true, 'a clip silent in its file too is not a failure'); a.deepEqual(r.quiet, [{ n: 2, t: 10 }, { n: null, t: 4332 }]); a.deepEqual(r.lost, []);
   const report = C.withQuiet({ ok: true, checks: [{ ok: true, text: '-14.0 LUFS' }], line: '-14.0 LUFS' }, r.quiet);
