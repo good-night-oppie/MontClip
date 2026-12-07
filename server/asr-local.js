@@ -27,7 +27,7 @@ const { spawn } = require("node:child_process");
 const { manifest, createStore } = require("./asr-models");
 const W = require("./asr-words");
 const { hidePaths } = require("./asr-status");
-const { planPieces, mergePieces } = require("./asr-split");
+const { planPieces, mergePieces, emptySeams, addSeams } = require("./asr-split");
 /* The media's own clock for every read (Rea on #165): #149's filter, imported (Deja, 2026-11-05: one clock filter for
    the export's audio window and for transcription, with #149's tests behind it) — a late sound track is padded with
    silence so sample 0 is media time 0. */
@@ -108,7 +108,8 @@ const r3 = (x) => Math.round(x * 1000) / 1000;
 
 /** One VAD segment's words (#388): up to 20.3 s decoded whole, as before; longer, decoded in the pieces planPieces
  *  cuts (in a quiet, or at 20 s with a 0.3 s overlap), each piece through segmentWords on its own file time (the
- *  segment's start plus the piece's first sample), and merged back. → {words, gaps, read}. */
+ *  segment's start plus the piece's first sample), and merged back. → {words, gaps, read, seams} (seams: mergePieces' counts;
+ *  none for a segment decoded whole). */
 async function speechWords(r, audio, start, p) {
   const pieces = planPieces(audio, RATE);
   if (pieces.length < 2) return segmentWords(r, audio, start, p);
@@ -185,7 +186,7 @@ function createAsr({ asrDir, modelsDir, ffmpeg, threads = 4, store, sherpa: engi
     const parts = Array.isArray(ranges) && ranges.length ? ranges.map((x) => [Math.max(0, +x[0] || 0), +x[1] || 0]).filter((x) => x[1] > x[0]) : null;
     if (parts && !parts.length) throw Object.assign(new Error("nothing to listen to: every range is empty"), { code: "ASR_BAD_RANGES" });
     const want = parts ? parts.reduce((n, x) => n + x[1] - x[0], 0) : duration;
-    const words = [], gaps = [], spans = [];
+    const words = [], gaps = [], spans = [], seams = emptySeams();
     let samples = 0, speech = 0, segments = 0, read = 0, skipped = 0, p = null;
     try {
       const S = engine(), r = await recognizer(dir);
@@ -199,6 +200,7 @@ function createAsr({ asrDir, modelsDir, ffmpeg, threads = 4, store, sherpa: engi
           onSegment: (one, len, start) => {
             const ws = one.words.filter((w) => mine(w[1], w[2])), g = one.gaps.filter((x) => mine(x.start, x.end));
             words.push(...ws); gaps.push(...g);
+            if (mine(start, start + len)) addSeams(seams, one.seams);   // #388: this part's segments only, counted not acted on
             if (one.read) read++; if (g.length) skipped++; speech += len; segments++;
             const end = part ? Math.min(part[1], start + len) : start + len;
             if (end > Math.max(from, start)) onCheckpoint({ words: ws, gaps: g, language: 'zh', model: manifest.models.asr.id,
@@ -214,7 +216,7 @@ function createAsr({ asrDir, modelsDir, ffmpeg, threads = 4, store, sherpa: engi
     if (gaps.length && !read) throw Object.assign(new Error("no segment of the sound could be transcribed: " + gaps[0].reason), { code: "ASR_FAILED", gaps });
     return { status: gaps.length ? "partial" : "complete", gaps, skippedSegments: skipped, words,
       duration: parts ? (duration > 0 ? duration : Math.max(...spans.map((x) => x[1]))) : samples / RATE,
-      ...(parts ? { spans } : {}), speech, segments, model: manifest.models.asr.id, language: "zh", punctuated: !!p };
+      ...(parts ? { spans } : {}), speech, segments, seams, model: manifest.models.asr.id, language: "zh", punctuated: !!p };
   }
   /** One stretch of the file (`part` [from, to], or null for all of it) through ffmpeg (16 kHz mono) and a fresh VAD;
    *  each segment's words go to onSegment with file times. Read by readArgs on the media's own clock: a part that
