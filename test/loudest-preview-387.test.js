@@ -72,6 +72,13 @@ test('L1: bilingual UI copy and conditional button rendering in both Highlight c
   a.equal(V.t('en', 'own.hl-loudest'), 'Play loudest 6s');
   a.equal(V.t('zh-CN', 'own.as-loudest'), '听最响的 6 秒');
   a.equal(V.t('en', 'own.as-loudest'), 'Play loudest 6s');
+  a.equal(V.t('zh-CN', 'own.hl-loudest-stop'), '停下');
+  a.equal(V.t('en', 'own.hl-loudest-stop'), 'Stop');
+  a.equal(V.t('zh-CN', 'own.as-loudest-stop'), '停下');
+  a.equal(V.t('en', 'own.as-loudest-stop'), 'Stop');
+
+  const css = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
+  a.match(css, /\[data-hl-loudest\]\.on[\s\S]{0,120}#5b4be0/, 'active loudest button uses high-contrast >=4.5:1 fill #5b4be0');
 
   const app = fs.readFileSync(path.join(__dirname, '..', 'app', 'app.js'), 'utf8');
   const hlStart = app.indexOf('async function showHighlightCandidates(');
@@ -348,6 +355,7 @@ function createEditorHarness({ lang = 'zh-CN', withLoudness = true } = {}) {
   const pauseSrc = liftFn('function pause(');
   const keepHlSrc = liftFn('function keepHighlightRanges(');
   const showHlSrc = liftFn('async function showHighlightCandidates(');
+  const autoListenSrc = liftFn('function autoListen(');
   const placeAutoSrc = liftFn('function placeAutoSlices(');
 
   const AUTO = { el: null, st: null };
@@ -401,8 +409,9 @@ function createEditorHarness({ lang = 'zh-CN', withLoudness = true } = {}) {
     ${pauseSrc}
     ${keepHlSrc}
     ${showHlSrc}
+    ${autoListenSrc}
     ${placeAutoSrc}
-    return { showHighlightCandidates, keepHighlightRanges, placeAutoSlices, play, pause, playStopAt, setTime, applyProject, startLoudestPreview, stopLoudestPreview, autoLoudestToggle, getActive: () => loudestPreview };`
+    return { showHighlightCandidates, keepHighlightRanges, autoListen, placeAutoSlices, play, pause, playStopAt, setTime, applyProject, startLoudestPreview, stopLoudestPreview, autoLoudestToggle, getActive: () => loudestPreview };`
   )({
     document, project, state, runtime, AUTO, autoState, autoRec, autoMedia, sig,
     MontClipHighlightCandidates: H,
@@ -458,6 +467,7 @@ test('L2 + L3 + L4 (Highlight candidates): auto-stop <=0.25s, 4 interruptions, z
   a.equal(h.state.time, 18, 'jumped directly to [peak - 2s]');
   a.equal(btn1.getAttribute('aria-pressed'), 'true');
   a.equal(btn1.classList.contains('on'), true);
+  a.equal(btn1.textContent, '停下', 'active button label changes to 停下 while playing');
   a.equal(h.playStopAt(50), 24, 'playStopAt caps playback at temporary window end 24s');
 
   // L2 during playback: projectJSON, IN/OUT, undo stack untouched
@@ -471,7 +481,9 @@ test('L2 + L3 + L4 (Highlight candidates): auto-stop <=0.25s, 4 interruptions, z
   a.equal(h.activeIntervals.size, 1, 'no leaked timer from card 1');
   a.equal(btn1.getAttribute('aria-pressed'), 'false', 'card 1 button returned to idle');
   a.equal(btn1.classList.contains('on'), false);
+  a.equal(btn1.textContent, '听最响的 6 秒', 'card 1 button label restored on switch');
   a.equal(btn2.getAttribute('aria-pressed'), 'true', 'card 2 button active');
+  a.equal(btn2.textContent, '停下', 'card 2 button label is 停下 while playing');
   a.equal(h.state.playing, true);
   a.equal(h.state.time, 33, 'jumped to card 2 window start');
 
@@ -481,6 +493,7 @@ test('L2 + L3 + L4 (Highlight candidates): auto-stop <=0.25s, 4 interruptions, z
   a.equal(h.state.playing, false, 'auto-paused at window end');
   a.ok(Math.abs(h.state.time - 39) <= 0.25, 'stop accuracy <= 0.25s');
   a.equal(btn2.getAttribute('aria-pressed'), 'false', 'button restored to idle after auto-stop');
+  a.equal(btn2.textContent, '听最响的 6 秒', 'button label restored after auto-stop');
   a.equal(h.activeIntervals.size, 0, 'timer cleared on auto-stop');
   a.equal(h.state.workAreaPlay, true, 'workAreaPlay setting restored');
 
@@ -697,4 +710,90 @@ test('L1 + L4 (Auto slices card markup & local signals cache): hides button with
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('ReviewInbox + VV regression: Auto-slices autoListen <-> autoLoudestToggle handoff without _asStopAt truncation and bilingual Stop/Play label toggle', async () => {
+  const h = createEditorHarness({ lang: 'zh-CN', withLoudness: true });
+  const audio = new h.MiniAudioEl();
+  audio.setAttribute('data-as-audio', '');
+  const dlg = new h.MiniEl('dialog');
+  dlg.isConnected = true;
+  dlg.open = true;
+  const cardEl = new h.MiniEl('article');
+  cardEl.setAttribute('data-as-card', 'm1_m100');
+  const btnA = new h.MiniEl('button');
+  btnA.setAttribute('data-as-act', 'loudest');
+  btnA.textContent = '听最响的 6 秒';
+  cardEl.append(btnA);
+  dlg.append(audio, cardEl);
+  h.document.body.append(dlg);
+  h.AUTO.el = dlg;
+
+  const curve = makeCurve(50, 0.5, (t) => (Math.abs(t - 20) < 1e-6 ? -5 : -30));
+  const cardA = { id: 'm1_m100', mediaId: 'm1', kind: 'moment', s: 10, e: 30, on: true, picked: true, reasons: [] };
+  h.AUTO.st = { projectId: 'proj-1', step: 'review', recs: [{ mediaId: 'm1', duration: 50, loudness: curve }], clips: [cardA], dropped: [], hist: [], histKept: [] };
+
+  // 1. Start autoListen ("听开头") on [10, 30) -> registers _asStopAt at 18s
+  h.autoListen(cardA, 's');
+  a.equal(audio.paused, false);
+  a.equal(audio.currentTime, 10);
+  a.equal(typeof audio._asStopAt, 'function', 'autoListen registered _asStopAt');
+
+  // Mid-playback (12s < 18s), user clicks "听最响的 6 秒" -> jumps to [18, 24)
+  audio.currentTime = 12;
+  h.autoLoudestToggle(cardA, btnA);
+  a.equal(audio._asStopAt, null, 'stale _asStopAt cleared before loudest preview takes over');
+  a.equal(audio.paused, false);
+  a.equal(audio.currentTime, 18);
+  a.equal(btnA.textContent, '停下');
+  a.equal(btnA.getAttribute('aria-pressed'), 'true');
+
+  // Next timeupdate events at 18.5s and 21.0s (>= 18s intro end!) MUST NOT pause playback!
+  audio.currentTime = 18.5;
+  audio.dispatch('timeupdate');
+  h.tickTimers(1);
+  a.equal(audio.paused, false, 'not truncated at 18.5s by stale _asStopAt');
+  a.equal(btnA.textContent, '停下');
+
+  audio.currentTime = 21.0;
+  audio.dispatch('timeupdate');
+  h.tickTimers(1);
+  a.equal(audio.paused, false, 'still playing through peak at 21.0s');
+
+  // Reaches loudest 6s end (24.0s) -> auto-pauses and restores label
+  audio.currentTime = 24.0;
+  h.tickTimers(1);
+  a.equal(audio.paused, true, 'auto-paused at loudest window end 24s');
+  a.equal(btnA.textContent, '听最响的 6 秒');
+  a.equal(btnA.getAttribute('aria-pressed'), 'false');
+
+  // 2. Pending loadedmetadata race: autoListen queued while readyState=0, then autoLoudestToggle clicked before metadata arrives
+  audio.readyState = 0;
+  audio.paused = true;
+  h.autoListen(cardA, 's');
+  h.autoLoudestToggle(cardA, btnA);
+  audio.readyState = 4;
+  audio.dispatch('loadedmetadata');
+  a.equal(audio.currentTime, 18, 'pending autoListen loadedmetadata callback did not overwrite seek back to 10s');
+  a.equal(audio.paused, false);
+
+  // 3. Reverse switch: while autoLoudestToggle is playing, user clicks autoListen ("听开头")
+  h.autoListen(cardA, 's');
+  a.equal(h.getActive(), null, 'loudestPreview cleared immediately on autoListen');
+  a.equal(h.activeIntervals.size, 0, 'loudestPreview timer cleared on autoListen');
+  a.equal(btnA.textContent, '听最响的 6 秒', 'loudest button label restored when switching back to autoListen');
+  a.equal(btnA.getAttribute('aria-pressed'), 'false');
+  a.equal(btnA.classList.contains('on'), false);
+  a.equal(audio.currentTime, 10);
+  a.equal(audio.paused, false);
+
+  // 4. English Stop / Play loudest 6s toggle on Highlight candidates & Auto-slices
+  const hEn = createEditorHarness({ lang: 'en', withLoudness: true });
+  await hEn.showHighlightCandidates();
+  const enBtn = hEn.document.body.querySelector('.highlight-dialog').querySelector('[data-hl-loudest]');
+  a.equal(enBtn.textContent, 'Play loudest 6s');
+  enBtn.click();
+  a.equal(enBtn.textContent, 'Stop');
+  enBtn.click();
+  a.equal(enBtn.textContent, 'Play loudest 6s');
 });

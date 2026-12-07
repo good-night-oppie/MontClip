@@ -11536,6 +11536,13 @@ function setLoudestBtnState(btn, on) {
   if (!btn) return;
   btn.classList.toggle("on", !!on);
   btn.setAttribute("aria-pressed", on ? "true" : "false");
+  const isAs = btn.getAttribute("data-as-act") === "loudest";
+  btn.textContent = uiText(on ? (isAs ? "own.as-loudest-stop" : "own.hl-loudest-stop") : (isAs ? "own.as-loudest" : "own.hl-loudest"));
+}
+function clearAutoListenAudio(a) {
+  if (!a) return;
+  if (a._asStopAt) { a.removeEventListener("timeupdate", a._asStopAt); a._asStopAt = null; }
+  if (a._asLoaded) { a.removeEventListener("loadedmetadata", a._asLoaded); a._asLoaded = null; }
 }
 function stopLoudestPreview(opts = {}) {
   loudestPreviewGen++;
@@ -11544,6 +11551,11 @@ function stopLoudestPreview(opts = {}) {
   loudestPreview = null;
   if (cur.timer) clearInterval(cur.timer);
   setLoudestBtnState(cur.btn, false);
+  if (cur.kind === "audio" && AUTO.el) {
+    const cardEl = [...AUTO.el.querySelectorAll("[data-as-card]")].find((el) => el.getAttribute("data-as-card") === cur.cardId);
+    const liveBtn = cardEl && cardEl.querySelector('[data-as-act="loudest"]');
+    if (liveBtn && liveBtn !== cur.btn) setLoudestBtnState(liveBtn, false);
+  }
   if (cur.kind === "timeline") {
     if (cur.prevSettings) {
       state.workAreaPlay = cur.prevSettings.limit;
@@ -11588,6 +11600,8 @@ function autoLoudestToggle(c, btn) {
   const m = autoMedia(c.mediaId), a = AUTO.el.querySelector("[data-as-audio]") || AUTO.el.querySelector("audio");
   if (!m || !a) return;
   stopLoudestPreview();
+  clearAutoListenAudio(a);
+  if (!a.paused) a.pause();
   if (state.playing) pause();
   const gen = ++loudestPreviewGen, projectId = runtime.projectId;
   if (a.getAttribute("src") !== m.src) { a.preload = "metadata"; a.src = m.src; a.setAttribute("src", m.src); if (typeof a.load === "function") a.load(); }
@@ -11881,7 +11895,7 @@ function autoBuild() {
   AUTO.el = d;
   d.querySelector("[data-as-close]").addEventListener("click", () => d.close());
   d.addEventListener("cancel", (e) => { e.preventDefault(); d.close(); });
-  d.addEventListener("close", () => { stopLoudestPreview(); const a = d.querySelector("[data-as-audio]"); a.pause(); });
+  d.addEventListener("close", () => { stopLoudestPreview(); const a = d.querySelector("[data-as-audio]"); clearAutoListenAudio(a); a.pause(); });
   // the editor's shortcuts listen on window: none of them may act on the timeline behind the dialog
   d.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && !isTypingTarget(document.activeElement)) { e.preventDefault(); autoUndo(); }
@@ -12204,7 +12218,7 @@ function autoCardHtml(c, i) {
         ${c.added ? `<p class="as-why"><b>${autoSay("as-added-why")}</b></p>` : c.changedFrom ? `<p class="as-why"><b>${autoSay("as-marked-why")}</b></p>` : why ? `<p class="as-why">${autoSay("as-why")}<b>${escapeHtml(why)}</b></p>` : ""}${autoHabitLineHtml(c)}</div></div>
     ${c.on ? `<div class="as-trim">${autoEdgeHtml(c, "s")}${autoEdgeHtml(c, "e")}</div>` : `<p class="as-small">${autoSay("as-tick-to-adjust")}</p>`}
     <div class="as-actions"><button type="button" class="btn tiny as-play" data-as-act="play">${autoSay("as-play")}</button>
-      ${loudWin ? `<button type="button" class="btn tiny${loudOn ? " on" : ""}" data-as-act="loudest" aria-pressed="${loudOn ? "true" : "false"}">${autoSay("as-loudest")}</button>` : ""}
+      ${loudWin ? `<button type="button" class="btn tiny${loudOn ? " on" : ""}" data-as-act="loudest" aria-pressed="${loudOn ? "true" : "false"}">${autoSay(loudOn ? "as-loudest-stop" : "as-loudest")}</button>` : ""}
       <button type="button" class="btn tiny" data-as-act="fine">${autoSay("as-fine")}</button>
       ${song && autoLyricsAvailable(c) ? `<button type="button" class="btn tiny" data-as-act="lyrics" data-as-lyrics${subs ? " data-as-sub-line" : ""} title="${escapeHtml(c.lyricCues ? autoSay("as-lyrics-again-title", { n: c.lyricN || 0 }) : [subs, autoSongKey("as-lyrics") !== "as-lyrics" ? autoSay(autoSongKey("as-lyrics")) : ""].filter(Boolean).join("\n"))}">${c.lyricCues ? autoSay("as-lyrics-again", { n: c.lyricN || 0 }) : autoSay("as-lyrics")}</button>` : ""}
       <button type="button" class="as-drop" data-as-act="drop">${autoSay("as-drop")}</button></div></article>`;
@@ -12573,24 +12587,26 @@ function autoDragStart(e) {
 }
 /* hear 8 seconds at a start or an end; preview a whole card */
 function autoListen(c, w) {
-  const m = autoMedia(c.mediaId), a = AUTO.el.querySelector("[data-as-audio]");
-  if (!m) return;
+  const m = autoMedia(c.mediaId), a = AUTO.el && (AUTO.el.querySelector("[data-as-audio]") || AUTO.el.querySelector("audio"));
+  if (!m || !a) return;
   stopLoudestPreview();
+  clearAutoListenAudio(a);
   const from = w === "s" ? c.s : Math.max(c.s, c.e - 8), to = w === "s" ? Math.min(c.e, c.s + 8) : c.e;
   if (state.playing) pause();
-  if (a._asStopAt) { a.removeEventListener("timeupdate", a._asStopAt); a._asStopAt = null; }
-  if (a.getAttribute("src") !== m.src) a.src = m.src;
+  if (a.getAttribute("src") !== m.src) { a.preload = "metadata"; a.src = m.src; a.setAttribute("src", m.src); if (typeof a.load === "function") a.load(); }
   setPlayerStart(a, playerStart(m, m.src));
   const stopAt = () => { if (a.currentTime >= to) { a.pause(); a.removeEventListener("timeupdate", stopAt); if (a._asStopAt === stopAt) a._asStopAt = null; } };
   a._asStopAt = stopAt;
   a.addEventListener("timeupdate", stopAt);
-  const go = () => { a.currentTime = from; a.play().catch(() => {}); };
-  a.readyState >= 1 ? go() : a.addEventListener("loadedmetadata", go, { once: true });
+  const go = () => { if (a._asLoaded === go) a._asLoaded = null; a.currentTime = from; a.play().catch(() => {}); };
+  if (a.readyState >= 1) go();
+  else { a._asLoaded = go; a.addEventListener("loadedmetadata", go, { once: true }); if (typeof a.load === "function" && a.networkState === 0) a.load(); }
 }
 function autoPreview(c) {
   const m = autoMedia(c.mediaId);
   if (!m) return;
   stopLoudestPreview();
+  if (AUTO.el) { const a = AUTO.el.querySelector("[data-as-audio]"); clearAutoListenAudio(a); if (a && !a.paused) a.pause(); }
   if (state.playing) pause();
   const d = document.createElement("dialog");
   d.className = "as-preview";
