@@ -51,7 +51,7 @@
 
 ## C. MontClip 的证据
 
-依据是 `good-night-oppie/MontClip` 的 `origin/main` @ `7e793990a9ca`（2026-11-11，和 GitHub 上一致；功能口径含 #264，本轮 #271 / #279 / #287 只改 README、SOP 候选稿与执行清单，#276 只改测试清理、#278 只改 PR lint，另含此前已收的 #249 / #251 / #260 / #259 / #256 / #258、#240、#238 / #245、#224 / #227、#231、#233、#235、#236、#237，以及更早的 #161、#146、#177、#132、#219、#221、#222、#130、#202、#213、#164、#129、#183、#120、#125、#138、#154、#155、#165、#162、#109、#176、#175、#159、#193、#190、#172、#170、#137 等）。读法是只读的 `gh api` 文件与补丁读取（`contents` / `compare`）加只读的独立克隆 `git fetch`；没有运行仓库脚本，本机工作区落后 main 很多个提交，所以没有用工作区。
+依据是 `good-night-oppie/MontClip` 的 `origin/main` @ `d1e331b09679`（2026-12-08 04:34 北京时间，和 GitHub 上一致；在 `4192d566` 基础上合入 #339-#450）以及 `good-night-oppie/MontClip-Cindy` 的 `origin/main` @ `568e8a1990f2`（#92-#116，`engine-lock.json` 已追平 `d1e331b0`）。读法是只读的 `gh api` 文件与补丁读取（`contents` / `compare`）加只读的独立克隆 `git fetch`；没有运行仓库脚本，也没装任何依赖。
 
 **插件说明**：任务里写的 `plugins/montclip-cindy` 在 main 上**不存在**。插件在单独的仓库 `good-night-oppie/MontClip-Cindy` 里（`origin/main` @ `8af4d0cdb918`，2026-11-11 复查）：
 - 工具定义在 `ghost.json`：插件自己的 `montclip_status`（直接调）、`list_tools`、`call_tool`、`montclip_undo`、`montclip_redo`、`montclip_seek`、插件自己的 `montclip_export`（直接调）、`montclip_install_ffmpeg`、`montclip_open_task_view`。
@@ -61,21 +61,22 @@
 - MontClip-Cindy 此前一轮实质增量：#23（合并提交 `68a27cde`）在 `embed/panel-model.js` 的 `CHANNEL_NAMES` 给其余关键帧通道中文名和单位，未知字段显示「其他属性」；#25（合并提交 `8a9a44c8`）在 `main-view-model.js` 的 `taskOpenResult` 要求同 session 且 `focusRequested:true` 才算已请求切换，缺字段是未确认、失败是没成功，`main-view.js` 显示对应定稿文案；#24（合并提交 `91fed559`）在 `node/worker.cjs` 用 `cindy-export-results.json` 留最近 200 个完成结果，引擎 404 时可找回，查询 / 取消 / 交付 / 打开所选文件夹先查 session，不符报 `EXPORT_TASK_MISMATCH`，`main.js` 对 `NO_JOB` 给定稿提示和〔打开导出文件夹〕，重载后的完成结果仍是 `exported`、`copied:null`，不冒充 `done`。
 - MontClip-Cindy 本轮实质增量：#8（合并提交 `2732eae4`）听写引擎和模型首次使用时下载——确认框与按钮定稿文案在 `main.js` 的 `ASR_TEXT`（第 112–148 行：「要把说的话转成文字，先要下载听写程序和中文听写模型，共约 N MB，只下这一次。」「从哪下：GitHub 上 MontClip 的发布页…」「只下载这些文件，不会发出你的录像、字幕或项目。下载完会逐个核对，对不上就不装。」，按钮〔下载〕/〔先不下〕，大小只出现在第一行）；文件清单、字节数与 SHA-256 钉在 `node/asr-runtime.json`（release `asr-runtime-2.0.1-montclip1`，含 sherpa-onnx 2.0.1、silero VAD、Paraformer 中文模型，各带许可与出处）；下载只进数据目录 `asr/` 和 `asr-models/`（`node/asr-install.cjs`），先核对字节再核 SHA-256，解压拒绝绝对路径、`..`、链接与特殊文件（用系统绝对路径的 tar，不回退 PATH），整套装不上就全清掉。**但开关默认关闭**：`asr-download.json` 的 `enabled:false`，正式包不显示〔下载听写程序和模型…〕按钮、不注册 `montclip_install_asr`，源码直接跑也是关的；打开前提（主人核文件、国内网络实测、真实 Cindy 里点下载跑通）都未完成，见 `docs/validation/2026-11-07-asr-download-gate.md`。ASR 错误细节不进 Agent 结果（`9d6bb6f8`），状态卡「听写」行的状态判断不变。插件版本 0.5.1 和引擎锁 `5b312e63` 均未变。
 
-**工具名和参数**：都在 `server/mcp-tools.js`（main `4192d566`；#298 之前在仓库根，下面旧证据里的 `mcp-tools.js` / `mcp-server.js` 现在都在 `server/` 下，行号未变），按行号（#323 之后只在浏览器里跑的文件搬进了 `app/`，所以下面旧证据里的 `app.js` 现在是 `app/app.js`，行号未变；`ui-preferences.js`、`ui-terms.js`、`delivery.js`、`capabilities.js` 仍在仓库根）：
+**工具名和参数**：都在 `server/mcp-tools.js`（以下行号按 MontClip `main` `d1e331b0` 核对；下面较早轮次证据里写的 `mcp-tools.js` / `mcp-server.js` 现在都在 `server/` 下，`app.js` 现在是 `app/app.js`；`ui-preferences.js`、`ui-terms.js`、`delivery.js`、`capabilities.js` 仍在仓库根）：
 
 | 工具 | 行号 | 工具 | 行号 |
 |---|---|---|---|
-| `montclip_patch_project` | 27 | `montclip_audio_track` | 206 |
-| `montclip_frame` | 58 | `montclip_songs` | 219 |
-| `montclip_import_media` | 91 | `montclip_transcribe` | 231 |
-| `montclip_normalize_audio` | 112 | `montclip_captions` | 253 |
-| `montclip_auto_duck` | 126 | `montclip_denoise` | 281 |
-| `montclip_silence` | 143 | `montclip_repair_media` | 294 |
-| `montclip_beats` | 160 | `montclip_versions` | 327 |
-| `montclip_reframe` | 176 | 引擎的 `montclip_export`（插件里经 `call_tool` 调） | 358 |
-| `montclip_highlights` | 191 | `montclip_review` | 381 |
-| `montclip_lyrics` | 471 | `montclip_track` | 431 |
-| `montclip_lyrics_apply` | 487 | `montclip_danmaku` | 459 |
+| `montclip_patch_project` | 27 | `montclip_audio_track` | 223 |
+| `montclip_frame` | 67 | `montclip_songs` | 236 |
+| `montclip_import_media` | 100 | `montclip_transcribe` | 248 |
+| `montclip_normalize_audio` | 121 | `montclip_captions` | 270 |
+| `montclip_auto_duck` | 135 | `montclip_denoise` | 299 |
+| `montclip_silence` | 152 | `montclip_repair_media` | 312 |
+| `montclip_beats` | 169 | `montclip_versions` | 345 |
+| `montclip_reframe` | 193 | `montclip_scenes` | 361 |
+| `montclip_highlights` | 208 | 引擎的 `montclip_export`（插件里经 `call_tool` 调） | 389 |
+| `montclip_review` | 428 | `montclip_track` | 478 |
+| `montclip_lyrics` | 518 | `montclip_danmaku` | 506 |
+| `montclip_lyrics_apply` | 534 | `montclip_proxy` | 374 |
 
 - 多音轨选择（#177，合并提交 `982b1312`）：`mcp-tools.js` 第 206–216 行是 `montclip_audio_track` 的原文参数与约束；`mcp-server.js` 的 `audioTrackTool` 实现列表、`listen` 每轨 6 秒、0 起编号、一次撤销和重跑分析，`audioWindow` 原来让导出固定读 track 0，#397 之后分析、波形、导出混音和导出窗口都读同一条 `audioTrack`。`media-lib.js` 的 `audioTrackOf` 默认 0；`app.js` 第 3414、3518–3600 行是右键〔选音轨…〕、逐条〔试听〕和换轨，`ui-preferences.js` 第 428–448 行是「主播的声音在哪条轨」「第 {n} 轨」「试听」等界面原文。多音轨 MP4 保留全部轨道；技能里只写主播确认后才换轨。
 - 找歌没达标的说法（0.12 / 0.38，门槛 0.6）出自 `mcp-tools.js` 里 `montclip_songs` 的描述，以及 `auto-slices.js` 的 `SONG_GATE` / `SONG_MEASURED`。
@@ -292,3 +293,21 @@
 - 仍开放且改到 `skills/` 的非本任务 PR：2026-11-14 18:00（北京时间）的 `gh pr list` 里，MontClip 开着 #339（审片发送量单独计数、账本清洗与 60 秒门槛的写法，改 `CLAUDE.md`、`docs/decisions/*`、`server/review-*`、`test/review-api.test.js`）、#326（「检查这 10 秒」界面，新增 `review-check.js` 与面板按钮）、#284（管理员身份导出提示）、#280（预览两侧拖拽）；MontClip-Cindy 没有开着的 PR；**都不改 `skills/`**。MontClip-Cindy #10（`docs/montclip-clip-skill`）已于 2026-11-06 合并。#186 仍是 CLOSED 未合并，其撤回的模糊打码配方没有写回；打码段落仍以 main #202 的不透明遮挡与逐帧检查为准。
 - 本轮没收进 SKILL 正文的：#323（目录搬迁，内部结构）、#339 / #326（还开着，所以不写按钮和发送量计数）、`passes` / `sentBytes` / 账本文件格式（内部记账，正文只写对主播有意义的「每次发送上限、每个工程上限」）、#325 的清理日志与错误码细节（正文只留「只清自己造的、留 20 个 / 一天」这一句，日志属本机文件管理）。
 - 复核补充（本次同步复核 `4192d566` 时补的两条，`a29db947` 之后）：§5.6 加了发送量与 `two_pass` 的口径——`server/review-service.js` 第 44 行默认 `sendCapBytes = 104857600`（100 MB，按 `server/review-store.js` 第 115 行 `sentTotal` 把本机 `reviews/<工程>.json` 里的已发送量累加，只留最近 200 条（第 123 行），关掉重开、重启都不清零）、第 99 行 `need = (r.mode === "two_pass" ? 2 : 1) * bridge.MAX_SAMPLE_BYTES`，超过就 `SEND_LIMIT` 失败（不截短、不降级）；`server/video-bridge.js` 第 24–25 行 `MAX_SAMPLE_BYTES = 3_200_000` / `MIN_SAMPLE_BYTES = 200_000`，第 222 行 `stageCompact({… maxBytes = MAX_SAMPLE_BYTES})` 先把小样压进上限再发；`server/mcp-tools.js` 第 387 行 `mode` 原文「the same clip is sent in 2 requests」。60 秒门禁的区间口径来自 `server/mcp-server.js` 第 1372–1376 行：`start` / `end` 优先，其次 `range !== "entire"` 时取工程的 `inPoint` / `outPoint`，都没有才是整条时间线。
+
+**本轮（2026-12-08 04:34 北京时间）新增证据（MontClip main `d1e331b0`，MontClip-Cindy main `568e8a19`）**：
+- **审片改走 OpenRouter、取消启动门禁并合并界面按钮**（PR #339 `c8744883`、#360 `405ba2fb`、#347 `6105626e`、#369 `534af255`、#326 `83f5c023`）：
+  - `server/openrouter-review.js` 第 18–31 行锁定 `HOST = "openrouter.ai"`、`MODEL = "google/gemini-4-carbon"`、`PROVIDER = { order: ["google-ai-studio"], allow_fallbacks: false, data_collection: "deny" }`、`MAX_BODY_BYTES = 16 * 1024 * 1024`（16 MB）、无重试、`AUDIO = { sampleRate: 48000, channels: 2, format: "wav" }`、`DESTINATION_INFO.note`（「已要求对方只交给 Google AI Studio、不收集数据，是否遵守无法核实」）；第 57–64 行回执校验不符返回 `DESTINATION_MISMATCH`（`server/review-service.js` 第 151、181 行触发 `DESTINATION_BLOCKED`）。
+  - `server/review-service.js` 第 26–31 行 `BUDGET = { usdPerRequest: 1, usdPerCheck: 2, usdPerDay: 10 }` 与 `DAILY_LIMIT` 中文（「今天的检查额度用完了…」）；第 202–249 行取消旧 `MONTCLIP_REVIEW_DEST_CONFIRMED` / `MONTCLIP_REVIEW_AGENT_SEND` 开关，改由桌面设置开关 `REVIEW_SEND_OFF` 与 `reused:true` 去重（同内容仅界面 `recheck:true` 可重发）；`CLAUDE.md` 第 3187–3197 行说明桌面内置助手权限与 MCP 60 秒软门槛。
+  - `app/review-check.js` 第 35–142 行与 `index.html` 第 193 行（`#btnReviewCheck`）：「检查这 {n} 秒」、〔先看要发的内容〕ⓘ、〔只发这 {n} 秒〕（`window`）、〔重新检查〕、`tooShort`（「这一段不到 1 秒，没法检查」）、`soundNone` / `soundUnclear` / `soundHeard`、`suggest` / `confirm`、`ui-preferences.js` `rv-set-*`（「审片发送」「默认关。开启后…」）。
+- **工具名与启动变量去 `fablecut` 前缀**（PR #384 `a5f8cd46`、MontClip-Cindy #113 `59c99789`）：全量改为 `montclip_*` 与 `MONTCLIP_*`，不保留别名；旧 `FABLECUT_DATA_DIR` 拒绝启动。
+- **从长录像到第一条切片与高光试听**（PR #389 `1f0dd280` 对应 #283、PR #421 `545869ea` 对应 #387）：`index.html` 第 274 行 `#firstSliceCta` + `ui-preferences.js` 第 592–620 行（〔✨ 帮我找片段〕、`stepLine`「第 {n} 步，共 {total} 步：{name}」、「这一步在你的电脑上完成。」、`eta` / `etaWords`、桌面保存提示「已存进「{folder}」文件夹：{file}」、`cap-face-default` / `cap-face-round`「字体：圆体（幼圆）」/「这台电脑上没有这个字体」）；`auto-slices.js` 的 `rounds()` 合并超过 45 秒的连续活跃段落；`ui-preferences.js` 第 514–515、742–743 行〔听最响的 6 秒〕（`[peak - 2s, peak + 4s]`，不动 IN/OUT 与撤销栈）。
+- **URL 导入确认**（PR #376 `7f5a6519` 对应 #375）：`server/url-import-policy.js` 在桌面版拒绝 `https://`（`NETWORK_DISABLED`）；`server/mcp-tools.js` 第 100–103 行与 `ui-preferences.js` 第 721–724 行（`iu-ask`「助手想从 {host} 下载一个录像到你的电脑，要下载吗？」〔下载〕〔不要〕，`IMPORT_URL_DECLINED`）。
+- **本地听写停顿切分与试听 VAD**（PR #405 `39befc33` 对应 #388、PR #381 `e50110a7` 对应 #380、MontClip-Cindy #111 `663968f2`）：`server/asr-split.js` 在每片 12–20 秒处找 ≥0.2 秒停顿切分，无停顿才 20 秒切并各多读 0.3 秒、接缝 ≤30 ms 合并较完整词，旧文件需 `again:true` 重听；`ui-preferences.js` 第 400–402 行〔试听到下一句说完〕/〔停止试听〕与 `server/sentence-tail.js`（Silero VAD v5.1.2 `POST /api/sentence-tail`）；Cindy #111 在 `node/audition.cjs`、`node/audition-pins.json`、`build.cjs` 为 Windows x64 离线内置该 VAD 与模型。
+- **字幕加权宽度换行**（PR #433 `ca0538b4` 对应 #398）：`server/mcp-tools.js` 第 281 行 `maxWeightedWidth`（默认 `18.0`，中文/全角/Emoji `1.0`、ASCII `0.5`），`CLAUDE.md` 说明改字清除过期 `words` / `wordTimes`。
+- **多音轨全链路一致与按节拍铺图片**（PR #425 `5e8fb855` 对应 #397）：`ui-preferences.js` 第 479–481 行 `at-hint` 改为「找歌、音量、字幕和导出的声音都用这一条轨」与 `at-preview-muted`（「选了这条音轨，预览就不出声；想听，导出一小段。」），全链路（含导出混音与 `/api/audio-window`）统一读选定 `audioTrack`；`server/mcp-tools.js` 第 169–191 行 `montclip_beats` 新增 `images:{mediaIds, track?, every?, from?, minDur?, maxDur?}` 与 `beats:[…]`。
+- **补丁事务、批量撤销、隐藏保护轨与单轮审批**（PR #406 `135bd8a0`、#407 `c1a9f992`、#428 `a5ba38c8`、#430 `50772130`、#432 `6ad6c1c4`、#444 `808ba3e1`、#450 `d1e331b0`）：`server/mcp-tools.js` 第 27–54、545–555 行（`montclip_patch_project` 与 `montclip_export` 用 `idempotencyKey`；有内容时间线或带 `idempotencyKey` 必填 `baseRevision`，缺则 `BASE_REVISION_REQUIRED`，参数冲突 `IDEMPOTENCY_CONFLICT`；`batchId` 合并单次撤销；`dryRun`；`duplicateToOverlay`）；`ui-preferences.js` 第 965–988、1074–1081 行（`track-hide-protect` `hiddenTracks` 盾牌保护轨、`rl-diff-warn` 同名校验提示、`rt-ap-*` 单轮审批提示）；`server/runtime-approval.js`（`APPROVAL_REQUIRED`，带 `force:true` 或自填 `confirmed` / `approval` / `approvalTicket` 需经界面向 `POST /api/approval` 领 `targetDigest` 内存票据，重启失效）。
+- **整项目整数刻度包 `montclip_scenes`**（PR #443 `8688d843` 对应 #395）：`server/mcp-tools.js` 第 361–372 行、`capabilities.js` 第 64 行（`montclip.scenes`，`120000` ticks/s，`export` / `import`）。
+- **导出保护与多段导出**（PR #284 `362d7cb5` + MontClip-Cindy #92 `98f97b9d`、PR #353 `d799e87a` / #355 `81464f3b` / #365 `942a29df`、PR #368 `1645c390`、PR #426 `f7179139`、PR #428 `a5ba38c8`）：`server/export-jobs.js` 与 `ui-preferences.js` 第 1554–1618 行 + Cindy `main.js` 第 335–375 行（`EXPORT_ELEVATED_CINDY` / `_MONTCLIP` / `_PROGRAM` 管理员打开拒导）；`EXPORT_MEMORY_LIMIT`（Windows 与 Linux 2 GiB 限制，`MONTCLIP_EXPORT_MEMORY_MAX_MIB`）；#368 导出启动阶段失败立刻清 `.part`；`server/ffmpeg-path.js` 第 146 行显式/内置路径 fail-closed；`server/mcp-tools.js` 第 405–420 行多段导出 `segments` / `concat`。
+- **Cindy 插件引擎锁与本机差异**（MontClip-Cindy PR #95–#116，`568e8a19`）：`engine-lock.json` 已更新到 `d1e331b0`（与当前 MontClip `main` 一致），版本仍 `0.5.5`。本机 `cindy-brain/_ns/local/montclip/` 读到的 `SOURCE.json` 为 `0.5.5` 较早构建（`plugin: 9308f1d4` / `engine: c8744883`），落后于仓库 `main`（无 #113 引擎 `montclip_*` 重命名、#92 管理员卡片、#111 离线 VAD、#347/#360/#326 审片与后续引擎改动）。
+- **未收进 SKILL 正文的增量及原因**：MontClip #341 / #350（ADR 文档）、#346 / #349 / #359 与 Cindy #104（SOP v4.1 / 执行清单 / PR lint）、#357 / #382 / #385（README 与公开宣传文案）、#372 / #442 / #446 / #345（纯测试与测试目录调整）、#354 / #366 / #371 / #373 / #403 / #348 / #356（内部界面分栏宽度、HTML 转义/CSP 加固、静态流中断与帧上传内部修复）、#340 与 Cindy #94（上轮 skill 同步）。
+- **仍开放 PR（`gh pr list` 核对）**：MontClip 开着 #451（NLE 互换导出 `.otio/.fcpxml/.edl/.srt`）、#452（动态图形 schema）、#455（低密度唱段回退解码）；MontClip-Cindy 无开着的 PR；均不改 `skills/`。
