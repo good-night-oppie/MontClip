@@ -17,7 +17,7 @@ const { makeDataDir, freePort, seedProject, endTree } = require("./helpers");
 const { makeProfile, dropProfile, sweepLeftovers, noteCleanupError } = require("./browser-procs");
 
 const ROOT = path.join(__dirname, "..");
-const browser = (() => { try { return require("../server/export-jobs").findBrowser(); } catch { return null; } })();
+const browser = require("./find-browser").findBrowser();
 
 test("A/B in a real browser: two task editors on one engine and port, B's command never reaches A", { skip: browser ? false : "no Chrome / Edge", timeout: 120000 }, async (t) => {
   const token = crypto.randomBytes(32).toString("hex");
