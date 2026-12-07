@@ -1,6 +1,6 @@
 "use strict";
 
-const { applyPatch, checkTransactionForce } = require("./project-ops");
+const { applyPatch, checkTransactionForce, STALE_PLAN_MESSAGES, stalePlanMessage } = require("./project-ops");
 const { isDeepStrictEqual } = require("node:util");
 
 function clipChanges(before, after) {
@@ -15,10 +15,18 @@ function clipChanges(before, after) {
   return changes;
 }
 
-function checkBaseRevision(args, required) {
-  if (!required && !Object.hasOwn(args, "baseRevision")) return;
-  if (!Number.isSafeInteger(args.baseRevision) || args.baseRevision < 0)
-    throw new Error("baseRevision must be a non-negative safe integer");
+function checkBaseRevision(args, required = false) {
+  if (!args || typeof args !== "object" || !Object.hasOwn(args, "baseRevision")) {
+    if (required) {
+      throw Object.assign(new Error("baseRevision must be a non-negative safe integer"), { code: "INVALID_BASE_REVISION" });
+    }
+    return undefined;
+  }
+  const { baseRevision } = args;
+  if (!(typeof baseRevision === "number" && Number.isSafeInteger(baseRevision) && baseRevision >= 0)) {
+    throw Object.assign(new Error("baseRevision must be a non-negative safe integer"), { code: "INVALID_BASE_REVISION" });
+  }
+  return baseRevision;
 }
 
 function needsBaseRevision(project) {
@@ -26,8 +34,9 @@ function needsBaseRevision(project) {
     || project.comps?.some(comp => comp.clips?.length));
 }
 
-function failure(current, code, message, failedOpIndex = null) {
+function failure(current, code, message, failedOpIndex = null, lang = null) {
   return require("./tool-error").toolError({ ok: false, code, message, currentRevision: current.revision ?? 0,
+    ...(code === "CONFLICT" ? { userMessage: stalePlanMessage(lang), messages: STALE_PLAN_MESSAGES } : {}),
     failedOpIndex, snapshot: (current.clips || []).map(({ id, track, start, duration }) => ({ id, track, start, duration })),
     recovery: "Read the current timeline, adjust the operations, then preview again." });
 }
@@ -50,6 +59,8 @@ function evaluatePatch(current, args, context) {
     if (!Array.isArray(args.ops) || !args.ops.length) throw new Error("ops must be a non-empty array");
     checkTransactionForce(args);
     if (Object.hasOwn(args, "dryRun") && typeof args.dryRun !== "boolean") throw new Error("dryRun must be boolean");
+    if (args.batchId != null && (typeof args.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(args.batchId)))
+      throw new Error("batchId must be 1–128 letters, digits, _, ., : or -");
     const document = structuredClone(current);
     context?.prepare?.(document);
     const ops = structuredClone(args.ops);
@@ -67,9 +78,9 @@ function evaluatePatch(current, args, context) {
     return { ok: true, document, notes, toSave, changed, changes: clipChanges(current.clips || [], document.clips || []),
       currentRevision: revision };
   } catch (error) {
-    if (error.code === "APPROVAL_REQUIRED" || error.code === "LOCKED") code = error.code;
+    if (error.code === "APPROVAL_REQUIRED" || error.code === "LOCKED" || error.code === "INVALID_BASE_REVISION") code = error.code;
     else if (/no clip/.test(error.message)) code = "ELEMENT_NOT_FOUND";
-    return failure(current, code, error.message, failedOpIndex);
+    return failure(current, code, error.message, failedOpIndex, args?.language || args?.lang);
   }
 }
 

@@ -102,7 +102,7 @@ test("a tab claims the job once, reports progress, and montclip_export returns t
   const { text, isError } = await pending;
   assert.equal(isError, false, text);
   assert.match(text, /done → .*Test Project\.mp4/);
-  assert.ok(text.includes(path.join(dir, "exports")), "the path is on disk, under the data dir");
+  assert.ok(text.includes("exports/Test Project.mp4"), "the reply names the relative exports/ file without leaking host dir");
 });
 
 test("one export at a time; a cancel reaches the running tab", { skip }, async (t) => {
