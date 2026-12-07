@@ -167,12 +167,12 @@ test("real files match ffprobe's packet list", { skip: !hasFfmpeg() && "bundled 
      the fact; the message is whatever this build happens to say ("Unknown encoder 'libx264'", or
      "Unrecognized option 'x265-params'" when the option belongs to a codec it does not have). A sample this build
      cannot make is skipped with a diagnostic; every other failure now belongs to the runner. */
-  const have = FF.encoders();
   for (const [name, args] of Object.entries(files)) {
     const f = path.join(dir, name);
     const codec = args[args.indexOf("-c:v") + 1];
-    if (codec && !have.has(codec)) {
-      t.diagnostic(name + ": this ffmpeg has no " + codec);
+    // listed is not the same as usable: `h264_nvenc` is in -encoders on a machine with no NVIDIA GPU and then fails
+    if (codec && !FF.canEncode(codec)) {
+      t.diagnostic(name + ": this machine cannot encode with " + codec);
       continue;
     }
     execFileSync(FF.bin("ffmpeg"), ["-v", "error", "-y", ...src, ...args, f], { stdio: "pipe" });
