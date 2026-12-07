@@ -1074,7 +1074,7 @@ async function captionsTool(args) {
   }
   let list, note = "", sig;
   const first = readProject();
-  const m = C.metrics(st, first.width || 1920, first.height || 1080, { lines: args.lines, words: args.words, scale: args.size });
+  const m = C.metrics(st, first.width || 1920, first.height || 1080, { lines: args.lines, words: args.words, scale: args.size, maxWeightedWidth: args.maxWeightedWidth });
   if (args.import != null) {
     let text = String(args.import);
     const asFile = text.length < 1024 && !text.includes("-->");
@@ -1083,7 +1083,7 @@ async function captionsTool(args) {
       if (!fs.existsSync(file)) throw new Error("no such subtitle file: " + text);
       text = fs.readFileSync(file, "utf8");
     }
-    list = C.fit(C.parse(text), m.chars, m.lines);
+    list = C.fit(C.parse(text), { maxWeightedWidth: m.maxWeightedWidth, lines: m.lines });
     sig = timelineSig(first);
     note = `Read ${list.length} caption${list.length === 1 ? "" : "s"} from the ${/^WEBVTT/m.test(text) ? "WebVTT" : "SubRip"} file.\n`;
   } else {
@@ -1091,7 +1091,7 @@ async function captionsTool(args) {
     const lo = Number.isFinite(args.from) ? args.from : -Infinity, hi = Number.isFinite(args.to) ? args.to : Infinity;
     const words = r.words.filter((w) => w.s >= lo && w.e <= hi);
     if (!words.length) throw new Error("no words to caption" + (r.without.length ? ` — no transcript for ${r.without.join(", ")}` : " in that stretch"));
-    list = C.cues(words, { chars: m.chars, lines: m.lines, words: m.words, maxDur: m.maxDur, fps: r.doc.fps });
+    list = C.cues(words, { maxWeightedWidth: m.maxWeightedWidth, lines: m.lines, words: m.words, maxDur: m.maxDur, fps: r.doc.fps });
     sig = r.sig;
     note = r.note;
   }

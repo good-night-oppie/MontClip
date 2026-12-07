@@ -278,6 +278,7 @@ const TOOLS = [
         to: { type: "number", description: "Only speech before this time" },
         lines: { type: "number", description: "Lines per caption, 1–3 (default: the style's)" },
         words: { type: "number", description: "At most this many words per caption (pop and highlight have their own default)" },
+        maxWeightedWidth: { type: "number", description: "Max weighted display width per line (CJK/fullwidth/Emoji = 1.0, ASCII = 0.5; default 18.0)" },
         size: { type: "number", description: "Scale the style's text size, e.g. 1.2 (default 1)" },
         track: { type: "string", description: "The video lane to put them on (default: chosen as described)" },
         replace: { type: "boolean", description: "Remove the captions already on the timeline first (default true)" },
