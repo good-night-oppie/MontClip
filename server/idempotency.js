@@ -242,7 +242,7 @@ function createIdempotencyLedger({ dataDir, file } = {}) {
     });
   }
 
-  function saveExport({ projectId, sequenceId, surface = "export", idempotencyKey, digest, status, jobId, revision = null, segments = [], receipt = null }) {
+  function saveExport({ projectId, sequenceId, surface = "export", idempotencyKey, digest, status, jobId, revision = null, segments = [], concatArtifact = null, receipt = null }) {
     const scopeKey = scopeKeyOf({ projectId, sequenceId, surface, idempotencyKey });
     return upsert({
       scopeKey,
@@ -257,6 +257,7 @@ function createIdempotencyLedger({ dataDir, file } = {}) {
       revision: Number.isFinite(revision) ? revision : null,
       updatedAt: Date.now(),
       segments,
+      ...(concatArtifact ? { concatArtifact } : {}),
       receipt,
     });
   }
@@ -272,41 +273,90 @@ function createIdempotencyLedger({ dataDir, file } = {}) {
     return { dir: isPreview ? previewsDir : exportsDir, name, fullPath: path.join(isPreview ? previewsDir : exportsDir, name) };
   }
 
-  function inspectSegmentArtifact(exportsDir, previewsDir, { index = 0, start = null, end = null, src, elapsedMs = 0 }) {
-    const loc = resolveArtifactPath(exportsDir, previewsDir, src);
-    if (!loc || !fs.existsSync(loc.fullPath)) return null;
-    const stat = fs.statSync(loc.fullPath);
-    if (!stat.isFile()) return null;
+  function inspectSegmentArtifact(exportsDir, previewsDir, { index = 0, start = null, end = null, src, outputs = null, elapsedMs = 0 }) {
+    const defaultPrefix = typeof src === "string" && src.startsWith("/previews/") ? "/previews/" : "/exports/";
+    const rawSrcs = [];
+    if (Array.isArray(outputs) && outputs.length > 0) {
+      for (const item of outputs) {
+        if (!item || typeof item !== "object" || item.ok === false) return null;
+        const itemSrc = typeof item.src === "string" && item.src
+          ? item.src
+          : (typeof item.file === "string" && item.file ? defaultPrefix + encodeURIComponent(path.basename(item.file)) : null);
+        if (!itemSrc) return null;
+        rawSrcs.push(itemSrc);
+      }
+      if (typeof src === "string" && src && !rawSrcs.includes(src)) rawSrcs.unshift(src);
+    } else {
+      if (typeof src !== "string" || !src) return null;
+      rawSrcs.push(src);
+    }
+    const seenRoutes = new Set();
+    const verifiedOutputs = [];
+    for (const candidate of rawSrcs) {
+      const loc = resolveArtifactPath(exportsDir, previewsDir, candidate);
+      if (!loc || !fs.existsSync(loc.fullPath)) return null;
+      const stat = fs.statSync(loc.fullPath);
+      if (!stat.isFile() || stat.size <= 0) return null;
+      const canonicalSrc = (candidate.split("?")[0].startsWith("/previews/") ? "/previews/" : "/exports/") + encodeURIComponent(loc.name);
+      if (seenRoutes.has(canonicalSrc)) continue;
+      seenRoutes.add(canonicalSrc);
+      verifiedOutputs.push({
+        src: canonicalSrc,
+        file: loc.name,
+        size: stat.size,
+        sha256: sha256File(loc.fullPath),
+      });
+    }
+    if (!verifiedOutputs.length) return null;
+    const primary = verifiedOutputs[0];
     return {
       index,
       ...(Number.isFinite(start) ? { start } : {}),
       ...(Number.isFinite(end) ? { end } : {}),
-      src: (src.startsWith("/previews/") ? "/previews/" : "/exports/") + encodeURIComponent(loc.name),
-      file: loc.name,
+      src: primary.src,
+      file: primary.file,
       status: "done",
       elapsedMs: Math.max(0, Math.round(elapsedMs)),
-      size: stat.size,
-      sha256: sha256File(loc.fullPath),
+      size: primary.size,
+      sha256: primary.sha256,
+      outputs: verifiedOutputs,
     };
   }
 
-  function verifySegmentFile(exportsDir, previewsDir, seg) {
-    if (!seg || seg.status !== "done" || typeof seg.src !== "string" || typeof seg.sha256 !== "string") return false;
-    const loc = resolveArtifactPath(exportsDir, previewsDir, seg.src);
-    if (!loc || loc.name !== seg.file) return false;
+  function verifySingleOutput(exportsDir, previewsDir, item) {
+    if (!item || typeof item.src !== "string" || typeof item.sha256 !== "string") return false;
+    const loc = resolveArtifactPath(exportsDir, previewsDir, item.src);
+    if (!loc || loc.name !== item.file) return false;
     try {
       const stat = fs.statSync(loc.fullPath);
-      if (!stat.isFile() || stat.size !== seg.size) return false;
-      return sha256File(loc.fullPath) === seg.sha256;
+      if (!stat.isFile() || stat.size <= 0 || stat.size !== item.size) return false;
+      return sha256File(loc.fullPath) === item.sha256;
     } catch {
       return false;
     }
   }
 
+  function verifySegmentFile(exportsDir, previewsDir, seg) {
+    if (!seg || seg.status !== "done") return false;
+    if (!verifySingleOutput(exportsDir, previewsDir, seg)) return false;
+    if (Array.isArray(seg.outputs)) {
+      if (!seg.outputs.length) return false;
+      for (const out of seg.outputs) {
+        if (!verifySingleOutput(exportsDir, previewsDir, out)) return false;
+      }
+    }
+    return true;
+  }
+
   function verifyArtifactExists(exportsDir, previewsDir, src) {
     const loc = resolveArtifactPath(exportsDir, previewsDir, src);
     if (!loc) return false;
-    try { return fs.statSync(loc.fullPath).isFile(); } catch { return false; }
+    try {
+      const st = fs.statSync(loc.fullPath);
+      return st.isFile() && st.size > 0;
+    } catch {
+      return false;
+    }
   }
 
   return {
