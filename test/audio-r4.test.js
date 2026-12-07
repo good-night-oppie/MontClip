@@ -13,8 +13,7 @@ const { ROOT, makeDataDir, readProject, seedProject, startMcp, startServer } = r
 const FX = require("../audio-fx.js");
 const EditOps = require("../edit-ops.js");
 
-let HAS_FFMPEG = false;
-try { HAS_FFMPEG = spawnSync(require("../server/ffmpeg-path").path("ffmpeg"), ["-version"], { stdio: "ignore" }).status === 0; } catch {}
+const HAS_FFMPEG = require("./ffmpeg-here").has();
 
 /* ── Pitch worklet ── */
 const SR = 48000;
