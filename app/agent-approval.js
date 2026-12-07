@@ -48,9 +48,9 @@
       answer(id, choice) { return !!pending && pending.id === id && settle(pending, choice); },
       leave() { return settle(pending, "deny", "left"); },
       /** Called now and then: the project changed under a waiting card → 「不同意」. */
-      check() { return !!pending && pending.context !== context() && settle(pending, choice || "deny", "stale"); },
+      check() { return !!pending && pending.context !== context() && settle(pending, "deny", "stale"); },
       waiting() { return !!pending; },
-      /** What the pane draws for a reply: its cards, the waiting cne with its buttons, the answered ones as one line.
+      /** What the pane draws for a reply: its cards, the waiting one with its buttons, the answered ones as one line.
        *  say(key, vars) gives the words; projectName for 「改的是项目」. */
       view(result, say, projectName = "") {
         return ((result && cards.get(result)) || []).map((card) => {
