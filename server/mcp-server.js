@@ -22,6 +22,7 @@ const { loadEncodeProfiles, listProfilesPublic, resolveProfile, profileSummary }
 
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
+  hashFile, resolveSafeUnderRoot, resolveSafeExportTarget, writeSafeExportFiles,
 } = require("./paths");
 const { downloadImportUrl, kindFromName, maybeFaststart } = require("./import-url");
 const UrlImportPolicy = require("./url-import-policy");
@@ -45,6 +46,7 @@ const CompLib = require("../comp");
 const SeqLib = require("../sequences");
 const Templates = require("../templates");
 const Delivery = require("../delivery");
+const NleExport = require("../nle-export");
 const { probeFile, infoForEntry } = require("./media-probe");
 const { findProxies } = require("./proxy");
 /** The user's saved presets / templates (library/presets, library/templates), validated; bad files skipped. */
@@ -289,7 +291,7 @@ function audioTracksNote(m) {
   if (!Array.isArray(m.audioTracks) || m.audioTracks.length < 2) return "";
   return `\nIt has ${m.audioTracks.length} audio tracks: ` +
     m.audioTracks.map((t, i) => `${i}: ${t.channels} ch${t.title ? ` "${t.title}"` : ""}${t.default ? " (default)" : ""}`).join(" · ") +
-    `. Songs, loudness and the transcript listen to track ${MediaLib.audioTrackOf(m)}; the export always uses track 0. If the streamer's voice is on another one, ` +
+    `. Songs, loudness, the transcript and the exported sound all use track ${MediaLib.audioTrackOf(m)}. If the streamer's voice is on another one, ` +
     `ask the streamer which (montclip_audio_track {mediaId, listen} cuts a few seconds of each to play), then montclip_audio_track {mediaId, track}.`;
 }
 /* montclip_audio_track: list a recording's audio streams, cut a few seconds of each to listen to, or pick the one
@@ -329,7 +331,7 @@ async function audioTrackTool(args) {
   proj.revision = readRev + 1;
   writeProject(proj);
   revisionState.value = proj.revision;
-  return `${notes.join(" ")} — songs, loudness, the transcript, beats and silences of ${m.id} now listen to audio track ${args.track}; the export keeps track 0 (revision ${proj.revision}; one undo step). ` +
+  return `${notes.join(" ")} — songs, loudness, the transcript, beats and silences of ${m.id}, and the exported sound, now use audio track ${args.track} (revision ${proj.revision}; one undo step). ` +
     `Songs found from the other track were dropped: run montclip_songs / montclip_transcribe again for this one.` + (verWarn || "");
 }
 
@@ -346,12 +348,12 @@ const DEFAULT_TRACKS = [
 ];
 const NORM_SR = 48000;
 function mediaFile(src) {
-  const p = decodeURIComponent(String(src || "").split("?")[0]);
-  const [root, rel] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7)]
-    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9)] : [null, null];
-  if (!root) return null;
-  const file = path.normalize(path.join(root, rel));
-  return file.startsWith(path.normalize(root + path.sep)) && fs.existsSync(file) ? file : null;
+  let p;
+  try { p = decodeURIComponent(String(src || "").split("?")[0]); } catch { return null; }
+  const [root, rel, checkData] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7), DATA_DIR]
+    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9), null] : [null, null, null];
+  if (!root || !rel) return null;
+  return resolveSafeUnderRoot(root, rel, { dataDir: checkData });
 }
 /** Source seconds a clip consumes: duration × speed, integrating speed keyframes. */
 function clipSourceLen(c) {
@@ -378,13 +380,13 @@ function probeChannels(file, track = 0) {
 }
 /** Decode a clip's source window with ffmpeg and hand each chunk to
  *  `onChunk(channels)`. Resolves to the channel count (0 = no audio stream).
- *  `analysis`: listening to the sound (silence, beats, highlights) reads the entry's audioTrack; working on the
- *  exported sound (normalize, auto-duck) reads track 0, the one the export uses (JJ on #177). */
-function streamClipAudio(proj, c0, onStart, onChunk, { analysis = false } = {}) {
+ *  Every reader — the analysis (silence, beats, highlights) and the exported sound (normalize, auto-duck) — reads the
+ *  entry's audioTrack (#397), so nothing listens to one stream and writes another. */
+function streamClipAudio(proj, c0, onStart, onChunk) {
   const media = proj.media.find((m) => m.id === c0.mediaId);
   const file = media && mediaFile(media.src);
   if (!file) return Promise.reject(new Error(`clip ${c0.id}: media file not found`));
-  const track = analysis ? MediaLib.audioTrackOf(media) : 0;
+  const track = MediaLib.audioTrackOf(media);
   const nCh = probeChannels(file, track);
   if (!nCh || onStart(nCh) === false) return Promise.resolve(0);
   return new Promise((resolve, reject) => {
@@ -472,7 +474,7 @@ async function silenceTool(args) {
   const rampedN = enabled.length - live.length;
   if (!live.length) throw new Error("those clips have a speed ramp (speed keyframes) — silence removal works on clips at a steady speed");
   const heard = new Set();
-  const sound = await voiceRegions(doc, live.flat(), opts.threshold, S.MIN_SOUND, heard, { analysis: true });
+  const sound = await voiceRegions(doc, live.flat(), opts.threshold, S.MIN_SOUND, heard);
   // only time that was actually listened to can be silent: a clip with no audio stream is left alone
   const usable = live.filter((g) => g.every((x) => heard.has(x.id)));
   if (!usable.length) throw new Error("those clips have no audio stream — nothing to listen to");
@@ -545,26 +547,44 @@ async function songsTool(args) {
   revisionState.value = proj.revision;
   return lines.join("\n") + `\nKept in the project as project.songs (revision ${proj.revision}); times are seconds of each file.`;
 }
-/* montclip_beats: beats.js on the music clip's sound, then its ops (markers, snap, retime). */
+/* montclip_beats: beats.js on the music clip's sound, then its ops (markers, snap, retime), or pictures laid out on the
+   beat (images). A beat list found earlier can stand in for the listening (beats). */
 const BEATS_MAX_SECS = 20 * 60;
 async function beatsTool(args) {
   const Bt = require("../beats.js");
   const doc = readProject();
   const readRev = doc.revision || 0;
-  const clip = doc.clips.find((c) => c.id === String(args.clipId || ""));
-  if (!clip) throw new Error("`clipId` must name the music clip on the timeline (montclip_get_project {compact:true} lists them)");
-  if (clip.kind !== "audio" && clip.kind !== "video") throw new Error(`clip ${clip.id} is ${clip.kind} — no sound to find a beat in`);
-  if (Bt.ramped(clip)) throw new Error(`clip ${clip.id} has a speed ramp — beats follow music playing at a steady speed`);
-  const sp = Math.min(8, Math.max(0.1, +clip.props?.speed || 1));
-  if (clip.duration * sp > BEATS_MAX_SECS) throw new Error(`clip ${clip.id} is longer than ${BEATS_MAX_SECS / 60} minutes of music — split it, or find the beat on a part of it`);
-  const parts = [];
-  const nCh = await streamClipAudio(doc, clip, () => true, (chs) => parts.push(Bt.mono(chs)), { analysis: true });
-  if (!nCh) throw new Error(`clip ${clip.id} has no audio stream — nothing to listen to`);
-  const len = parts.reduce((n, p) => n + p.length, 0), all = new Float32Array(len);
-  let at = 0;
-  for (const p of parts) { all.set(p, at); at += p.length; }
-  const a = Bt.analyze(Bt.resample(all, NORM_SR));
-  const src0 = clip.in || 0;
+  if (args.images != null) {
+    if (args.markers || args.snap || args.retime) throw new Error("`images` lays pictures out on the beat — markers, snap and retime are a separate edit; ask for one or the other");
+    const im = args.images;
+    if (typeof im !== "object" || Array.isArray(im)) throw new Error("`images` must be {mediaIds:[…], track?, every?, from?, minDur?, maxDur?}");
+    const given = givenBeats(args);
+    let grid = given;
+    if (!grid) {
+      const listened = await listenForBeats(doc, args);
+      // a.beats are seconds from the clip's own in point: the grid's from/to are file seconds, so they get src0 too
+      // (the same map the report path does at `const abs`, #425)
+      grid = Bt.toTimeline(Bt.grid(listened.a.beats.map((t) => t + listened.src0), listened.a.bpm, listened.src0, listened.src1), listened.clip);
+    }
+    if (!grid.length) throw new Error("no steady beat to lay pictures out on — listen to music with a clear rhythm, or pass a `beats` list");
+    const p = Bt.imagePlan(doc, grid, im.mediaIds, { track: im.track, every: im.every, from: im.from, minDur: im.minDur, maxDur: im.maxDur });
+    const proj = readProject();
+    if ((proj.revision || 0) !== readRev)
+      throw new Error(`the project changed while working (revision ${readRev} → ${proj.revision}) — nothing changed; run montclip_beats again`);
+    ProjectOps.applyPatch(proj, p.ops, { savedItems });
+    const diskRev = readProject().revision || 0;   // a failed read stops it: never write over what we can't see
+    if (diskRev !== readRev) throw new Error(`the project changed meanwhile (revision ${readRev} → ${diskRev}) — nothing changed; run montclip_beats again`);
+    proj.revision = readRev + 1;
+    writeProject(proj);
+    revisionState.value = proj.revision;
+    return `Laid ${p.placed.length} picture${p.placed.length === 1 ? "" : "s"} on ${p.track} to the beat, ${p.every} beat${p.every === 1 ? "" : "s"} each, ` +
+      `from ${fmtSeconds(p.placed[0].start)} to ${fmtSeconds(p.placed[0].start + p.span)} (${p.span.toFixed(3)} s, back to back, nothing doubled or left out): ` +
+      p.placed.map((q, i) => `${i + 1}. ${q.mediaId} ${fmtSeconds(q.start)}→${fmtSeconds(q.start + q.duration)}`).join(" · ") +
+      `${p.placed.some((q) => q.beats !== p.every) ? " (a picture that had too short a beat took the next one too)" : ""}` +
+      ` (revision ${proj.revision}; one undo step, UI hot-reloaded.)`;
+  }
+  const listened = await listenForBeats(doc, args);
+  const clip = listened.clip, src0 = listened.src0, a = listened.a;
   const abs = { beats: a.beats.map((t) => t + src0), bpm: a.bpm, drop: a.drop != null ? a.drop + src0 : null };
   const acts = { markers: args.markers === true, snap: args.snap || false, retime: args.retime || false, every: args.every, force: args.force === true };
   const r = Bt.plan(doc, clip, abs, acts);
@@ -586,6 +606,34 @@ async function beatsTool(args) {
   return Bt.describe(r, { applied: true }) + ` (revision ${proj.revision}; UI hot-reloaded.)` +
     (acts.snap || acts.retime ? verWarn || " The project as it was is kept as a version (montclip_versions; restore undoes it)." : "");
 }
+/** A beat list already found (`beats`, timeline seconds) instead of listening: sorted, or null when none was given. */
+function givenBeats(args) {
+  if (args.beats == null) return null;
+  if (!Array.isArray(args.beats) || args.beats.length < 2) throw new Error("`beats` must list at least two beat times in seconds (timeline seconds)");
+  const list = args.beats.map((t) => Number(t));
+  if (list.some((t) => !Number.isFinite(t) || t < 0)) throw new Error("`beats` must be times in seconds from the start of the timeline");
+  return list.sort((x, y) => x - y);
+}
+/** The music clip's beat: {clip, src0, src1, a} — ffmpeg decodes the clip's own sound (beats.js), as the Inspector does. */
+async function listenForBeats(doc, args) {
+  const Bt = require("../beats.js");
+  const clip = doc.clips.find((c) => c.id === String(args.clipId || ""));
+  if (!clip) throw new Error("`clipId` must name the music clip on the timeline (montclip_get_project {compact:true} lists them) — or pass `beats`, a beat list already found");
+  if (clip.kind !== "audio" && clip.kind !== "video") throw new Error(`clip ${clip.id} is ${clip.kind} — no sound to find a beat in`);
+  if (Bt.ramped(clip)) throw new Error(`clip ${clip.id} has a speed ramp — beats follow music playing at a steady speed`);
+  const sp = Math.min(8, Math.max(0.1, +clip.props?.speed || 1));
+  if (clip.duration * sp > BEATS_MAX_SECS) throw new Error(`clip ${clip.id} is longer than ${BEATS_MAX_SECS / 60} minutes of music — split it, or find the beat on a part of it`);
+  const parts = [];
+  const nCh = await streamClipAudio(doc, clip, () => true, (chs) => parts.push(Bt.mono(chs)));
+  if (!nCh) throw new Error(`clip ${clip.id} has no audio stream — nothing to listen to`);
+  const len = parts.reduce((n, p) => n + p.length, 0), all = new Float32Array(len);
+  let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.length; }
+  const a = Bt.analyze(Bt.resample(all, NORM_SR));
+  const src0 = clip.in || 0;
+  return { clip, src0, src1: src0 + clip.duration * sp, a };
+}
+function fmtSeconds(s) { return `${Math.floor(s / 60)}:${(s % 60).toFixed(3).padStart(6, "0")}`; }
 /* montclip_reframe: a new sequence on the canvas asked for (or the open one), then reframe.js on frames
    ffmpeg samples from each full-frame shot's window. */
 const REFRAME_MAX_SECS = 15 * 60;
@@ -761,7 +809,7 @@ async function highlightsTool(args) {
     catch (e) { skip.push({ id: s.id, why: e.message }); continue; }
     if (pic.motion.length < 2) { skip.push({ id: s.id, why: "too short to look at" }); continue; }
     let aud = H.sound(NORM_SR);
-    try { if (!(await streamClipAudio(doc, s.clip, () => true, (chs) => aud.push(Bt.mono(chs)), { analysis: true }))) aud = null; }
+    try { if (!(await streamClipAudio(doc, s.clip, () => true, (chs) => aud.push(Bt.mono(chs))))) aud = null; }
     catch { aud = null; }   // no sound to read: the picture alone decides
     sources.push({ id: s.id, len, pic, aud, speed: Math.min(8, Math.max(0.1, +s.clip.props?.speed || 1)) });
   }
@@ -1026,7 +1074,7 @@ async function captionsTool(args) {
   }
   let list, note = "", sig;
   const first = readProject();
-  const m = C.metrics(st, first.width || 1920, first.height || 1080, { lines: args.lines, words: args.words, scale: args.size });
+  const m = C.metrics(st, first.width || 1920, first.height || 1080, { lines: args.lines, words: args.words, scale: args.size, maxWeightedWidth: args.maxWeightedWidth });
   if (args.import != null) {
     let text = String(args.import);
     const asFile = text.length < 1024 && !text.includes("-->");
@@ -1035,7 +1083,7 @@ async function captionsTool(args) {
       if (!fs.existsSync(file)) throw new Error("no such subtitle file: " + text);
       text = fs.readFileSync(file, "utf8");
     }
-    list = C.fit(C.parse(text), m.chars, m.lines);
+    list = C.fit(C.parse(text), { maxWeightedWidth: m.maxWeightedWidth, lines: m.lines });
     sig = timelineSig(first);
     note = `Read ${list.length} caption${list.length === 1 ? "" : "s"} from the ${/^WEBVTT/m.test(text) ? "WebVTT" : "SubRip"} file.\n`;
   } else {
@@ -1043,7 +1091,7 @@ async function captionsTool(args) {
     const lo = Number.isFinite(args.from) ? args.from : -Infinity, hi = Number.isFinite(args.to) ? args.to : Infinity;
     const words = r.words.filter((w) => w.s >= lo && w.e <= hi);
     if (!words.length) throw new Error("no words to caption" + (r.without.length ? ` — no transcript for ${r.without.join(", ")}` : " in that stretch"));
-    list = C.cues(words, { chars: m.chars, lines: m.lines, words: m.words, maxDur: m.maxDur, fps: r.doc.fps });
+    list = C.cues(words, { maxWeightedWidth: m.maxWeightedWidth, lines: m.lines, words: m.words, maxDur: m.maxDur, fps: r.doc.fps });
     sig = r.sig;
     note = r.note;
   }
@@ -1369,6 +1417,60 @@ async function proxyTool(args) {
   };
   return list.map(line).join("\n") + (busy() ? "\nStill working — call montclip_proxy again (without create) to check." : "");
 }
+async function exportInterchangeTool(args = {}) {
+  const probeName = args.filename !== undefined && args.filename !== null && args.filename !== ""
+    ? args.filename
+    : "__interchange_probe__.tmp";
+  const pre = resolveSafeExportTarget(EXPORTS_DIR, probeName, { dataDir: DATA_DIR, overwrite: true });
+  if (!pre.ok) {
+    const err = new Error(`${pre.code}: ${pre.message}`);
+    err.code = pre.code;
+    err.status = pre.status;
+    throw err;
+  }
+  const doc = readProject();
+  const rendered = NleExport.serializeInterchange(doc, {
+    format: args.format,
+    filename: args.filename,
+    sequenceId: args.sequenceId,
+    range: args.range,
+    keepRanges: args.keepRanges,
+    dropFrame: args.dropFrame,
+    reelMode: args.reelMode,
+  });
+  let receipts;
+  try {
+    receipts = writeSafeExportFiles(EXPORTS_DIR, rendered.files, {
+      dataDir: DATA_DIR,
+      overwrite: args.overwrite === true,
+    });
+  } catch (e) {
+    const code = (e && e.code) || "EXPORT_INTERCHANGE_FAILED";
+    const err = new Error(`${code}: ${e && e.message ? e.message : String(e)}`);
+    err.code = code;
+    err.status = e && e.status;
+    throw err;
+  }
+  return JSON.stringify(
+    sanitizeMcp({
+      ok: true,
+      format: rendered.format,
+      sequenceId: rendered.sequenceId,
+      sequenceName: rendered.sequenceName,
+      revision: rendered.revision,
+      fps: rendered.fps,
+      durationTicks: rendered.durationTicks,
+      durationRational: rendered.durationRational,
+      segmentCount: rendered.segmentCount,
+      primarySegmentCount: rendered.primarySegmentCount,
+      captionCount: rendered.captionCount,
+      files: receipts,
+    }),
+    null,
+    2
+  );
+}
+
 async function exportTool(args) {
   Idempotency.assertNoForbiddenFields(args);
   const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
@@ -1793,9 +1895,30 @@ async function dispatchTool(name, args, opts = {}) {
   if ((LONG_TOOLS.has(name) && (args.wait_ms != null || args.taskId)) || (args.idempotency_key && !(name === "montclip_patch_project" && args.dryRun === true))) {
     const { wait_ms, taskId, idempotency_key, ...input } = args;
     if (name === "montclip_patch_project" && !taskId) {
-      const current = readProject();
-      const { checkBaseRevision, needsBaseRevision } = require("./patch-transaction");
-      checkBaseRevision(input, needsBaseRevision(current));
+      const hasSnakeKey = Object.hasOwn(args || {}, "idempotency_key") && idempotency_key !== undefined;
+      const hasPublicKey = Object.hasOwn(input, "idempotencyKey") && input.idempotencyKey !== undefined;
+      if (hasSnakeKey && !hasPublicKey) {
+        try {
+          Idempotency.validateIdempotencyKey(idempotency_key);
+          Idempotency.requireIdempotentBaseRevision(input);
+        } catch (err) {
+          let cur = { revision: 0, clips: [] };
+          try { cur = readProject(); } catch {}
+          const { failure } = require("./patch-transaction");
+          if (err.code === "BASE_REVISION_REQUIRED") {
+            throw Object.assign(
+              new Error(JSON.stringify(sanitizeMcp(failure(cur, "BASE_REVISION_REQUIRED", err.message)))),
+              { code: "BASE_REVISION_REQUIRED" }
+            );
+          }
+          throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: err.code || "INVALID_IDEMPOTENCY_KEY", currentRevision: cur.revision || 0, failedOpIndex: null, message: err.message, snapshot: [] })));
+        }
+      }
+      if (!hasPublicKey) {
+        const current = readProject();
+        const { checkBaseRevision, needsBaseRevision } = require("./patch-transaction");
+        checkBaseRevision(input, needsBaseRevision(current) || hasSnakeKey);
+      }
     }
     const projectId = o.project || taskProjects.activeId();
     const scope = JSON.stringify([o.session || null, projectId]);
@@ -1813,6 +1936,8 @@ async function runTool(name, args, attempt = 0) {
       return trackTool(args);
     case "montclip_export":
       return exportTool(args);
+    case "montclip_export_interchange":
+      return exportInterchangeTool(args);
     case "montclip_scopes":
       return scopesTool(args);
     case "montclip_review":
@@ -1944,15 +2069,24 @@ async function runTool(name, args, attempt = 0) {
       });
     }
     case "montclip_patch_project": {
-      const { evaluatePatch, needsBaseRevision, failure } = require("./patch-transaction");
+      const { evaluatePatch, failure } = require("./patch-transaction");
       Idempotency.assertNoForbiddenFields(args);
       const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
-      if (hasKey) {
-        try { Idempotency.validateIdempotencyKey(args.idempotencyKey); }
-        catch (err) {
-          let curRev = 0;
-          try { curRev = readProject().revision || 0; } catch {}
-          throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: err.code || "INVALID_IDEMPOTENCY_KEY", currentRevision: curRev, failedOpIndex: null, message: err.message, snapshot: [] })));
+      const hasSnakeKey = Object.hasOwn(args || {}, "idempotency_key") && args.idempotency_key !== undefined;
+      if (hasKey || hasSnakeKey) {
+        try {
+          Idempotency.validateIdempotencyKey(hasKey ? args.idempotencyKey : args.idempotency_key);
+          Idempotency.requireIdempotentBaseRevision(args);
+        } catch (err) {
+          let cur = { revision: 0, clips: [] };
+          try { cur = readProject(); } catch {}
+          if (err.code === "BASE_REVISION_REQUIRED") {
+            throw Object.assign(
+              new Error(JSON.stringify(sanitizeMcp(failure(cur, "BASE_REVISION_REQUIRED", err.message)))),
+              { code: "BASE_REVISION_REQUIRED" }
+            );
+          }
+          throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: err.code || "INVALID_IDEMPOTENCY_KEY", currentRevision: cur.revision || 0, failedOpIndex: null, message: err.message, snapshot: [] })));
         }
       }
       const current = readProject();
@@ -1964,16 +2098,18 @@ async function runTool(name, args, attempt = 0) {
         throw new Error(JSON.stringify(sanitizeMcp(failure(current, "INVALID_PATCH", "dryRun must be boolean"))));
 
       const sequenceId = SeqLib.activeId(current) || "default";
+      const activeProjectId = hasKey && !args.dryRun ? (projectId || taskProjects.activeId()) : projectId;
       const scope = hasKey && !args.dryRun
-        ? { projectId: projectId || "default", sequenceId, surface: "mcp:montclip_patch_project", idempotencyKey: args.idempotencyKey }
+        ? { projectId: activeProjectId || "default", sequenceId, surface: "mcp:montclip_patch_project", idempotencyKey: args.idempotencyKey }
         : null;
       let digestInfo = null;
       if (scope) {
         const existing = idempotency.get(scope);
-        const required = existing ? existing.hasBaseRevision : needsBaseRevision(current);
-        try { digestInfo = Idempotency.patchRequestDigest(args, { required }); }
+        try { digestInfo = Idempotency.patchRequestDigest(args, { required: true }); }
         catch (err) {
-          const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
+          const c = err.code === "BASE_REVISION_REQUIRED"
+            ? "BASE_REVISION_REQUIRED"
+            : err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
           throw new Error(JSON.stringify(sanitizeMcp(failure(current, c, err.message))));
         }
         const sKey = Idempotency.scopeKeyOf(scope);
@@ -2015,7 +2151,7 @@ async function runTool(name, args, attempt = 0) {
         const result = evaluatePatch(current, args, {
           prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
           savedItems,
-          audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },
+          audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f, MediaLib.audioTrackOf(m)) || 0 : null; },   // stems carry the entry's track (#397, #425)
           checkProfile: resolveProfile,
           deliveryPresets: savedDeliveryPresets(),
           mediaInfo: (src) => {
@@ -2058,7 +2194,7 @@ async function runTool(name, args, attempt = 0) {
         proj.revision = readRev + 1;
         let verWarn = "";
         writeProject(proj, { batchId: args.batchId || null, guard() {
-          if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== projectId))
+          if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== activeProjectId))
             throw new Error("CONFLICT: re-read the project and retry with the current revision");
           verWarn = versionBeforeAgent(false);
         } });
@@ -2110,6 +2246,7 @@ async function runTool(name, args, attempt = 0) {
         }
       }
       return executePatch();
+
     }
     case "montclip_set_project": {
       const doc = args.project;
@@ -2383,6 +2520,7 @@ async function runTool(name, args, attempt = 0) {
       if (gaps.length) entry.gaps = gaps;
       const probed = await probeFile(target);
       Object.assign(entry, infoForEntry(probed, entry));
+      try { entry.sha256 = await hashFile(target); } catch {}
       const proj = readProject();
       // import only appends a media entry (never touches clips), so it merges
       // into the live document; keep revisionState.value in step only if it
