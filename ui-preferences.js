@@ -477,7 +477,8 @@
     // 分轨录像 (#177): which audio track is the streamer's voice. JJ定稿 (2026-11-05, via Deja), word for word, both
     // languages; the menu name in at-found / at-found-n is the menu item's own key (mm-info), the button's its own
     "at-title": ["Which track is the streamer's voice", "主播的声音在哪条轨"],
-    "at-hint": ["Song finding, loudness and subtitles listen to this one track; the exported sound is not affected. In an OBS recording, track 1 is usually all the sound mixed together. If you recorded your mic on its own track, pick that one.", "找歌、音量和字幕只听这一条轨，导出的声音不受影响。OBS 录的第 1 轨通常是混好的全部声音；如果你把麦克风单独录成了一条轨，就选那一条。"],
+    "at-hint": ["Song finding, loudness, subtitles and the exported sound all use this one track. In an OBS recording, track 1 is usually all the sound mixed together. If you recorded your mic on its own track, pick that one.", "找歌、音量、字幕和导出的声音都用这一条轨。OBS 录的第 1 轨通常是混好的全部声音；如果你把麦克风单独录成了一条轨，就选那一条。"],
+    "at-preview-muted": ["Preview is silent for this track. Export a short clip to hear it.", "选了这条音轨，预览就不出声；想听，导出一小段。"],
     "at-track": ["Track {n}", "第 {n} 轨"],
     "at-listen": ["Listen", "试听"],
     "at-channels": ["{n} ch", "{n} 声道"],

@@ -3166,8 +3166,9 @@ async function handleRequest(req, res) {
     if (!file) { sendJSON(res, 404, { error: "src must name an existing file under /media/ or /library/" }); return; }
     if (!HAS_FFMPEG) { sendJSON(res, 400, ffmpegMissingBody()); return; }
     const from = Number(url.searchParams.get("from")), to = Number(url.searchParams.get("to"));
-    // the exported sound is track 0 whatever the entry picks for analysis (JJ on #177); `track` names another (试听)
-    const track = audioTrackFor(url.searchParams.get("src") || "", url.searchParams.get("track") || "0");
+    // the entry's track (media-lib.js audioTrackOf, 0 by default) — the exported sound is the one every other reader
+    // reads (#397); `track` names another one to listen to, and wins over the project's pick
+    const track = audioTrackFor(url.searchParams.get("src") || "", url.searchParams.get("track"));
     if (Number.isNaN(track)) { sendJSON(res, 400, BAD_TRACK); return; }
     if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from || to - from > 3600) {
       sendJSON(res, 400, { error: "from and to are seconds, 0 ≤ from < to, at most an hour apart" }); return;

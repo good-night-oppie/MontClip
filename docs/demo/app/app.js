@@ -2448,14 +2448,17 @@ let decodeCtx = null;
 function getDecodeCtx() {
   return decodeCtx || (decodeCtx = new (window.AudioContext || window.webkitAudioContext)());
 }
-/* A recording with several audio streams (#177): the exported sound — what plays, the waveform, the stems, the export
-   mix, normalize and auto-duck — is always track 0, the browser's own decode. Analysis — silences, beats, highlights,
-   and on the server songs, loudness and the transcript — listens to the track the entry picks (m.audioTrack, media-lib.js
-   audioTrackOf), so picking the microphone never strips the game and the music out of the video (JJ on #177). Another
-   stream comes from the server (/api/audio-window), whole. Keyed by file and stream: picking another stream reads it
-   afresh, and going back finds the first one again. */
+/* A recording with several audio streams (#177, #397): every reader of the sound — what plays, the waveform, the stems,
+   the export mix, normalize and auto-duck, and the analysis (silences, beats, highlights, and on the server songs,
+   loudness and the transcript) — reads the one track the entry picks (m.audioTrack, media-lib.js audioTrackOf; 0 by
+   default, which an OBS recording usually has everything mixed into). Another stream comes from the server
+   (/api/audio-window), whole. Keyed by file and stream: picking another stream reads it afresh, and going back finds
+   the first one again. */
+/** The one track every reader of this file's sound uses (#397): the preview's decoder, the waveform, the export mix and
+ *  the analysis all name it through this function, so their answers cannot drift apart (#425 review). */
+function pickedTrack(m) { return MediaLib.audioTrackOf(m); }
 function audioKey(m) {
-  const t = MediaLib.audioTrackOf(m);
+  const t = pickedTrack(m);
   return t ? `${m.src}#a${t}` : m.src;
 }
 /** The audio key of the entry that plays this src (the src itself when none does). */
@@ -2463,13 +2466,13 @@ function srcAudioKey(src) {
   const m = project.media.find((x) => x.src === src);
   return m ? audioKey(m) : src;
 }
-/** The exported sound (track 0), sample 0 at its media time 0; `{analysis:true}`: the track the entry picks for listening.
+/** The sound of the entry's chosen track (media-lib.js audioTrackOf), sample 0 at its media time 0.
  *  decodeAudioData starts where the decoded sound starts, which for a file whose timestamps don't start at 0 is not media
  *  time 0 (media-lib.js probeClock: the 1024 samples of AAC priming ahead of a recording that starts at 3600 s, 21 ms) —
  *  m.audioOffset says by how much, and track 0's buffer is cut or padded to it (#161). Another stream comes from
  *  /api/audio-window, already on the container's clock, so it is not moved. */
-function getAudioBuffer(m, { analysis = false } = {}) {
-  const src = m.src, track = analysis ? MediaLib.audioTrackOf(m) : 0;
+function getAudioBuffer(m) {
+  const src = m.src, track = pickedTrack(m);
   const off = !track && Number.isFinite(m.audioOffset) ? m.audioOffset : 0;
   const key = track ? `${src}#a${track}` : off ? src + "#" + off : src;
   let p = runtime.audioBufs.get(key);
@@ -2509,17 +2512,21 @@ const EXPORT_JOB_PAGE = typeof location !== "undefined" && new URLSearchParams(l
    the pre-seek of the next cut (EXPORT_PREFETCH_S, VIDEO_PREFETCH_SEC), so a player is there, loaded, before its clip. */
 const EXPORT_PLAYER_LEAD_S = 3;
 function exportPlayerNeeded(c, t) { return !EXPORT_JOB_PAGE || (c.start <= t + EXPORT_PLAYER_LEAD_S && clipEnd(c) > t); }
+/** Where a file's waveform peaks are kept: per file and per track (#425), so picking another track never draws the
+ *  previous one's peaks — the waveform is the sound the export writes. */
+function waveKey(m) { const t = pickedTrack(m); return t ? `${m.id}#a${t}` : m.id; }
 function ensureWave(m) {
   // the export page draws no timeline: decoding a whole file for its waveform only competed with the export
   // (a 2-hour recording: 5 GB read and 4.5 GB in the tab, europa 2026-11-04)
   if (EXPORT_JOB_PAGE) return;
   // Also decode peaks from video files when their audio is placed on an A track
   if (m.kind !== "audio" && m.kind !== "video") return;
-  const have = runtime.wavePeaks.get(m.id), src = m.src;   // the exported sound: track 0
+  const key = waveKey(m), src = m.src;   // the entry's own track, like the export
+  const have = runtime.wavePeaks.get(key);
   if (have && (have instanceof Float32Array || have.src === src)) return;
-  runtime.wavePeaks.set(m.id, { src, pending: true });
+  runtime.wavePeaks.set(key, { src, pending: true });
   getAudioBuffer(m).then((buf) => {
-    if (runtime.wavePeaks.get(m.id)?.src !== src) return;   // the entry points at another file now (relink, another project)
+    if (runtime.wavePeaks.get(key)?.src !== src) return;   // the entry points at another file now (relink, another project)
     const n = Math.max(1, Math.ceil(buf.duration * WAVE_PEAKS_PER_SEC));
     const step = buf.length / n;
     const channels = [];
@@ -2541,13 +2548,15 @@ function ensureWave(m) {
       for (const p of channels) if (p[i] > mx) mx = p[i];
       max[i] = mx;
     }
-    runtime.wavePeaks.set(m.id, { src, channels, max });
+    runtime.wavePeaks.set(key, { src, channels, max });
     if (m.channels == null) m.channels = buf.numberOfChannels;
     state.dirtyTimeline = true;
-  }).catch(() => { if (runtime.wavePeaks.get(m.id)?.src === src) runtime.wavePeaks.delete(m.id); });
+  }).catch(() => { if (runtime.wavePeaks.get(key)?.src === src) runtime.wavePeaks.delete(key); });
 }
 function wavePeaksFor(c) {
-  const w = runtime.wavePeaks.get(c.mediaId);
+  const m = getMedia(c.mediaId);
+  if (!m) return null;
+  const w = runtime.wavePeaks.get(waveKey(m));
   if (!w) return null;
   // Legacy: bare Float32Array
   if (w instanceof Float32Array) return w;
@@ -3587,6 +3596,41 @@ function showMediaInfo(m, x, y) {
 /* 「主播的声音在哪条轨」 (#177): a recording with several audio streams lists them — number, channels, the name OBS
    wrote — each with a few seconds to listen to. The one picked is what songs, loudness, the transcript and the export
    read (MediaLib.audioTrackOf); picking is one undo step. Wording: drafts for JJ (own.at-*). */
+/** A recording with several sound streams whose pick is not the first one (#397 / #425, Deja's decision C): the browser's
+ *  <video>/<audio> plays the file's own stream, so the clip's element is muted rather than playing a sound the streamer did
+ *  not choose — a wrong sound is worse than none. Muting the element is the whole change: the playback path and the Web
+ *  Audio graph stay as they are, and the export (which reads the picked track) is untouched. */
+function previewPlaysAnotherTrack(m) {
+  return !!(m && Array.isArray(m.audioTracks) && m.audioTracks.length > 1 && MediaLib.audioTrackOf(m) !== 0);
+}
+/** Mute or unmute one clip's element for the rule above (its own element only; nothing else in the graph moves). */
+function applyPreviewTrackMute(id, el) {
+  if (!el) return;
+  const c = getClip(id), m = c && getMedia(c.mediaId);
+  const mute = previewPlaysAnotherTrack(m);
+  if (el.muted !== mute) el.muted = mute;
+}
+/** The elements already made keep their own muted state (#425): after a pick (or an undo of one) they are brought in line. */
+function syncPreviewTrackMute() { for (const [id, el] of runtime.clipEls) applyPreviewTrackMute(id, el); }
+/** The line beside the track picker, always visible while another track is picked (Deja's C; wording from JJ's fallback). */
+function trackPreviewNotice(m) {
+  const el = document.createElement("p");
+  el.className = "bin-track-notice";
+  el.dataset.mediaId = m.id;
+  el.hidden = !previewPlaysAnotherTrack(m);
+  el.textContent = el.hidden ? "" : uiText("own.at-preview-muted");
+  return el;
+}
+/** The open pickers of this file take the line's change at once (a pick, an undo of one). */
+function refreshTrackNotice(m) {
+  if (typeof document === "undefined" || !document.querySelectorAll) return;
+  for (const el of document.querySelectorAll(".bin-track-notice")) {
+    if (el.dataset.mediaId !== m.id) continue;
+    const on = previewPlaysAnotherTrack(m);
+    el.hidden = !on;
+    el.textContent = on ? uiText("own.at-preview-muted") : "";
+  }
+}
 /** 「3 条音轨 · 用第 1 条」 on a file with several audio tracks (nothing on one track); while the songs and loudness
  *  are read again for a new track it says so. */
 function trackBadgeHtml(m) {
@@ -3612,6 +3656,7 @@ function audioTrackPicker(m) {
   box.innerHTML = `<div class="bin-pop-label"></div><div class="bin-pop-hint"></div>`;
   box.querySelector(".bin-pop-label").textContent = uiText("own.at-title");
   box.querySelector(".bin-pop-hint").textContent = uiText("own.at-hint");
+  box.appendChild(trackPreviewNotice(m));   // always beside the radios while another track is picked (#425 C)
   const redo = runtime.captionRedo;
   if (redo && redo.mediaId === m.id && redo.track === cur) {
     const b = document.createElement("button");
@@ -3669,7 +3714,7 @@ async function listenAudioTrack(m, track, btn) {
     await audio.play();
   } catch { stopTrackListen(); toast(uiText("own.at-listen-failed")); } finally { btn.disabled = false; }
 }
-/** Pick the track the sound is analysed from (the exported sound stays track 0). One undo step. The songs and the
+/** Pick the track the whole editor reads — analysis, the waveform, the export. One undo step. The songs and the
  *  loudness are read again from it in the background; the captions are redone from it when nobody edited them,
  *  else the streamer is offered 〔按这条轨重做字幕〕 (captionsEdited). */
 function setAudioTrack(m, track) {
@@ -3677,6 +3722,11 @@ function setAudioTrack(m, track) {
   pushUndo(JSON.stringify({ clips: project.clips, markers: project.markers || [], comps: project.comps || [], media: project.media, seqClips: otherSequenceClips() }), { capability: "montclip_audio_track", args: { mediaId: m.id, track } });
   const hadSongs = !!(project.songs && project.songs[m.id]);
   if (track) m.audioTrack = track; else delete m.audioTrack;
+  // the waveform and the channel count belong to the picked track (#425): read them again, never show the old track's
+  delete m.channels;
+  ensureWave(m);
+  syncPreviewTrackMute();   // the clips already playing this file follow the pick (#425 C: the preview is muted, not wrong)
+  refreshTrackNotice(m);
   runtime.trackNotice = (runtime.trackNotice || []).filter((id) => id !== m.id);   // picked: the import notice has done its job
   runtime.captionRedo = null;
   if (hadSongs) { delete project.songs[m.id]; if (!Object.keys(project.songs).length) delete project.songs; }
@@ -3725,6 +3775,7 @@ function noteTrackUndo(before) {
   const back = project.media.find((m) => before.has(m.id) && before.get(m.id) !== MediaLib.audioTrackOf(m));
   if (!back) return;
   runtime.captionRedo = null; paintCaptionRedo(); renderBin();
+  syncPreviewTrackMute(); refreshTrackNotice(back);
   toast(uiText("own.at-undone", { n: MediaLib.audioTrackOf(back) + 1 }));
 }
 /** By 〔听写所选〕 in the Transcript tab: JJ's sentence and 〔按这条轨重做字幕〕 while edited captions wait for a redo
@@ -3877,7 +3928,7 @@ function reloadMediaSource(m, oldSrc) {
   for (const [id, el] of runtime.clipEls)
     if (el._fcSrc === m.src || (oldSrc && el._fcSrc === oldSrc) || (proxySrc && el._fcSrc === proxySrc)) releaseClipEl(id);
   runtime.mediaAux.delete(m.id);
-  runtime.wavePeaks.delete(m.id);
+  for (const k of [...runtime.wavePeaks.keys()]) if (k === m.id || k.startsWith(m.id + "#a")) runtime.wavePeaks.delete(k);
   if (state.source.mediaId === m.id) { const sm = m; clearSource(); loadSourceFromMedia(sm); }
   seekMediaWhilePaused();   // fresh players start at 0 — park them on the playhead
   loadMediaMetadata(m).then(() => {
@@ -10034,6 +10085,7 @@ function getClipEl(c) {
   // a proxy is smaller than the original: fit "none" (native pixels) scales it back up
   el._fcScale = src !== m.src && m.height > 0 ? (proxyOf(m)?.height || m.height) / m.height : 1;
   runtime.clipEls.set(c.id, el);
+  applyPreviewTrackMute(c.id, el);   // a file whose picked track isn't the first one: muted, never the wrong sound (#425 C)
   hookAudio(c, el);
   return el;
 }
@@ -10704,13 +10756,13 @@ function setDuckKeys(c, keys) {
 }
 /** Timeline spans with sound on the voice clips (each measured after its
  *  channel routing, scaled by its clip gain and static volume). */
-async function voiceRegions(voices, threshold, minLen, heard, { analysis = false } = {}) {
+async function voiceRegions(voices, threshold, minLen, heard) {
   const lists = [];
   for (const v of voices) {
     const m = getMedia(v.mediaId);
     if (!m) continue;
     let buf;
-    try { buf = await getAudioBuffer(m, { analysis }); } catch { continue; }   // silences listen to the picked track; auto-duck to the exported one
+    try { buf = await getAudioBuffer(m); } catch { continue; }   // the entry's track, the one the export uses (#397)
     heard?.add(v.id);   // read and measured: its quiet is real quiet, not a file that failed to decode
     const a = clamp(Math.floor(v.in * buf.sampleRate), 0, buf.length);
     const b = clamp(Math.ceil(mediaTimeAt(v, clipEnd(v)) * buf.sampleRate), a, buf.length);
@@ -10771,7 +10823,7 @@ async function findSilences(clips, opts = silenceOptions()) {
   state.silenceBusy = true;   // the Inspector shows Listening… with Cancel meanwhile
   renderInspector();
   let sound;
-  try { sound = await voiceRegions(groups.flat(), opts.threshold, MontClipSilence.MIN_SOUND, heard, { analysis: true }); }
+  try { sound = await voiceRegions(groups.flat(), opts.threshold, MontClipSilence.MIN_SOUND, heard); }
   finally { if (gen === silenceGen) state.silenceBusy = false; }
   if (gen !== silenceGen) return;   // a newer Find took over, or Cancel
   renderInspector();   // Listening… → Find again, whatever comes next
@@ -13183,7 +13235,7 @@ async function findBeats(c) {
   renderInspector();
   toast("Listening for the beat…");
   try {
-    const buf = await getAudioBuffer(m, { analysis: true });
+    const buf = await getAudioBuffer(m);
     await new Promise((res) => setTimeout(res, 0));   // let "Listening…" paint and Cancel land before the analysis runs
     if (gen !== beatsGen) return;
     const a0 = clamp(Math.floor((c.in || 0) * buf.sampleRate), 0, buf.length);
@@ -17191,7 +17243,7 @@ async function readHighlightSource(c, cancelled, onFrame) {
   const done = () => ({ id: c.id, len: c.duration * sp, pic, aud, speed: sp });
   if (cancelled() || !media || media.audioChannels === 0 || +media.duration > HL_AUDIO_MAX_SECS) return done();
   try {
-    const buf = await getAudioBuffer(media, { analysis: true });
+    const buf = await getAudioBuffer(media);
     const a0 = Math.max(0, Math.floor((c.in || 0) * buf.sampleRate));
     const a1 = Math.min(buf.length, Math.ceil(((c.in || 0) + c.duration * sp) * buf.sampleRate));
     if (a1 > a0) {
@@ -21389,7 +21441,8 @@ function exportCheckPlan(t0, t1) {
     const a = Math.max(c.start, t0), b = Math.min(clipEnd(c), t1);
     const m = getMedia(c.mediaId);
     if (b - a < 0.05 || !m || !isLocalSrc(m.src) || !(clipAudioGain(evalProps(c, (a + b) / 2)) > 0.001)) continue;
-    audio.push({ src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))) });
+    // the source's own track: the check must read the stream the export mixed, or a lost sound looks like a silent file (#425)
+    audio.push({ src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))), audioTrack: pickedTrack(m) });
   }
   return { video, audio };
 }
@@ -21531,7 +21584,8 @@ function exportSilentSegments(results) {
   }
   const round = (v) => Math.round(v * 1000) / 1000;
   return [...seg.values()].filter((s) => s.quiet).map(({ r }) => r).sort((x, y) => x.t - y.t)
-    .map((r) => ({ n: r.n ?? null, t: round(r.t), src: r.src, at: round(Math.max(0, r.m0)), dur: round(Math.min(30, r.m1 - r.m0)) }));
+    .map((r) => ({ n: r.n ?? null, t: round(r.t), src: r.src, at: round(Math.max(0, r.m0)), dur: round(Math.min(30, r.m1 - r.m0)),
+      audioTrack: pickedTrack(getMedia(r.c.mediaId) || {}) }));
 }
 /** → {buf, at, m0, m1}: an AudioBuffer of clip c's audio for timeline a…b, the media time its first sample is at, and the
  *  part of the file the clip plays (m0…m1). With a server only that part is read (/api/audio-window): a window that
@@ -21542,9 +21596,10 @@ async function exportAudioSource(m, c, a, b, windows = new Map()) {
   if (state.connected && !isCrossOriginSrc(m.src)) {
     const from = Math.max(0, Math.floor((m0 - AUDIO_WINDOW_PAD) * 1000) / 1000), to = Math.ceil((m1 + AUDIO_WINDOW_PAD) * 1000) / 1000;
     if (to - from <= 3600) {
-      // track 0 whatever the entry picks for analysis: the export keeps the whole sound (JJ on #177)
-      const key = `${m.src}|${from}|${to}`;
-      if (!windows.has(key)) windows.set(key, fetch(`/api/audio-window?src=${encodeURIComponent(m.src)}&from=${from}&to=${to}&track=0`)
+      // the entry's track (the one every reader uses, #397): the export is the sound the streamer picked, never a mix
+      const track = pickedTrack(m);
+      const key = `${m.src}|${track}|${from}|${to}`;
+      if (!windows.has(key)) windows.set(key, fetch(`/api/audio-window?src=${encodeURIComponent(m.src)}&from=${from}&to=${to}&track=${track}`)
         .then((r) => (r.ok ? r.arrayBuffer() : r.json().catch(() => ({})).then((j) => Promise.reject(new Error(`audio window ${r.status}${j && j.error ? ": " + j.error : ""}`)))))
         .then((ab) => getDecodeCtx().decodeAudioData(ab)));
       const buf = await windows.get(key), short = exportWindowShort(buf, from, m1, m.duration);
