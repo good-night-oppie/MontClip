@@ -255,8 +255,8 @@ test('C：元素按规则置 muted，换轨与撤销都会同步已有元素；�
 test('C：提示常显在选轨控件旁，选轨后立即更新；中英文是约定的两句', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', 'app/app.js'), 'utf8');
   const V = require('../ui-preferences');
-  a.equal(V.text['zh-CN']['own.at-preview-muted'], '预览没声，是因为你选了另一条音轨；导出一小段可以确认声音。');
-  a.equal(V.text.en['own.at-preview-muted'], 'The preview is silent because you picked another audio track; export a short piece to check the sound.');
+  a.equal(V.text['zh-CN']['own.at-preview-muted'], '选了这条音轨，预览就不出声；想听，导出一小段。');
+  a.equal(V.text.en['own.at-preview-muted'], 'Preview is silent for this track. Export a short clip to hear it.');
   const picker = app.slice(app.indexOf('function audioTrackPicker(m)'), app.indexOf('/* A few seconds of one stream'));
   a.match(picker, /box\.appendChild\(trackPreviewNotice\(m\)\);/, 'the line sits with the radios, not behind a hover or a help page');
   const notice = app.slice(app.indexOf('function trackPreviewNotice(m)'), app.indexOf('function refreshTrackNotice(m)'));
@@ -303,4 +303,26 @@ test('导出自检：同一个文件的同一时刻、两条不同的轨，不�
   const got = await EC.check({ ffmpeg: ffmpeg(), file, plan, resolve: () => file, silent: true, mix: null });
   a.equal(got.sound, true, 'track 1 has a tone: the silent export lost it — both entries must be read');
   a.equal(got.ok, false);
+});
+
+/* ── 界面 → 导出这一条链：提示说“导出一小段”，导出的自检计划读的就是选中的那条轨 ── */
+
+test('界面选了哪条轨，导出的自检计划里就是哪条轨（选轨控件 → 工程 → 导出计划）', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app/app.js'), 'utf8');
+  const src = app.slice(app.indexOf('function exportCheckPlan('), app.indexOf('/** An /api/export/end that failed'));
+  a.ok(src.length > 500, 'exportCheckPlan found');
+  const ML = require('../media-lib');
+  const media = { id: 'm1', src: '/media/a.mp4', audioTracks: [{ channels: 1 }, { channels: 1 }] };
+  const clip = { id: 'c1', mediaId: 'm1', kind: 'video', track: 'V1', start: 0, in: 0, duration: 2 };
+  const run = new Function('mediaClips', 'clipRenders', 'activeAt', 'getMedia', 'isLocalSrc', 'evalProps',
+    'clipAudioGain', 'clipEnd', 'mediaTimeAt', 'pickedTrack', 'clipSpeed',
+    src + '\nreturn exportCheckPlan;')(
+    () => [clip], () => true, () => true, () => media, () => true, () => ({ opacity: 1, gain: 1 }),
+    () => 1, (c) => c.start + c.duration, (c, t) => t - c.start, (m) => ML.audioTrackOf(m), () => 1);
+  const first = run(0, 2);
+  a.deepEqual(first.audio.map((p) => p.audioTrack), [0], 'nothing picked: the first stream, the one the picker shows first');
+  media.audioTrack = 1;   // what the picker writes on the media entry
+  const second = run(0, 2);
+  a.deepEqual(second.audio.map((p) => p.audioTrack), [1], 'the pick reaches the plan the export is checked against');
+  a.equal(second.audio[0].src, '/media/a.mp4');
 });
