@@ -798,5 +798,781 @@
             mediaId: seg.mediaId,
             mediaSrc: seg.mediaSrc,
             timelineStartTicks: s,
+            timelineEndTicks: e,
+            durationTicks: dur,
+            sourceInTicks: cSrcIn,
+            sourceOutTicks: cSrcOut,
+            truncated: dur < origDur,
+            rawText: cleanJsonText(cap.text),
+            srtText: srtBody,
+          });
+        }
+      } else {
+        const dur = cap.outEndTicks - cap.outStartTicks;
+        if (dur <= 0) continue;
+        if (cap.outEndTicks > totalDurationTicks) totalDurationTicks = cap.outEndTicks;
+        truncatedCaptions.push({
+          sourceCaptionId: cap.sourceCaptionId,
+          track: cap.track,
+          segmentIndex: null,
+          mediaId: null,
+          mediaSrc: null,
+          timelineStartTicks: cap.outStartTicks,
+          timelineEndTicks: cap.outEndTicks,
+          durationTicks: dur,
+          sourceInTicks: null,
+          sourceOutTicks: null,
+          truncated: dur < origDur,
+          rawText: cleanJsonText(cap.text),
+          srtText: srtBody,
+        });
+      }
+    }
 
-/*__HALF2__*/
+    truncatedCaptions.sort(
+      (a, b) =>
+        a.timelineStartTicks - b.timelineStartTicks ||
+        a.timelineEndTicks - b.timelineEndTicks ||
+        a.sourceCaptionId.localeCompare(b.sourceCaptionId)
+    );
+    truncatedCaptions.forEach((c, idx) => {
+      c.index = idx + 1;
+    });
+    for (const c of truncatedCaptions) {
+      if (c.timelineEndTicks > totalDurationTicks) totalDurationTicks = c.timelineEndTicks;
+    }
+
+    // Project timeline markers inside windows
+    const markers = [];
+    for (const w of windows) {
+      for (const mk of seq.markers) {
+        if (!mk) continue;
+        let tTicks;
+        if (mk.tTicks !== undefined) {
+          tTicks = assertValidTickField(mk.tTicks, "marker.tTicks", true);
+        } else if (typeof mk.t === "number" && Number.isFinite(mk.t)) {
+          tTicks = snapNearFrameBoundary(tb.toTicks(mk.t), tpf);
+        } else {
+          continue;
+        }
+        if (tTicks >= w.fromTicks && tTicks <= w.toTicks) {
+          markers.push({
+            tTicks: w.outStartTicks + (tTicks - w.fromTicks),
+            label: cleanJsonText(mk.label || ""),
+            color: cleanJsonText(mk.color || "gold"),
+          });
+        }
+      }
+    }
+    markers.sort((a, b) => a.tTicks - b.tTicks || a.label.localeCompare(b.label));
+
+    return {
+      seq,
+      tpf,
+      smpte,
+      videoTrackIds,
+      audioTrackIds,
+      mediaSegments,
+      generatorSegments,
+      primarySegments,
+      truncatedCaptions,
+      markers,
+      totalDurationTicks,
+    };
+  }
+
+  /* ── 1. OpenTimelineIO (.otio) ── */
+
+  function otioRationalTime(ticks) {
+    return {
+      OTIO_SCHEMA: "RationalTime.1",
+      rate: EXPECTED_TPS,
+      value: ticks,
+    };
+  }
+
+  function otioTimeRange(startTicks, durationTicks) {
+    return {
+      OTIO_SCHEMA: "TimeRange.1",
+      duration: otioRationalTime(durationTicks),
+      start_time: otioRationalTime(startTicks),
+    };
+  }
+
+  function buildOtioObject(plan) {
+    const { seq, tpf, smpte, videoTrackIds, audioTrackIds, mediaSegments, generatorSegments, truncatedCaptions, markers } = plan;
+
+    const buildTrackChildren = (trackId, trackKind) => {
+      const items = [];
+      for (const s of mediaSegments) {
+        if (s.track === trackId) items.push({ type: "media", start: s.timelineStartTicks, end: s.timelineEndTicks, data: s });
+      }
+      if (trackKind === "video") {
+        for (const g of generatorSegments) {
+          if (g.track === trackId) items.push({ type: "generator", start: g.timelineStartTicks, end: g.timelineEndTicks, data: g });
+        }
+        for (const cap of truncatedCaptions) {
+          if (cap.track === trackId) items.push({ type: "caption", start: cap.timelineStartTicks, end: cap.timelineEndTicks, data: cap });
+        }
+      }
+      items.sort((a, b) => a.start - b.start || a.end - b.end);
+      if (!items.length) return null;
+
+      const children = [];
+      let cursor = 0;
+      for (const it of items) {
+        if (it.start < cursor) continue; // overlapping items on identical lane skipped deterministically
+        if (it.start > cursor) {
+          children.push({
+            OTIO_SCHEMA: "Gap.1",
+            effects: [],
+            enabled: true,
+            markers: [],
+            metadata: {},
+            name: "Gap",
+            source_range: otioTimeRange(0, it.start - cursor),
+          });
+        }
+        if (it.type === "media") {
+          const s = it.data;
+          const avail = s.mediaDurationTicks != null ? otioTimeRange(0, Math.max(s.mediaDurationTicks, s.sourceOutTicks)) : null;
+          const clipMeta = {
+            clipId: s.clipId,
+            mediaId: s.mediaId,
+          };
+          if (s.speed !== 1) clipMeta.speed = s.speed;
+          if (s.transitionIn) clipMeta.transitionIn = s.transitionIn;
+          if (s.transitionOut) clipMeta.transitionOut = s.transitionOut;
+          children.push({
+            OTIO_SCHEMA: "Clip.1",
+            active_media_reference_key: "DEFAULT_MEDIA",
+            effects: [],
+            enabled: true,
+            markers: [],
+            media_references: {
+              DEFAULT_MEDIA: {
+                OTIO_SCHEMA: "ExternalReference.1",
+                available_image_bounds: null,
+                available_range: avail,
+                metadata: { mediaId: s.mediaId },
+                name: s.mediaName,
+                target_url: s.mediaUri,
+              },
+            },
+            metadata: { montclip: clipMeta },
+            name: s.name,
+            source_range: otioTimeRange(s.sourceInTicks, s.sourceDurationTicks),
+          });
+        } else {
+          const isCap = it.type === "caption";
+          const d = it.data;
+          children.push({
+            OTIO_SCHEMA: "Clip.1",
+            active_media_reference_key: "DEFAULT_MEDIA",
+            effects: [],
+            enabled: true,
+            markers: [],
+            media_references: {
+              DEFAULT_MEDIA: {
+                OTIO_SCHEMA: "GeneratorReference.1",
+                available_image_bounds: null,
+                available_range: otioTimeRange(0, d.durationTicks),
+                generator_kind: isCap ? "Caption" : d.kind,
+                metadata: {},
+                name: isCap ? `Caption ${d.index}` : d.name,
+                parameters: isCap ? { text: d.rawText, truncated: d.truncated } : { text: d.text },
+              },
+            },
+            metadata: {},
+            name: isCap ? `Caption ${d.index}` : d.name,
+            source_range: otioTimeRange(0, d.durationTicks),
+          });
+        }
+        cursor = it.end;
+      }
+
+      return {
+        OTIO_SCHEMA: "Track.1",
+        children,
+        effects: [],
+        enabled: true,
+        kind: trackKind === "audio" ? "Audio" : "Video",
+        markers: [],
+        metadata: { montclip: { trackId } },
+        name: trackId,
+        source_range: null,
+      };
+    };
+
+    const otioTracks = [];
+    for (const vid of videoTrackIds) {
+      const tr = buildTrackChildren(vid, "video");
+      if (tr) otioTracks.push(tr);
+    }
+    for (const aid of audioTrackIds) {
+      const tr = buildTrackChildren(aid, "audio");
+      if (tr) otioTracks.push(tr);
+    }
+    if (!otioTracks.length) {
+      otioTracks.push({
+        OTIO_SCHEMA: "Track.1",
+        children: [],
+        effects: [],
+        enabled: true,
+        kind: "Video",
+        markers: [],
+        metadata: { montclip: { trackId: "V1" } },
+        name: "V1",
+        source_range: null,
+      });
+    }
+
+    const otioMarkers = markers.map((mk) => ({
+      OTIO_SCHEMA: "Marker.2",
+      color: String(mk.color || "YELLOW").toUpperCase(),
+      comment: "",
+      marked_range: otioTimeRange(mk.tTicks, 0),
+      metadata: {},
+      name: mk.label,
+    }));
+
+    return {
+      OTIO_SCHEMA: "Timeline.1",
+      global_start_time: otioRationalTime(0),
+      metadata: {
+        montclip: {
+          fps: { den: smpte.fpsDen, num: smpte.fpsNum },
+          height: seq.height,
+          revision: seq.revision,
+          sequenceId: cleanJsonText(seq.id),
+          ticksPerFrame: tpf,
+          ticksPerSecond: EXPECTED_TPS,
+          width: seq.width,
+        },
+      },
+      name: cleanJsonText(seq.name),
+      tracks: {
+        OTIO_SCHEMA: "Stack.1",
+        children: otioTracks,
+        effects: [],
+        enabled: true,
+        markers: otioMarkers,
+        metadata: {},
+        name: "tracks",
+        source_range: null,
+      },
+    };
+  }
+
+  function toOTIO(doc, opts = {}) {
+    const plan = opts._plan || buildPlan(doc, opts);
+    return stringifyDeterministicJson(buildOtioObject(plan));
+  }
+
+  /* ── 2. FCPXML 1.10 (.fcpxml) ── */
+
+  function toFCPXML(doc, opts = {}) {
+    const plan = opts._plan || buildPlan(doc, opts);
+    const { seq, tpf, smpte, videoTrackIds, audioTrackIds, mediaSegments, truncatedCaptions, totalDurationTicks } = plan;
+
+    const frameDurationStr = ticksToRationalString(tpf);
+    const seqDurationStr = ticksToRationalString(totalDurationTicks);
+    const tcFormat = smpte.dropFrame ? "DF" : "NDF";
+
+    // Unique deterministic assets
+    const assetByMediaId = new Map();
+    let resCounter = 2;
+    for (const seg of mediaSegments) {
+      let a = assetByMediaId.get(seg.mediaId);
+      if (!a) {
+        a = {
+          resId: "r" + resCounter++,
+          mediaId: seg.mediaId,
+          name: seg.mediaName,
+          uri: seg.mediaUri,
+          uid: deterministicUid(seg.mediaId + ":" + seg.mediaPath),
+          maxSourceTicks: Math.max(seg.mediaDurationTicks || 0, seg.sourceOutTicks),
+          hasVideo: seg.hasVideo,
+          hasAudio: seg.hasAudio,
+          audioChannels: seg.audioChannels,
+        };
+        assetByMediaId.set(seg.mediaId, a);
+      } else {
+        if (seg.sourceOutTicks > a.maxSourceTicks) a.maxSourceTicks = seg.sourceOutTicks;
+        if (seg.hasVideo) a.hasVideo = true;
+        if (seg.hasAudio) a.hasAudio = true;
+      }
+    }
+
+    const titleResId = truncatedCaptions.length ? "r" + resCounter++ : null;
+
+    // Primary storyline = lowest video track with media, else V1
+    const primaryTrackId =
+      videoTrackIds.find((tid) => mediaSegments.some((s) => s.track === tid)) || videoTrackIds[0] || "V1";
+    const primaryMedia = mediaSegments
+      .filter((s) => s.track === primaryTrackId)
+      .sort((a, b) => a.timelineStartTicks - b.timelineStartTicks || a.clipId.localeCompare(b.clipId));
+
+    // Build contiguous spine items covering [0, totalDurationTicks]
+    const spineItems = [];
+    let cursor = 0;
+    for (const seg of primaryMedia) {
+      if (seg.timelineStartTicks < cursor) continue;
+      if (seg.timelineStartTicks > cursor) {
+        spineItems.push({
+          kind: "gap",
+          offsetTicks: cursor,
+          startTicks: 0,
+          durationTicks: seg.timelineStartTicks - cursor,
+          attached: [],
+        });
+      }
+      spineItems.push({
+        kind: "asset-clip",
+        offsetTicks: seg.timelineStartTicks,
+        startTicks: seg.sourceInTicks,
+        durationTicks: seg.durationTicks,
+        seg,
+        attached: [],
+      });
+      cursor = seg.timelineEndTicks;
+    }
+    if (totalDurationTicks > cursor || spineItems.length === 0) {
+      spineItems.push({
+        kind: "gap",
+        offsetTicks: cursor,
+        startTicks: 0,
+        durationTicks: Math.max(0, totalDurationTicks - cursor),
+        attached: [],
+      });
+    }
+
+    const findSpineHost = (atTicks) => {
+      for (let i = 0; i < spineItems.length; i++) {
+        const it = spineItems[i];
+        const end = it.offsetTicks + it.durationTicks;
+        if (atTicks >= it.offsetTicks && (atTicks < end || i === spineItems.length - 1)) return it;
+      }
+      return spineItems[0];
+    };
+
+    // Attach secondary video tracks (lane 1, 2, ...) and audio tracks (lane -1, -2, ...)
+    const secVideoTracks = videoTrackIds.filter((tid) => tid !== primaryTrackId);
+    for (const seg of mediaSegments) {
+      if (seg.track === primaryTrackId) continue;
+      const lane =
+        seg.trackKind === "video"
+          ? secVideoTracks.indexOf(seg.track) + 1
+          : -(audioTrackIds.indexOf(seg.track) + 1);
+      const host = findSpineHost(seg.timelineStartTicks);
+      const anchorOffsetTicks = host.startTicks + (seg.timelineStartTicks - host.offsetTicks);
+      host.attached.push({
+        kind: "asset-clip",
+        lane,
+        anchorOffsetTicks,
+        seg,
+      });
+    }
+
+    // Attach truncated captions as <title> elements on top lane
+    const captionLane = secVideoTracks.length + 1;
+    for (const cap of truncatedCaptions) {
+      const host = findSpineHost(cap.timelineStartTicks);
+      const anchorOffsetTicks = host.startTicks + (cap.timelineStartTicks - host.offsetTicks);
+      host.attached.push({
+        kind: "title",
+        lane: captionLane,
+        anchorOffsetTicks,
+        cap,
+      });
+    }
+
+    const lines = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      "<!DOCTYPE fcpxml>",
+      '<fcpxml version="1.10">',
+      "  <resources>",
+      `    <format id="r1" name="FFVideoFormatRateUndefined" frameDuration="${frameDurationStr}" width="${seq.width}" height="${seq.height}"/>`,
+    ];
+
+    for (const a of assetByMediaId.values()) {
+      lines.push(
+        `    <asset id="${a.resId}" name="${escapeXmlAttr(a.name)}" uid="${a.uid}" start="0s" duration="${ticksToRationalString(a.maxSourceTicks)}" hasVideo="${a.hasVideo ? "1" : "0"}" hasAudio="${a.hasAudio ? "1" : "0"}" format="r1"${a.hasAudio ? ` audioSources="1" audioChannels="${a.audioChannels}"` : ""}>`,
+        `      <media-rep kind="original-media" src="${escapeXmlAttr(a.uri)}"/>`,
+        "    </asset>"
+      );
+    }
+    if (titleResId) {
+      lines.push(
+        `    <effect id="${titleResId}" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>`
+      );
+    }
+
+    lines.push(
+      "  </resources>",
+      "  <library>",
+      `    <event name="${escapeXmlAttr(seq.projectName)}">`,
+      `      <project name="${escapeXmlAttr(seq.name)}">`,
+      `        <sequence format="r1" duration="${seqDurationStr}" tcStart="0s" tcFormat="${tcFormat}">`,
+      "          <spine>"
+    );
+
+    const renderAttached = (att) => {
+      if (att.kind === "asset-clip") {
+        const s = att.seg;
+        const asset = assetByMediaId.get(s.mediaId);
+        const roleAttr = s.trackKind === "audio" ? ' audioRole="dialogue"' : "";
+        return `              <asset-clip name="${escapeXmlAttr(s.name)}" lane="${att.lane}" offset="${ticksToRationalString(att.anchorOffsetTicks)}" ref="${asset.resId}" start="${ticksToRationalString(s.sourceInTicks)}" duration="${ticksToRationalString(s.durationTicks)}"${roleAttr}/>`;
+      }
+      const c = att.cap;
+      const styleId = `ts${c.index}`;
+      return [
+        `              <title name="${escapeXmlAttr("Caption " + c.index)}" lane="${att.lane}" offset="${ticksToRationalString(att.anchorOffsetTicks)}" ref="${titleResId}" start="0s" duration="${ticksToRationalString(c.durationTicks)}">`,
+        `                <text><text-style ref="${styleId}">${escapeXml(c.rawText)}</text-style></text>`,
+        `                <text-style-def id="${styleId}"><text-style font="Helvetica" fontSize="42" fontColor="1 1 1 1"/></text-style-def>`,
+        "              </title>",
+      ].join("\n");
+    };
+
+    for (const item of spineItems) {
+      if (item.kind === "gap") {
+        if (!item.attached.length) {
+          lines.push(
+            `            <gap name="Gap" offset="${ticksToRationalString(item.offsetTicks)}" start="0s" duration="${ticksToRationalString(item.durationTicks)}"/>`
+          );
+        } else {
+          lines.push(
+            `            <gap name="Gap" offset="${ticksToRationalString(item.offsetTicks)}" start="0s" duration="${ticksToRationalString(item.durationTicks)}">`
+          );
+          for (const att of item.attached) lines.push(renderAttached(att));
+          lines.push("            </gap>");
+        }
+      } else {
+        const s = item.seg;
+        const asset = assetByMediaId.get(s.mediaId);
+        const head = `            <asset-clip name="${escapeXmlAttr(s.name)}" offset="${ticksToRationalString(item.offsetTicks)}" ref="${asset.resId}" start="${ticksToRationalString(s.sourceInTicks)}" duration="${ticksToRationalString(s.durationTicks)}"`;
+        if (!item.attached.length) {
+          lines.push(head + "/>");
+        } else {
+          lines.push(head + ">");
+          for (const att of item.attached) lines.push(renderAttached(att));
+          lines.push("            </asset-clip>");
+        }
+      }
+    }
+
+    lines.push(
+      "          </spine>",
+      "        </sequence>",
+      "      </project>",
+      "    </event>",
+      "  </library>",
+      "</fcpxml>"
+    );
+
+    return lines.join("\n") + "\n";
+  }
+
+  /* ── 3. CMX 3600 EDL (.edl) ── */
+
+  /** Controlled <=8-char uppercase alphanumeric CMX 3600 reel identifier (defaults to "AX" or R001..). */
+  function controlledReelName(mediaId, index, useAx = false) {
+    if (useAx) return "AX";
+    const cleaned = String(mediaId || "")
+      .toUpperCase()
+      .replace(/[^A-Z0-9_]/g, "");
+    if (cleaned.length >= 1 && cleaned.length <= 8 && /^[A-Z]/.test(cleaned)) {
+      return cleaned;
+    }
+    return "R" + String(index + 1).padStart(3, "0");
+  }
+
+  function edlTrackField(seg, audioTrackIds) {
+    if (seg.trackKind === "video") return "V";
+    const aIdx = audioTrackIds.indexOf(seg.track);
+    if (aIdx <= 0) return seg.audioChannels >= 2 ? "AA" : "A";
+    if (aIdx === 1) return "A2";
+    if (aIdx === 2) return "A3";
+    if (aIdx === 3) return "A4";
+    return "A";
+  }
+
+  function toEDL(doc, opts = {}) {
+    const plan = opts._plan || buildPlan(doc, opts);
+    const { seq, tpf, smpte, audioTrackIds, mediaSegments } = plan;
+
+    const title = sanitizeSingleLine(seq.name || seq.projectName || "MontClip Sequence", 70) || "MontClip Sequence";
+    const fcm = smpte.dropFrame ? "DROP FRAME" : "NON-DROP FRAME";
+
+    const reelMap = new Map();
+    for (const seg of mediaSegments) {
+      if (!reelMap.has(seg.mediaId)) {
+        reelMap.set(seg.mediaId, controlledReelName(seg.mediaId, reelMap.size, opts.reelMode === "AX"));
+      }
+    }
+
+    const ordered = mediaSegments.slice().sort(
+      (a, b) =>
+        a.timelineStartTicks - b.timelineStartTicks ||
+        (a.trackKind === "video" ? 0 : 1) - (b.trackKind === "video" ? 0 : 1) ||
+        trackSortRank(a.track, a.trackKind) - trackSortRank(b.track, b.trackKind) ||
+        a.clipId.localeCompare(b.clipId)
+    );
+
+    const lines = [`TITLE: ${title}`, `FCM: ${fcm}`, ""];
+
+    ordered.forEach((seg, idx) => {
+      const evNum = idx + 1;
+      const evField = evNum <= 999 ? String(evNum).padStart(3, "0") : String(evNum).padStart(6, "0");
+      const reelField = (reelMap.get(seg.mediaId) || "AX").padEnd(8, " ");
+      const trackField = edlTrackField(seg, audioTrackIds).padEnd(5, " ");
+      const srcInTc = ticksToSmpte(seg.sourceInTicks, tpf, smpte);
+      const srcOutTc = ticksToSmpte(seg.sourceOutTicks, tpf, smpte);
+      const recInTc = ticksToSmpte(seg.timelineStartTicks, tpf, smpte);
+      const recOutTc = ticksToSmpte(seg.timelineEndTicks, tpf, smpte);
+
+      lines.push(`${evField}  ${reelField} ${trackField} C        ${srcInTc} ${srcOutTc} ${recInTc} ${recOutTc}`);
+      const safeClipName = sanitizeSingleLine(seg.name || seg.mediaName || seg.clipId, 120) || seg.clipId;
+      const safeMediaFile = sanitizeSingleLine(seg.mediaPath, 160);
+      lines.push(`* FROM CLIP NAME: ${safeClipName}`);
+      lines.push(`* SOURCE FILE: ${safeMediaFile}`);
+      lines.push("");
+    });
+
+    return lines.join("\n").replace(/\n+$/, "\n");
+  }
+
+  /* ── 4. Cut-aligned truncated .srt + bidirectional time-map.json ── */
+
+  function buildTimeMapObject(plan) {
+    const { seq, tpf, smpte, primarySegments, mediaSegments, truncatedCaptions, totalDurationTicks } = plan;
+
+    return {
+      schema: "montclip.time-map",
+      version: 1,
+      ticksPerSecond: EXPECTED_TPS,
+      fps: {
+        den: smpte.fpsDen,
+        num: smpte.fpsNum,
+        ticksPerFrame: tpf,
+      },
+      sequenceId: cleanJsonText(seq.id),
+      sequenceName: cleanJsonText(seq.name),
+      revision: seq.revision,
+      durationTicks: totalDurationTicks,
+      durationRational: ticksToRationalString(totalDurationTicks),
+      primarySegments: primarySegments.map((s) => ({
+        segmentIndex: s.segmentIndex,
+        clipId: s.clipId,
+        track: s.track,
+        kind: s.kind,
+        mediaId: s.mediaId,
+        mediaSrc: s.mediaSrc,
+        timelineStartTicks: s.timelineStartTicks,
+        timelineEndTicks: s.timelineEndTicks,
+        durationTicks: s.durationTicks,
+        timelineStart: ticksToRationalString(s.timelineStartTicks),
+        timelineEnd: ticksToRationalString(s.timelineEndTicks),
+        sourceInTicks: s.sourceInTicks,
+        sourceOutTicks: s.sourceOutTicks,
+        sourceDurationTicks: s.sourceDurationTicks,
+        sourceIn: ticksToRationalString(s.sourceInTicks),
+        sourceOut: ticksToRationalString(s.sourceOutTicks),
+        speed: s.speed,
+      })),
+      segments: mediaSegments.map((s) => ({
+        clipId: s.clipId,
+        track: s.track,
+        kind: s.kind,
+        mediaId: s.mediaId,
+        mediaSrc: s.mediaPath,
+        timelineStartTicks: s.timelineStartTicks,
+        timelineEndTicks: s.timelineEndTicks,
+        durationTicks: s.durationTicks,
+        timelineStart: ticksToRationalString(s.timelineStartTicks),
+        timelineEnd: ticksToRationalString(s.timelineEndTicks),
+        sourceInTicks: s.sourceInTicks,
+        sourceOutTicks: s.sourceOutTicks,
+        sourceDurationTicks: s.sourceDurationTicks,
+        sourceIn: ticksToRationalString(s.sourceInTicks),
+        sourceOut: ticksToRationalString(s.sourceOutTicks),
+        speed: s.speed,
+      })),
+      captions: truncatedCaptions.map((c) => ({
+        index: c.index,
+        sourceCaptionId: c.sourceCaptionId,
+        track: c.track,
+        segmentIndex: c.segmentIndex,
+        mediaId: c.mediaId,
+        mediaSrc: c.mediaSrc,
+        timelineStartTicks: c.timelineStartTicks,
+        timelineEndTicks: c.timelineEndTicks,
+        durationTicks: c.durationTicks,
+        timelineStart: ticksToRationalString(c.timelineStartTicks),
+        timelineEnd: ticksToRationalString(c.timelineEndTicks),
+        srtStart: ticksToSrtStamp(c.timelineStartTicks),
+        srtEnd: ticksToSrtStamp(c.timelineEndTicks),
+        sourceInTicks: c.sourceInTicks,
+        sourceOutTicks: c.sourceOutTicks,
+        sourceIn: c.sourceInTicks != null ? ticksToRationalString(c.sourceInTicks) : null,
+        sourceOut: c.sourceOutTicks != null ? ticksToRationalString(c.sourceOutTicks) : null,
+        truncated: c.truncated,
+        text: c.rawText,
+      })),
+    };
+  }
+
+  function toTruncatedSRT(doc, opts = {}) {
+    const plan = opts._plan || buildPlan(doc, opts);
+    const srt = plan.truncatedCaptions
+      .map(
+        (c) =>
+          `${c.index}\n${ticksToSrtStamp(c.timelineStartTicks)} --> ${ticksToSrtStamp(c.timelineEndTicks)}\n${c.srtText}\n`
+      )
+      .join("\n");
+    const timeMap = buildTimeMapObject(plan);
+    const timeMapJson = stringifyDeterministicJson(timeMap);
+    return { srt, timeMap, timeMapJson };
+  }
+
+  /** Bidirectional integer-tick lookup: post-edit timeline ticks -> {mediaId, mediaSrc, clipId, segmentIndex, sourceTicks}. */
+  function timelineToSource(timeMap, timelineTicks) {
+    if (!timeMap || !Array.isArray(timeMap.primarySegments) || !Number.isSafeInteger(timelineTicks) || timelineTicks < 0) {
+      return null;
+    }
+    for (let i = 0; i < timeMap.primarySegments.length; i++) {
+      const seg = timeMap.primarySegments[i];
+      const isLast = i === timeMap.primarySegments.length - 1;
+      if (
+        timelineTicks >= seg.timelineStartTicks &&
+        (timelineTicks < seg.timelineEndTicks || (isLast && timelineTicks === seg.timelineEndTicks))
+      ) {
+        const off = timelineTicks - seg.timelineStartTicks;
+        const srcTicks =
+          seg.kind === "video" || seg.kind === "audio"
+            ? seg.speed === 1
+              ? seg.sourceInTicks + off
+              : seg.sourceInTicks + Math.round(off * seg.speed)
+            : 0;
+        return {
+          segmentIndex: seg.segmentIndex,
+          clipId: seg.clipId,
+          track: seg.track,
+          mediaId: seg.mediaId,
+          mediaSrc: seg.mediaSrc,
+          sourceTicks: srcTicks,
+        };
+      }
+    }
+    return null;
+  }
+
+  /** Bidirectional integer-tick lookup: (mediaId, sourceTicks) -> all matching [{segmentIndex, clipId, timelineTicks}]. */
+  function sourceToTimeline(timeMap, mediaId, sourceTicks) {
+    if (!timeMap || !Array.isArray(timeMap.primarySegments) || typeof mediaId !== "string" || !Number.isSafeInteger(sourceTicks)) {
+      return [];
+    }
+    const matches = [];
+    for (const seg of timeMap.primarySegments) {
+      if (seg.mediaId !== mediaId) continue;
+      if (sourceTicks >= seg.sourceInTicks && sourceTicks <= seg.sourceOutTicks) {
+        const srcOff = sourceTicks - seg.sourceInTicks;
+        const tlOff = seg.speed === 1 ? srcOff : Math.round(srcOff / seg.speed);
+        const tlTicks = Math.min(seg.timelineEndTicks, seg.timelineStartTicks + tlOff);
+        matches.push({
+          segmentIndex: seg.segmentIndex,
+          clipId: seg.clipId,
+          track: seg.track,
+          timelineTicks: tlTicks,
+        });
+      }
+    }
+    return matches;
+  }
+
+  /** Produce [{role, filename, ext, content}] for format: "otio" | "fcpxml" | "edl" | "srt" | "all". */
+  function serializeInterchange(doc, opts = {}) {
+    const format = String(opts.format || "").toLowerCase();
+    if (!ALL_FORMATS.includes(format)) {
+      throw makeError("INVALID_EXPORT_FORMAT", 'format must be "otio", "fcpxml", "edl", "srt" or "all"', 400);
+    }
+
+    // Validate filename BEFORE timebase/project work so path-traversal negatives always reject immediately with 403/400
+    let explicitName = null;
+    if (opts.filename !== undefined && opts.filename !== null && opts.filename !== "") {
+      explicitName = validateRequestedFilename(opts.filename);
+    }
+
+    const plan = buildPlan(doc, opts);
+    const base = explicitName ? stripKnownExt(explicitName, format) : defaultBaseName(plan.seq.name || plan.seq.projectName);
+    // Re-validate derived base name too
+    validateRequestedFilename(base);
+
+    const files = [];
+    const internalOpts = { ...opts, _plan: plan };
+
+    if (format === "otio" || format === "all") {
+      const fn = format === "otio" && explicitName && /\.otio$/i.test(explicitName) ? explicitName : `${base}.otio`;
+      validateRequestedFilename(fn);
+      files.push({ role: "otio", ext: ".otio", filename: fn, content: toOTIO(doc, internalOpts) });
+    }
+    if (format === "fcpxml" || format === "all") {
+      const fn = format === "fcpxml" && explicitName && /\.fcpxml$/i.test(explicitName) ? explicitName : `${base}.fcpxml`;
+      validateRequestedFilename(fn);
+      files.push({ role: "fcpxml", ext: ".fcpxml", filename: fn, content: toFCPXML(doc, internalOpts) });
+    }
+    if (format === "edl" || format === "all") {
+      const fn = format === "edl" && explicitName && /\.edl$/i.test(explicitName) ? explicitName : `${base}.edl`;
+      validateRequestedFilename(fn);
+      files.push({ role: "edl", ext: ".edl", filename: fn, content: toEDL(doc, internalOpts) });
+    }
+    if (format === "srt" || format === "all") {
+      const srtName = format === "srt" && explicitName && /\.srt$/i.test(explicitName) ? explicitName : `${base}.srt`;
+      const mapName = `${base}.time-map.json`;
+      validateRequestedFilename(srtName);
+      validateRequestedFilename(mapName);
+      const { srt, timeMapJson } = toTruncatedSRT(doc, internalOpts);
+      files.push({ role: "srt", ext: ".srt", filename: srtName, content: srt });
+      files.push({ role: "time-map", ext: ".time-map.json", filename: mapName, content: timeMapJson });
+    }
+
+    return {
+      format,
+      sequenceId: plan.seq.id,
+      sequenceName: cleanJsonText(plan.seq.name),
+      revision: plan.seq.revision,
+      fps: { num: plan.smpte.fpsNum, den: plan.smpte.fpsDen, ticksPerFrame: plan.tpf, ticksPerSecond: EXPECTED_TPS },
+      durationTicks: plan.totalDurationTicks,
+      durationRational: ticksToRationalString(plan.totalDurationTicks),
+      segmentCount: plan.mediaSegments.length,
+      primarySegmentCount: plan.primarySegments.length,
+      captionCount: plan.truncatedCaptions.length,
+      files,
+    };
+  }
+
+  return {
+    FORMATS,
+    ALL_FORMATS,
+    EXPECTED_TPS,
+    TICKS_PER_MS,
+    resolveTimebase,
+    validateRequestedFilename,
+    ticksToRationalString,
+    ticksToSrtStamp,
+    ticksToSmpte,
+    escapeXml,
+    escapeXmlAttr,
+    escapeSrtText,
+    sanitizeSingleLine,
+    safeRelativeMediaPath,
+    buildPlan,
+    toOTIO,
+    toFCPXML,
+    toEDL,
+    toTruncatedSRT,
+    timelineToSource,
+    sourceToTimeline,
+    serializeInterchange,
+  };
+});
