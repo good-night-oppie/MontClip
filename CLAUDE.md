@@ -92,6 +92,9 @@ Every Claude Code session then has these tools:
   always the open one. See "Projects" below.
 - `montclip_versions` — a project's saved versions: save one before big edits, compare
   a version with now, restore one (never destructive), mark the final cut. See "Versions" below.
+- `montclip_scenes` — a whole project, every sequence, as one lossless integer-tick document
+  (`schema: "montclip.scenes"`, 120000 ticks/s): export it, import it back with no cut drifting by a
+  frame. See "Multi-sequence packages" below.
 - `montclip_danmaku` — import a Bilibili recording's danmaku XML (录播姬 or Bilibili's own) for one
   recording, list or remove them. See "Danmaku (Bilibili recordings)" below.
 
@@ -2356,6 +2359,77 @@ then captions; **cut-downs** — duplicate the edit as "30 s" and "15 s" and tig
 the trim ops inside `inSequence`; **selects reel** — an empty sequence the
 user drops favourite takes on, cut into the edit from the Source monitor.
 
+### Multi-sequence packages (`montclip.scenes`, #395)
+
+A project that holds a main cut and several highlight cuts can leave this editor as **one document**
+and come back without a cut moving: `montclip_scenes` (default action `export`), `GET /api/scenes`,
+and `POST /api/scenes` / `montclip_scenes {action:"import", scenes}` to bring one back. It replaces the
+open project in one save, keeps a version first, and refuses a package prepared from an older revision
+unless `force:true`. This is MontClip's own format; it reads and writes no third-party project file.
+
+**Times are integer ticks, and that is the whole point.** `ticksPerSecond: 120000`:
+
+| rate | ticks per frame | rate | ticks per frame |
+| --- | --- | --- | --- |
+| 24 | 5000 | 24000/1001 | 5005 |
+| 25 | 4800 | 30000/1001 | 4004 |
+| 30 | 4000 | 60000/1001 | 2002 |
+| 48 | 2500 | 60 | 2000 |
+| 50 | 2400 | 120 | 1000 |
+
+`ticks(seconds) = round(seconds × 120000)` once, never accumulated; `seconds(ticks) = ticks / 120000`
+for the editor. A frame boundary is an exact tick count, so frame 30000 of a 29.97 timeline is
+120120000 ticks (1001 s) in every sequence: cuts line up across a 16:9 and a 9:16 sequence of the same
+recording. Give a fractional rate as the rational it is (`"30000/1001"`, `[30000,1001]`,
+`{num,den}`); the decimal `29.97` is a different number and has no whole ticks per frame, so
+`scenes.frameTicks(1, 29.97)` throws instead of rounding. The project itself keeps the number it always
+had (`fps: 29.97`), and the package stores it unchanged.
+
+The document:
+
+```json
+{ "schema": "montclip.scenes", "version": 1, "ticksPerSecond": 120000,
+  "activeSequenceId": "main",
+  "media": [ {"id": "m_a", "name": "a.mp4", "size": 1234, "sha256": "…", "durationTicks": 1200000} ],
+  "sequences": [
+    {"id": "main", "name": "Main", "fps": 29.97, "width": 1920, "height": 1080, "durationTicks": 120120000,
+     "clips": [ {"id": "c1", "kind": "video", "mediaId": "m_a", "startTicks": 0, "inTicks": 0, "durationTicks": 8008} ],
+     "markers": [ {"tTicks": 4004, "label": "cue"} ] },
+    {"id": "highlights", "name": "Highlights", "clips": [] } ],
+  "project": { "folders": [], "collections": [], "comps": [] } }
+```
+
+- Every clip's `start` / `in` / `duration` becomes `startTicks` / `inTicks` / `durationTicks`; a
+  sequence's `inPoint` / `outPoint` become `inPointTicks` / `outPointTicks`; a marker's `t` becomes
+  `tTicks`; a media entry's `duration` becomes `durationTicks`. A subtitle is an ordinary clip, so its
+  start and length travel the same way. Everything else in a clip is kept verbatim.
+- **Ticks only, one truth per time.** The package never carries a seconds field next to a tick: export
+  drops `start` / `in` / `duration` / `inPoint` / `outPoint` / `t` / a media `duration`, and import
+  refuses a marker written with `t` instead of `tTicks`. A clip with `startTicks` must also have
+  `durationTicks` (a length without a position starts at 0); a package is never imported with a clip
+  that has lost its length. A project whose time is negative (a hand-edited `in: -0.25`) is **refused
+  at export** with `NEGATIVE_TIME` rather than written as a package the importer would reject.
+- Every sequence carries **`durationTicks`**, its exact length (`max(startTicks + durationTicks)`),
+  recomputed on export and on import. `sequences.durations(project)` reports the same length in seconds
+  for every sequence in a live project.
+- Media keep their `id`, `size` and `sha256`: two files with the same name are told apart by `mediaId`,
+  and a clip whose `mediaId` is not in the package is refused rather than silently pointing at a
+  same-named file. `mediaId` is how a clip names its footage everywhere else in the schema too.
+- A package with no `main` sequence gets an empty `main` added first, and `activeSequenceId` is pointed
+  at a sequence that exists.
+- Unknown fields at sequence, clip, marker and media level are kept in place. The document's own extras
+  travel in one bag: import puts a package's `extensions` and any unknown top-level key there (as the
+  project's `extensions`), and export writes that bag back under `extensions`, so a package keeps its
+  shape through export → import → export. (The editor's own save keeps the fields it knows, so this bag
+  is for documents exchanged by agents and tools.) `__proto__`, `constructor` and `prototype` are
+  refused with `PROTOTYPE_KEY`.
+- Seconds where ticks belong are refused (`INVALID_SCENES`): a package is not a place to round.
+
+Client side, `scenes.js` is the one implementation (`MontClipScenes` in the page): `toTicks`,
+`fromTicks`, `parseFps`, `ticksPerFrame`, `frameTicks`, `frameOf`, `exportScenes`, `importScenes`,
+`assertClean`, `lengthTicks`.
+
+
 ### Semantics
 
 - Rendering order: V1 is drawn first, then V2, V3, … on top. SVG/image/text clips
@@ -2563,7 +2637,7 @@ obvious cuts were missed, raise it if motion is being misread as cuts.
 
 ## REST API (alternative to file editing)
 
-Request bodies are limited: 1 MB, except `PUT /api/project` and `PUT /api/ui/undo-stack` (64 MB), `POST /api/projects` (128 MB, imports and backups), `POST /api/transcript` (16 MB) and `POST /api/export/frame` (one raw frame of the largest canvas). A larger body gets **413** `{code:"BODY_TOO_LARGE", limit}` and is not kept. `POST /api/upload` and `/api/export/audio` stream to disk and have no such limit.
+Request bodies are limited: 1 MB, except `PUT /api/project`, `POST /api/scenes` and `PUT /api/ui/undo-stack` (64 MB), `POST /api/projects` (128 MB, imports and backups), `POST /api/transcript` (16 MB) and `POST /api/export/frame` (one raw frame of the largest canvas). A larger body gets **413** `{code:"BODY_TOO_LARGE", limit}` and is not kept. `POST /api/upload` and `/api/export/audio` stream to disk and have no such limit.
 
 An `/api/` path must be written plainly: lower case, no percent-encoding, no `//`, no `.` / `..` segments, no backslash. Any other spelling that could name an API route (`/api/%72eview/…`, `/API/…`, `/api//…`, `/api/x/../…`) gets **400** `{code:"NONCANONICAL_PATH"}` before anything else is read (MontClip #326 review). In the desktop app the main process stops such a request from the editor window before it leaves, with the same check (`server/api-path.js`). Query strings may be encoded as usual. The main process also stops every request to the server that does not come from the editor window itself (a SharedWorker or a Service Worker belongs to no window), and the window starts workers only from the app's own files (`worker-src 'self'`, no `blob:`). **Who is an agent is said positively** (MontClip #369): only a request carrying the MCP client's key (`X-MontClip-Mcp`, `server/mcp-key.js`: drawn when the server starts and written to `.montclip-mcp-key` in the data folder, which is never served; `mcp-server.js` — on its own or inside the Cindy plugin's worker — reads it and sends it on every request). Any other request — the page, a worker, an iframe, another program without the key — is read like the page: a review `send:true` needs the streamer's click.
 
@@ -2603,6 +2677,11 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   `{template, deleted}` for delete_template · `GET` / `PUT /api/projects/thumb?id=`
   — a project's JPEG thumbnail (1 MB max). SSE event `projects` (`{action, id, active}`) after each
   change. See "Projects".
+- `GET  /api/scenes` → the open project as one `montclip.scenes` document (every sequence, cut points in
+  120000/s integer ticks, media with size + SHA-256). `POST /api/scenes` (body = that document,
+  optional `x-montclip-base-revision` header or `baseRevision` in the body) → `{ok, revision,
+  activeSequenceId, addedMain, sequences}`; **409** `CONFLICT` when the project is newer, **400**
+  `INVALID_SCENES` / `PROTOTYPE_KEY` when the package is not one. See "Multi-sequence packages".
 - `GET  /api/versions[?project=]` → `{project, versions:[{v, name, note, kind, created, revision, clips, duration,
   final}]}` (newest first; default the open project) · `POST /api/versions {action, project?, version?, …}` —
   `save {name?, note?, final?}` → `{project, version}` · `diff {version, to?}` → `{same, lines, added, removed,

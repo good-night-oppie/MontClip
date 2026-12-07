@@ -52,6 +52,7 @@
     { "name": "montclip_repair_media", "description": "Fix an incomplete recording as a new MP4 and replace its project reference; start, poll or cancel the background job" },
     { "name": "montclip_proxy", "description": "Make, check or delete proxies: light copies of heavy footage the editor plays while editing (export always uses the originals)" },
     { "name": "montclip_versions", "description": "Save, compare, restore and mark final versions of a project; restoring never loses the current state" },
+    { "name": "montclip_scenes", "description": "Export the whole project, every sequence, as one lossless integer-tick document (montclip.scenes, 120000 ticks/s) and import such a package back without a frame of drift" },
     { "name": "montclip_projects", "description": "List, open, create, duplicate, rename, annotate, archive and delete projects; start new ones from canvas presets or saved project templates" },
     { "name": "montclip_export", "description": "Render the timeline to a video file with the editor's Fast export, in an open editor tab or a headless browser" },
     { "name": "montclip_export_interchange", "description": "Export the timeline as standard interchange files (.otio, .fcpxml 1.10, CMX 3600 .edl, or cut-aligned .srt + .time-map.json) under exports/" },

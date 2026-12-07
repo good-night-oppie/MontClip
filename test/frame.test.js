@@ -27,10 +27,7 @@ const { makeDataDir, startServer, startMcp, rawGet } = require("./helpers");
    moments, which a status-code-only test cannot see. */
 const NO_WATCH = { MONTCLIP_NO_FS_WATCH: "1" };
 
-const hasFfmpeg = () => {
-  try { execFileSync(require("../server/ffmpeg-path").path("ffmpeg"), ["-version"], { stdio: "ignore" }); return true; }
-  catch { return false; }
-};
+const hasFfmpeg = () => require("./ffmpeg-here").has();
 const JPEG_SOI = (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8;
 
 /* A short clip with real motion: three flat colours in sequence, so a frame at

@@ -17,8 +17,7 @@ const { createExportJobs } = require("../server/export-jobs");
 const { makeDataDir, freePort, startServer, endTree } = require("./helpers");
 
 const ROOT = path.join(__dirname, "..");
-let HAS_FFMPEG = false;
-try { HAS_FFMPEG = spawnSync(require("../server/ffmpeg-path").path("ffmpeg"), ["-version"], { stdio: "ignore" }).status === 0; } catch {}
+const HAS_FFMPEG = require("./ffmpeg-here").has();
 const skip = HAS_FFMPEG ? false : "export requests need ffmpeg";
 
 /* ── the queue (export-jobs.js) ── */

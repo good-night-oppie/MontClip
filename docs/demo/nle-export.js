@@ -5,32 +5,27 @@
      • CMX 3600 EDL (.edl text)
      • Cut-aligned truncated SubRip (.srt) + bidirectional time-map (.time-map.json)
 
-   Timebase contract (#395 / Deja 7479295594 & 13:00Z compatibility loader):
-     Consumes the single 120,000 ticks/s integer/rational timebase from scenes.js
-     (via a one-layer compatibility loader falling back to sequences.js / opts.timebase
-     until #443 merges; switch to direct require("./scenes") once #443 lands).
-     Never copies scenes.js, never defines a second tick table, and never converts
-     integer ticks back to floating-point seconds. */
+   Timebase contract (#395 / Deja 7479295594):
+     Directly consumes the single 120,000 ticks/s integer/rational timebase from scenes.js
+     (require("./scenes") in Node, MontClipScenes in the browser). Never defines a second
+     tick table, and never converts integer ticks back to floating-point seconds. */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) {
-    const loadOptionalScenes = () => {
-      const modName = "./" + "scenes";
-      try {
-        return require(modName);
-      } catch {
-        return null;
-      }
-    };
-    module.exports = factory(require("./sequences"), require("./captions"), require("./delivery"), loadOptionalScenes);
+    module.exports = factory(
+      require("./sequences"),
+      require("./captions"),
+      require("./delivery"),
+      require("./scenes")
+    );
   } else {
     root.MontClipNleExport = factory(
       root.MontClipSeq,
       root.MontClipCaptions,
       root.MontClipDelivery,
-      () => root.MontClipScenes || null
+      root.MontClipScenes
     );
   }
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Seq, Captions, Delivery, getScenes) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Seq, Captions, Delivery, Scenes) {
   "use strict";
 
   const FORMATS = Object.freeze(["otio", "fcpxml", "edl", "srt"]);
@@ -73,18 +68,12 @@
     return rawFps;
   }
 
-  /** Bind strictly to #395 scenes.js (or sequences.js / opts.timebase) 120,000 ticks/s timebase. */
+  /** Bind directly to #395 scenes.js 120,000 ticks/s timebase (opts.timebase allowed only for negative tests). */
   function resolveTimebase(opts) {
-    const scenesMod = typeof getScenes === "function" ? getScenes() : null;
-    const src =
-      opts && opts.timebase && typeof opts.timebase === "object"
-        ? opts.timebase
-        : scenesMod && scenesMod.TICKS_PER_SECOND === EXPECTED_TPS
-        ? scenesMod
-        : Seq;
-    const tps = src && (src.TICKS_PER_SECOND ?? src.ticksPerSecond ?? src.TICKS_PER_SEC);
-    const tpfFn = src && (src.ticksPerFrame || src.frameTicks);
-    const toTicksFn = src && (src.toTicks || src.secondsToTicks || src.secToTicks || src.timeToTicks);
+    const src = opts && opts.timebase !== undefined ? opts.timebase : Scenes;
+    const tps = src && src.TICKS_PER_SECOND;
+    const tpfFn = src && src.ticksPerFrame;
+    const toTicksFn = src && src.toTicks;
     if (tps !== EXPECTED_TPS || typeof tpfFn !== "function" || typeof toTicksFn !== "function") {
       throw makeError(
         "TIMEBASE_UNAVAILABLE",

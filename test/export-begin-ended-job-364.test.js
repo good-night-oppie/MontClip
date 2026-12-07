@@ -126,7 +126,7 @@ test("a job that is still running is not affected: begin goes ahead as before", 
    the Archive preset (FFV1, never H.264), so the page's own H.264 refusal cannot end it on any computer; the memory limit
    is then the only thing that can end it inside the held precheck. MONTCLIP_TEST_NO_H264=1 shows it holds on such a
    computer too. */
-const BROWSER = (() => { try { return findBrowser(); } catch { return null; } })();
+const BROWSER = require("./find-browser").findBrowser();
 test("the memory limit tripping during the precheck: EXPORT_MEMORY_LIMIT, and this begin's .part file is removed at once",
   { skip: NEED_FF || (!BROWSER && "no Chrome / Edge here") || (process.platform === "darwin" && "the limit is not measured on macOS"), timeout: 120000 }, async (t) => {
     const token = crypto.randomBytes(32).toString("hex");

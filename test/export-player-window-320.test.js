@@ -13,7 +13,7 @@ const assert = require("node:assert/strict");
 const { makeDataDir, seedProject, startServer } = require("./helpers");
 const { withPage } = require("./browser-contrast");
 
-const browser = (() => { try { return require("../server/export-jobs").findBrowser(); } catch { return null; } })();
+const browser = require("./find-browser").findBrowser();
 const skip = !browser ? "no Chrome / Edge to run the page in" : typeof WebSocket !== "function" ? "needs Node's WebSocket (Node 22)" : false;
 
 const CLIPS = 30, LEN = 2;   // 30 clips of 2 s one after the other: a 60 s timeline
