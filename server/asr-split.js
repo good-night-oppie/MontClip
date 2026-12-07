@@ -234,4 +234,52 @@ function mergePieces(parts, opts = {}) {
   return { words, gaps, seams };
 }
 
-module.exports = { SPLIT, planPieces, mergePieces, emptySeams, addSeams };
+
+/** #445 (PG 7490367534 / 7490431900, Deja 7490156736, QQ 7490141363): accompanied singing cut into ~20 s pieces can make
+ *  Paraformer's non-autoregressive CIF predictor drop whole lyric phrases while SPLIT.target stays 20 s.
+ *  Thresholds pinned from the pre-implementation distribution over the #435 16-point windows (34 split pieces, 35 unsplit
+ *  segments): every singing-dropout piece is 0.296..0.985 chars / active-voice s (A-03: 0.609, A-12: 0.985), intact slow
+ *  singing is 1.422..2.667, and ordinary speech is 2.432..7.308. Only a split segment up to maxWholeSec (60 s, matching
+ *  the VAD buffer) whose piece (>= minVoiceSec active voice) falls under minCharsPerSec is re-decoded whole. */
+const FALLBACK = Object.freeze({ minCharsPerSec: 1.2, minVoiceSec: 3, maxWholeSec: 60 });
+const SPOKEN_STRIP = /[，。？！、；：,.?!;:\s]/g;
+const wordChars = (ws) => (ws || []).reduce((n, w) => n + Array.from(String((w && w[0]) || "").replace(SPOKEN_STRIP, "")).length, 0);
+
+/** Per-piece {chars, voiceSec, charsPerVoiceSec} over the same RMS voice envelope planPieces uses (env > max(floor, p95 - drop)). */
+function pieceVoiceRates(samples, pieces, parts, rate = 16000, opts = {}) {
+  const o = { ...SPLIT, ...opts };
+  if (!samples || !samples.length || !Array.isArray(pieces) || !pieces.length) return [];
+  const hopN = Math.max(1, Math.round(o.hop * rate)), winN = Math.max(hopN, Math.round(WIN * rate));
+  const env = rmsEnvelope([samples], rate, hopN / rate);
+  const sorted = Float32Array.from(env).sort();
+  const ref = sorted.length ? sorted[Math.floor(0.95 * (sorted.length - 1))] : 0;
+  const lim = Math.max(Math.pow(10, o.floor / 20), ref * Math.pow(10, -o.drop / 20));
+  const mid = (i) => (i + 1) * hopN - winN / 2;
+  const voiceSec = (from, to) => {
+    const f = Math.max(0, from), t = Math.min(samples.length, to), dur = Math.max(0, (t - f) / rate);
+    if (dur <= 0 || !env.length) return 0;
+    let total = 0, active = 0;
+    for (let i = 0; i < env.length; i++) {
+      const m = mid(i);
+      if (m >= f && m < t) { total++; if (env[i] > lim) active++; }
+    }
+    return total ? (active / total) * dur : 0;
+  };
+  return pieces.map((c, k) => {
+    const ch = wordChars(parts && parts[k] && parts[k].words);
+    const v = voiceSec(c.from, c.to);
+    return { chars: ch, voiceSec: r3(v), charsPerVoiceSec: v > 0 ? r3(ch / v) : 0 };
+  });
+}
+
+function needsWholeFallback(samples, pieces, parts, rate = 16000, opts = {}) {
+  const f = { ...FALLBACK, ...opts };
+  if (!samples || !Array.isArray(pieces) || pieces.length < 2) return false;
+  if (samples.length <= 0 || samples.length > Math.round(f.maxWholeSec * rate)) return false;
+  const rates = pieceVoiceRates(samples, pieces, parts, rate, opts);
+  if (rates.some((x) => x.voiceSec >= f.minVoiceSec && x.chars / x.voiceSec < f.minCharsPerSec)) return true;
+  const totalV = rates.reduce((n, x) => n + x.voiceSec, 0), totalCh = rates.reduce((n, x) => n + x.chars, 0);
+  return totalV >= f.minVoiceSec && totalCh / totalV < f.minCharsPerSec;
+}
+
+module.exports = { SPLIT, FALLBACK, wordChars, pieceVoiceRates, needsWholeFallback, planPieces, mergePieces, emptySeams, addSeams };
