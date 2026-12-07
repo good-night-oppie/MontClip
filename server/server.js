@@ -1629,9 +1629,19 @@ async function handleRequest(req, res) {
         sendJSON(res, out.status, out.body);
       }
     } catch (err) {
-      if (err.message.startsWith("CONFLICT:"))
-        sendJSON(res, 409, failure(readCurrent(), "CONFLICT", err.message));
-      else sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", message: "Unable to apply project patch" });
+      if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
+        sendJSON(res, err.status || 400, sanitizeHttp({ ok: false, code: err.code, message: err.message }));
+      } else if (err && (err.code === "WRITER_BUSY" || err.message === "CONFLICT: another writer is saving this project")) {
+        let cur = { revision: 0, clips: [] };
+        try { cur = readCurrent(); } catch {}
+        sendJSON(res, 409, sanitizeHttp(failure(cur, "WRITER_BUSY", err.message)));
+      } else if (err && typeof err.message === "string" && err.message.startsWith("CONFLICT:")) {
+        let cur = { revision: 0, clips: [] };
+        try { cur = readCurrent(); } catch {}
+        sendJSON(res, 409, sanitizeHttp(failure(cur, "CONFLICT", err.message)));
+      } else {
+        sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", message: "Unable to apply project patch" });
+      }
     }
     return;
   }
