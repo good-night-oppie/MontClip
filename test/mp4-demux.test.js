@@ -13,7 +13,8 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const M = require("../app/mp4-demux.js");
 
-const hasFfmpeg = () => require("./ffmpeg-here").has();
+const FF = require("./ffmpeg-here");
+const hasFfmpeg = () => FF.has();
 
 /* ── tiny box writer ── */
 const be32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
@@ -171,7 +172,8 @@ test("real files match ffprobe's packet list", { skip: !hasFfmpeg() && "bundled 
          x265, a machine may have no nvenc / qsv). Everything else — a wrong path, a crash, a full disk —
          is a real failure and must be seen, with the first 200 characters of ffmpeg's own words. */
       const stderr = String((e && e.stderr) || "") + String((e && e.message) || "");
-      if (e && e.status !== 0 && /Unknown encoder|Encoder not found|Error selecting an encoder|Unrecognized option|not supported|No such filter/i.test(stderr)) continue;
+      // two conditions together: the expected exit code AND ffmpeg's own words naming the encoder
+      if (FF.isMissingEncoder(e && e.status, stderr)) continue;
       throw new Error(name + ": ffmpeg failed for a reason that is not a missing encoder: " + stderr.slice(0, 200));
     }
     const buf = new Uint8Array(fs.readFileSync(f));
