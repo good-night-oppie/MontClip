@@ -10,7 +10,7 @@ const test = require("node:test"), a = require("node:assert/strict"), fs = requi
 function scan(src) {
   const out = src.split(""), literals = [];
   let i = 0, mode = null, quote = "", buf = "", start = -1;
-  const blank = () => { out[i] = " "; i++; };
+  const blank = () => { out[i] = src[i] === "\n" ? "\n" : " "; i++; };   // newlines stay: line numbers must match the file
   while (i < src.length) {
     const c = src[i], n = src[i + 1];
     if (mode === null) {
