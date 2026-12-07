@@ -13,7 +13,7 @@ const { makeDataDir, startServer, rawGet } = require("./helpers");
 const { createProxies, findProxies } = require("../server/proxy");
 
 const hasFfmpeg = () => {
-  try { execFileSync(require("../server/ffmpeg-path").path("ffmpeg"), ["-version"], { stdio: "ignore" }); return true; } catch { return false; }
+  return require("./ffmpeg-here").has();
 };
 const NO_FFMPEG = !hasFfmpeg() && "bundled ffmpeg not installed (node desktop/fetch-ffmpeg.cjs)";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

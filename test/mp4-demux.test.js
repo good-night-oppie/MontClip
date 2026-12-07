@@ -3,7 +3,13 @@
    stco / co64, elst) is checked against numbers worked out by hand without
    any tool; and, when ffmpeg is on PATH, real files (B-frames, HEVC, a MOV,
    moov at the end) checked against ffprobe's packet list. The decoding itself
-   runs in the browser and is checked there by hand. */
+   runs in the browser and is checked there by hand.
+
+   The real-file samples use libx264 and libx265 only. The hardware / system encoders (h264_nvenc, h264_qsv,
+   h264_mf) were dropped on purpose (#436, Deja): CI runs on VMs with no GPU, so those samples measured whether the
+   runner had one, not whether this code was right. Their files are therefore NOT covered here any more; the encoder
+   order and the hardware-to-software fallback are covered without any hardware by
+   test/prepare-media-encoder-order.test.js. Do not add them back as "missing coverage". */
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -13,13 +19,10 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const M = require("../app/mp4-demux.js");
 
-const hasFfmpeg = () => {
-  try {
-    execFileSync(require("../server/ffmpeg-path").path("ffmpeg"), ["-version"], { stdio: "ignore" });
-    execFileSync(require("../server/ffmpeg-path").path("ffprobe"), ["-version"], { stdio: "ignore" });
-    return true;
-  } catch { return false; }
-};
+const FF = require("./ffmpeg-here");
+/* This file runs ffmpeg to make the samples and ffprobe to read their packets: both have to be here, or the case
+   skips. Testing only ffmpeg let a machine with ffmpeg and no ffprobe fail instead of skipping. */
+const hasFfmpeg = () => FF.has("ffmpeg") && FF.has("ffprobe");
 
 /* ── tiny box writer ── */
 const be32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
@@ -163,15 +166,23 @@ test("real files match ffprobe's packet list", { skip: !hasFfmpeg() && "bundled 
     "faststart.mp4": ["-c:v", "libx264", "-bf", "2", "-movflags", "+faststart"],
     "clip.mov": ["-c:v", "libx264", "-bf", "2"],
     "hevc.mp4": ["-c:v", "libx265", "-x265-params", "log-level=error", "-tag:v", "hvc1"],
-    // the bundled LGPL build has no x264 / x265: its own H.264 encoders, where this machine has them
-    "mf.mp4": ["-c:v", "h264_mf"],
-    "nvenc-bframes.mp4": ["-c:v", "h264_nvenc", "-bf", "2", "-g", "15"],
-    "qsv-bframes.mp4": ["-c:v", "h264_qsv", "-bf", "2", "-g", "15"],
+    // No hardware-encoder samples here (#436, Deja): CI runs on VMs with no NVENC / QSV / Media Foundation, so those
+    // samples measured "does the runner have a GPU", not this code. The encoder order and fallback are covered by
+    // test/prepare-media-encoder-order.test.js instead, without any hardware.
   };
+  /* #436 (QQ): ask ffmpeg what it can encode instead of running it and reading the error afterwards. The list is
+     the fact; the message is whatever this build happens to say ("Unknown encoder 'libx264'", or
+     "Unrecognized option 'x265-params'" when the option belongs to a codec it does not have). A sample this build
+     cannot make is skipped with a diagnostic; every other failure now belongs to the runner. */
   for (const [name, args] of Object.entries(files)) {
     const f = path.join(dir, name);
-    try { execFileSync(require("../server/ffmpeg-path").path("ffmpeg"), ["-v", "error", "-y", ...src, ...args, f], { stdio: "ignore" }); }
-    catch { continue; }   // an encoder this ffmpeg lacks
+    const codec = args[args.indexOf("-c:v") + 1];
+    // listed is not the same as usable: `h264_nvenc` is in -encoders on a machine with no NVIDIA GPU and then fails
+    if (codec && !FF.canEncode(codec)) {
+      t.diagnostic(name + ": this machine cannot encode with " + codec);
+      continue;
+    }
+    execFileSync(FF.bin("ffmpeg"), ["-v", "error", "-y", ...src, ...args, f], { stdio: "pipe" });
     const buf = new Uint8Array(fs.readFileSync(f));
     const moov = M.boxes(buf).find((b) => b.type === "moov");
     const mv = M.parseMovie(buf.subarray(moov.start, moov.end));
@@ -186,4 +197,24 @@ test("real files match ffprobe's packet list", { skip: !hasFfmpeg() && "bundled 
       assert.ok(Math.abs(s.pts - +p.pts_time) < 1e-4, `${name} #${i} pts ${s.pts} vs ${p.pts_time}`);
     });
   }
+});
+
+/* #436 (QQ): the decision comes from `ffmpeg -encoders`, so what matters is reading that list. */
+test("the encoder list is read from ffmpeg's own output", () => {
+  const text = [
+    "Encoders:",
+    " V..... = Video",
+    " ------",
+    " V....D libx264              libx264 H.264 / AVC (codec h264)",
+    " V....D libx265              libx265 H.265 / HEVC (codec hevc)",
+    " V....D h264_nvenc           NVIDIA NVENC H.264 encoder (codec h264)",
+    " A....D aac                  AAC (Advanced Audio Coding)",
+  ].join("\n");
+  const have = FF.parseEncoders(text);
+  assert.equal(have.has("libx264"), true);
+  assert.equal(have.has("libx265"), true);
+  assert.equal(have.has("h264_nvenc"), true);
+  assert.equal(have.has("aac"), true, "audio encoders count too");
+  assert.equal(have.has("V....D"), false, "the flag column is not a name");
+  assert.equal(have.has("h264_qsv"), false, "a missing encoder is missing, not guessed");
 });
