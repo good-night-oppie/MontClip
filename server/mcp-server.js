@@ -1887,28 +1887,43 @@ async function runTool(name, args, attempt = 0) {
           currentRevision: current.revision || 0, failedOpIndex: null, snapshot: [] }));
       const updates = Array.isArray(args.ops) && args.ops.some(op => ["insert", "overwrite"].includes(op?.op))
         ? await probeMissingMedia(current) : [];
-      const relinkProbes = new Map();
-      if (Array.isArray(args.ops)) {
-        for (const op of args.ops) {
-          if ((op?.op === "relinkMedia" || op?.op === "replaceMedia") && typeof op.src === "string" && !relinkProbes.has(op.src)) {
-            const f = mediaFile(op.src);
-            if (!f) relinkProbes.set(op.src, null);
-            else {
-              const pInfo = await probeFile(f);
-              let sha256;
-              try { sha256 = hashFileSync(f); } catch {}
-              relinkProbes.set(op.src, { ...(pInfo || {}), ...(sha256 ? { sha256 } : {}) });
-            }
-          }
+      const toProbe = new Set();
+      const walkOps = (list) => {
+        if (!Array.isArray(list)) return;
+        for (const o of list) {
+          if (!o || typeof o !== "object") continue;
+          if ((o.op === "relinkMedia" || o.op === "replaceMedia") && typeof o.src === "string") toProbe.add(o.src);
+          if (Array.isArray(o.ops)) walkOps(o.ops);
         }
-      }
+      };
+      walkOps(args.ops);
+      const probedBySrc = new Map();
+      await Promise.all([...toProbe].map(async (src) => {
+        const f = mediaFile(src);
+        if (!f) { probedBySrc.set(src, null); return; }
+        const pInfo = await probeFile(f);
+        let sha256;
+        try { sha256 = hashFileSync(f); } catch {}
+        probedBySrc.set(src, { ...(pInfo || {}), ...(sha256 ? { sha256 } : {}) });
+      }));
       const result = require("./patch-transaction").evaluatePatch(current, args, {
         prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
         savedItems,
         audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },   // stems carry the exported sound: track 0
         checkProfile: resolveProfile,
         deliveryPresets: savedDeliveryPresets(),
-        mediaInfo: (src) => (relinkProbes.has(src) ? relinkProbes.get(src) : (mediaFile(src) ? {} : null)),
+        mediaInfo: (src) => {
+          if (probedBySrc.has(src)) {
+            const p = probedBySrc.get(src);
+            if (p === null) return null;
+            if (p && p.duration > 0) return p;
+            const known = (current.media || []).find((x) => x && x.src === src);
+            if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
+            return p;
+          }
+          return mediaFile(src) ? undefined : null;
+        },
+
       });
       if (!result.ok) throw new Error(JSON.stringify(result));
       const { document: proj, notes, toSave, currentRevision: readRev } = result;
@@ -1920,7 +1935,7 @@ async function runTool(name, args, attempt = 0) {
           failedOpIndex: null, message: "Re-read the timeline before retrying", snapshot: [] }));
       proj.revision = readRev + 1;
       let verWarn = "";
-      writeProject(proj, { guard() {
+      writeProject(proj, { batchId: args.batchId || null, guard() {
         if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== projectId))
           throw new Error("CONFLICT: re-read the project and retry with the current revision");
         verWarn = versionBeforeAgent(false);
