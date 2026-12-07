@@ -128,7 +128,11 @@ clip IDs for additions. Caption edits check both source and destination locks.
 
 `dryRun:true` returns the expected changes without a save, revision increment,
 broadcast or approval consumption. Requests containing `force:true` require a
-runtime approval and are currently refused. For a failed timeline operation,
+runtime approval and currently return `APPROVAL_REQUIRED`, even for an unlocked
+target. A transaction blocked by an actual clip or track lock returns `LOCKED`.
+This protection applies to patch transactions. The existing whole-document
+save routes (`montclip_set_project` and `PUT /api/project`) check revisions
+but do not enforce per-clip or per-track locks. For a failed timeline operation,
 inspect `{ok:false,code,message,currentRevision,failedOpIndex,snapshot,recovery}`.
 The index is zero-based, or null for a request-level failure. Read the current
 timeline and preview a revised batch before submitting. HTTP clients use

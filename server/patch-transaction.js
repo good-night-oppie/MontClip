@@ -1,6 +1,6 @@
 "use strict";
 
-const { applyPatch } = require("./project-ops");
+const { applyPatch, checkTransactionForce } = require("./project-ops");
 const { isDeepStrictEqual } = require("node:util");
 
 function clipChanges(before, after) {
@@ -48,7 +48,7 @@ function evaluatePatch(current, args, context) {
     }
     code = "INVALID_PATCH";
     if (!Array.isArray(args.ops) || !args.ops.length) throw new Error("ops must be a non-empty array");
-    if (args.force === true) throw new Error("force requires runtime approval for locked targets");
+    checkTransactionForce(args);
     if (Object.hasOwn(args, "dryRun") && typeof args.dryRun !== "boolean") throw new Error("dryRun must be boolean");
     const document = structuredClone(current);
     context?.prepare?.(document);
@@ -67,7 +67,7 @@ function evaluatePatch(current, args, context) {
     return { ok: true, document, notes, toSave, changed, changes: clipChanges(current.clips || [], document.clips || []),
       currentRevision: revision };
   } catch (error) {
-    if (/locked/i.test(error.message)) code = "LOCKED";
+    if (error.code === "APPROVAL_REQUIRED" || error.code === "LOCKED") code = error.code;
     else if (/no clip/.test(error.message)) code = "ELEMENT_NOT_FOUND";
     return failure(current, code, error.message, failedOpIndex);
   }

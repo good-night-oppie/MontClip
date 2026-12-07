@@ -63,7 +63,7 @@ test("keyed patches reject invalid revisions before serializing or storing a rec
 test("REST and MCP reject mixed forced batches; native captions survive reopening", async t => {
   const caption = (id, track) => ({ ...clip(id, track), props: { caption: true, text: id } });
   const clips = [clip("main", "V1"), clip("insert", "V2"), clip("title", "V3"), caption("old", "V3"),
-    caption("second", "V2"), { id: "voice", track: "A1", kind: "audio", mediaId: "m_a", start: 0, duration: 2 }];
+    caption("second", "V2"), { id: "voice", track: "A1", locked: true, kind: "audio", mediaId: "m_a", start: 0, duration: 2 }];
   const dir = makeDataDir(t, seedProject({ revision: 0, clips }));
   const { base } = await startServer(t, dir);
   await fetch(base + "/api/projects");
@@ -101,10 +101,23 @@ test("REST and MCP reject mixed forced batches; native captions survive reopenin
     }
   }
   for (const dryRun of [false, true]) {
-    const args = { baseRevision: 0, dryRun, ops: [caps, { op: "removeClip", id: "title", force: true }] };
-    assert.equal((await rest(args)).code, "LOCKED");
-    assert.equal((await mcp.callTool("montclip_patch_project", args)).isError, true);
-    assert.deepEqual(fs.readFileSync(file), bytes);
+    for (const [input, expected, index] of [
+      [{ ops: [caps, { op: "removeClip", id: "title", force: true }] }, "APPROVAL_REQUIRED", 1],
+      [{ ops: [caps], force: true }, "APPROVAL_REQUIRED", null],
+      [{ ops: [caps, { op: "removeClip", id: "voice" }] }, "LOCKED", 1],
+      [{ ops: [caps, { op: "removeClip", id: "unlocked-missing" }] }, "ELEMENT_NOT_FOUND", 1],
+    ]) {
+      const args = { baseRevision: 0, dryRun, ...input };
+      const http = await rest(args);
+      const rpc = await mcp.request("tools/call", { name: "montclip_patch_project", arguments: args });
+      assert.equal(rpc.result.isError, true);
+      for (const receipt of [http, rpc.result.structuredContent]) {
+        assert.equal(receipt.code, expected);
+        assert.equal(receipt.failedOpIndex, index);
+        assert.equal(receipt.currentRevision, 0);
+      }
+      assert.deepEqual(fs.readFileSync(file), bytes);
+    }
   }
   assert.equal((await rest({ baseRevision: 0, dryRun: true, ops: [caps] })).ok, true);
   await new Promise(resolve => setTimeout(resolve, 350));
