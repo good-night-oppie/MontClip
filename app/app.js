@@ -6623,9 +6623,6 @@ const TRACK_LOCK_ICON =
   `<svg class="track-ico" viewBox="0 0 16 16" aria-hidden="true">` +
   `<path class="lock-shackle" fill="none" stroke="currentColor" stroke-width="1.6" d="M5 7V5a3 3 0 0 1 6 0v2"/>` +
   `<rect x="3.5" y="7" width="9" height="7" rx="1.5" fill="currentColor"/></svg>`;
-const TRACK_SHIELD_ICON =
-  `<svg class="track-ico" viewBox="0 0 16 16" aria-hidden="true">` +
-  `<path fill="currentColor" d="M8 1.5L2.5 3.8v4.1c0 3.5 2.3 6.5 5.5 7.6 3.2-1.1 5.5-4.1 5.5-7.6V3.8L8 1.5zm-.6 7.6L5.6 7.3l-.9.9 2.7 2.7 4.1-4.1-.9-.9-3.2 3.2z"/></svg>`;
 function trackToggleIcon(kind) {
   if (kind === "audio") {
     // Speaker
@@ -6666,7 +6663,7 @@ function buildTrackDOM() {
       `title="${!manualOff ? "Disable track" : "Enable track"}" style="color:${t.color}">` +
       `${trackToggleIcon(t.kind)}</button>` +
       `<button type="button" class="track-protect-btn${hiddenProt ? " active" : ""}" aria-pressed="${escapeHtml(hiddenProt)}" ` +
-      `aria-label="${escapeHtml(pTitle)}" title="${escapeHtml(pTitle)}">${TRACK_SHIELD_ICON}</button>` +
+      `aria-label="${escapeHtml(pTitle)}" title="${escapeHtml(pTitle)}"><svg class="track-ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.5L2.5 3.8v4.1c0 3.5 2.3 6.5 5.5 7.6 3.2-1.1 5.5-4.1 5.5-7.6V3.8L8 1.5zm-.6 7.6L5.6 7.3l-.9.9 2.7 2.7 4.1-4.1-.9-.9-3.2 3.2z"/></svg></button>` +
       `<button type="button" class="track-id">${escapeHtml(t.id)}</button>` +
       `<button type="button" class="track-lock" aria-pressed="false">${TRACK_LOCK_ICON}</button>` +
       `<button type="button" class="track-solo${solo ? " on" : ""}" aria-pressed="${escapeHtml(solo)}" ` +
@@ -8557,18 +8554,16 @@ function clipStatusBar(c) {
   const canLink = !linked && (c.kind === "video" || c.kind === "audio") && c.unlinked === true;
   const b = (cmd, on, label, title, extra = "") =>
     `<button type="button" class="clip-flag${on ? " on" : ""}" data-clip-cmd="${escapeHtml(cmd)}" aria-pressed="${escapeHtml(on)}" title="${escapeHtml(shortcutTitle(title))}"${extra}>${escapeHtml(label)}</button>`;
-  let lockLabel, lockTitle, lockExtra = "";
+  let lockLabel, lockTitle;
   if (selfLocked) {
     lockLabel = sayUi("own.clip-locked-state", null, "Locked");
     lockTitle = sayUi("own.clip-unlock-hint", null, "Click to unlock clip");
   } else if (hidTrk) {
     lockLabel = sayUi("own.clip-protected-by-track", { id: hidTrk }, `Protected (${hidTrk})`);
     lockTitle = sayUi("own.toast-blocked-hidden", { id: hidTrk }, "Track is hidden & protected");
-    lockExtra = " disabled";
   } else if (lckTrk) {
     lockLabel = sayUi("own.clip-locked-by-track", { id: lckTrk }, `Track locked (${lckTrk})`);
     lockTitle = sayUi("own.toast-blocked-track", { id: lckTrk }, "Track is locked");
-    lockExtra = " disabled";
   } else {
     lockLabel = sayUi("own.clip-unlocked-state", null, "Unlocked");
     lockTitle = sayUi("own.clip-lock-hint", null, "Click to lock — nothing can move or change it");
@@ -8576,7 +8571,7 @@ function clipStatusBar(c) {
   return `<div class="clip-flags">` +
     b("disable", disabled, disabled ? "Disabled" : "Enabled",
       disabled ? "Hidden from preview and export — click to enable (Shift+E)" : "Click to disable: hide from preview and export without deleting (Shift+E)") +
-    b("lock", selfLocked, lockLabel, lockTitle, lockExtra) +
+    b("lock", selfLocked, lockLabel, lockTitle, (!selfLocked && (hidTrk || lckTrk)) ? " disabled" : "") +
     ((linked || canLink) ? b("link", linked, linked ? "Linked" : "Unlinked",
       linked ? "Video and audio move together — click to unlink (Ctrl/Cmd+L)" : "Click to relink with its audio (select both, Ctrl/Cmd+L)") : "") +
     `</div>`;
