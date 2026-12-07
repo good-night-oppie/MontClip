@@ -1646,6 +1646,24 @@ async function handleRequest(req, res) {
     return;
   }
   if (p === "/api/project" && req.method === "PUT") {
+    const mapPutException = (e) => {
+      if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY")) {
+        return { status: e.status || 400, body: sanitizeHttp({ ok: false, code: e.code, error: e.message }) };
+      }
+      if (e && e.code === "STALE_PLAN") {
+        return { status: 409, body: sanitizeHttp({ ok: false, status: 409, code: "STALE_PLAN", error: e.userMessage, message: e.userMessage, userMessage: e.userMessage, messages: e.messages }) };
+      }
+      if (e && (e.code === "PROJECT_CHANGED" || e.code === "PROJECT_MISMATCH")) {
+        return { status: 409, body: sanitizeHttp({ code: "PROJECT_CHANGED", error: e.message, revision: e.revision || 0, project: e.project }) };
+      }
+      if (e && (e.code === "STALE_REVISION" || e.code === "REVISION_CONFLICT")) {
+        return { status: 409, body: sanitizeHttp({ code: "STALE_REVISION", error: e.message, revision: e.revision || 0 }) };
+      }
+      if (e && e.code === "WRITER_BUSY") {
+        return { status: 409, body: sanitizeHttp({ code: "WRITER_BUSY", error: e.message }) };
+      }
+      return { status: (e && e.status) || 400, body: sanitizeHttp({ error: e && e.message ? e.message : String(e) }) };
+    };
     try {
       const body = await readBody(req);
       const data = JSON.parse(body.toString("utf8")); // validate JSON
