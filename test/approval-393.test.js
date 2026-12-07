@@ -764,8 +764,8 @@ test("V7 白话卡片渲染断言: plain-language batch cards in zh-CN & en expl
           { op: "removeClip", id: "clip_3_voice" },
         ],
       },
-      expectZh: /第 2 段[\s\S]*删除 3 个片段/,
-      expectEn: /clip 2[\s\S]*delete 3 clips/i,
+      expectZh: /删掉 3 个片段[\s\S]*V1 轨 00:03 那一段，那段是锁着的/,
+      expectEn: /delete 3 clips[\s\S]*00:03 on track V1/i,
     },
     {
       name: "unlock locked track V1 and replace track V2 + batch replace captions",
@@ -816,4 +816,263 @@ test("V7 白话卡片渲染断言: plain-language batch cards in zh-CN & en expl
       assert.equal(allProse.includes("新字幕"), false);
     }
   }
+});
+
+test("V8 界面卡片数字同源与动作描述精确性 (VV review #450): deleting a locked clip never claims unlock, counts add up, tracks sort naturally, and denyLine/periods are present", () => {
+  const project = {
+    revision: 10,
+    lockedTracks: ["V2"],
+    clips: [
+      { id: "c1", track: "V1", start: 0, duration: 2, kind: "video" },
+      { id: "c2", track: "V2", start: 2, duration: 3, kind: "video", locked: true },
+    ],
+  };
+  const req = {
+    force: true,
+    ops: [
+      { op: "removeClip", id: "c2" },
+      { op: "updateClip", id: "c1", set: { duration: 4 } },
+      { op: "addClip", clip: { id: "c3", track: "V1", start: 5, duration: 2, kind: "video" } },
+    ],
+  };
+  const zh = MontClipApproval.describeBatch(project, req, "zh-CN");
+  const en = MontClipApproval.describeBatch(project, req, "en");
+
+  // Never falsely claims "锁解开" / "unlock" when deleting a locked clip
+  assert.doesNotMatch(zh.summary, /解开/);
+  assert.doesNotMatch(en.summary, /\bunlock\b|\boverride the lock\b/i);
+  // Uses track + MM:SS time instead of "第 N 段"
+  assert.match(zh.summary, /删掉 V2 轨 00:02 那一段/);
+  assert.match(en.summary, /Delete the clip at 00:02 on track V2/);
+  // Disjoint, consistent counts: 1 delete + 1 add + 1 edit === 3 affected clips
+  assert.equal(zh.affectedClipCount, 3);
+  assert.match(zh.summary, /新增 1 个片段/);
+  assert.match(zh.summary, /调整 1 个片段/);
+  assert.match(zh.scopeLine, /一共动到 3 个片段（涉及 V1、V2 轨）/);
+  assert.deepEqual(zh.affectedTracks, ["V1", "V2"]);
+  // Explicit denyLine ("不同意会怎样") and sentence-ending periods in userMessage
+  assert.equal(zh.denyLine, "不同意就什么都不改。");
+  assert.equal(en.denyLine, "Saying no changes nothing.");
+  assert.doesNotMatch(zh.text, /[^。]一共动到/);
+  assert.match(en.text, /\. 3 clips in all/);
+});
+
+test("V9 插件包无 app/ 依赖与 /api/approval 回环检查 (QQ review #450)", () => {
+  const rtSrc = fs.readFileSync(path.join(__dirname, "..", "server", "runtime-approval.js"), "utf8");
+  assert.doesNotMatch(rtSrc, /\.\.\/app\//, "server/runtime-approval.js must never require ../app/* (absent in plugin package)");
+  const srvSrc = fs.readFileSync(path.join(__dirname, "..", "server", "server.js"), "utf8");
+  const idx = srvSrc.indexOf('if (p === "/api/approval" && req.method === "POST")');
+  assert.ok(idx > 0);
+  const headSlice = srvSrc.slice(idx, idx + 240);
+  assert.match(headSlice, /if\s*\(!isLoopback\(req\)\)\s*\{[\s\S]*?403/, "POST /api/approval must enforce isLoopback(req) -> 403");
+});
+
+const { withPage } = require("./browser-contrast");
+const headlessBrowser = require("./find-browser").findBrowser();
+const skipHeadless = !headlessBrowser
+  ? "no Chrome / Edge to run the page in"
+  : typeof WebSocket !== "function"
+    ? "needs Node WebSocket (Node 22)"
+    : false;
+
+test("V10 真实无头浏览器模态卡片核验 (VV review #450): showModal, 6 widths x zh/en x dark/light, Esc->deny, in-flight 正在执行…/aria-live, single-click lock, and expired vs stale toast", { skip: skipHeadless }, async (t) => {
+  const initial = seedProject({
+    name: "ModalCheck",
+    fps: 30,
+    width: 1920,
+    height: 1080,
+    revision: 10,
+    lockedTracks: ["V2"],
+    media: [{ id: "m1", name: "a.mp4", src: "/media/a.mp4", duration: 30 }],
+    tracks: [{ id: "V2", kind: "video" }, { id: "V1", kind: "video" }],
+    clips: [
+      { id: "c1", track: "V1", start: 0, duration: 2, in: 0, kind: "video", mediaId: "m1", src: "/media/a.mp4", name: "a.mp4" },
+      { id: "c2", track: "V2", start: 2, duration: 3, in: 0, kind: "video", mediaId: "m1", src: "/media/a.mp4", name: "a.mp4", locked: true },
+    ],
+  });
+  const dataDir = makeDataDir(t, initial);
+  const srv = await startServer(t, dataDir, { MONTCLIP_NO_FS_WATCH: "1" });
+  const patchBody = {
+    baseRevision: 10,
+    force: true,
+    ops: [
+      { op: "removeClip", id: "c2" },
+      { op: "updateClip", id: "c1", set: { duration: 4 } },
+      { op: "addClip", clip: { id: "c3", track: "V1", start: 5, duration: 2, in: 0, kind: "video", mediaId: "m1", src: "/media/a.mp4", name: "a.mp4" } },
+    ],
+  };
+
+  await withPage({ browser: headlessBrowser, url: srv.base + "/", width: 1280, height: 800, settleMs: 1200 }, async ({ evaluate, send }) => {
+    // Wait until SSE uiChannelToken arrives so real SSE -> card path is active
+    for (let i = 0; i < 30; i++) {
+      const hasSse = await evaluate("Boolean(typeof runtime !== 'undefined' && runtime.uiChannelToken)");
+      if (hasSse) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    // Fetch live revision after editor initial load, then trigger real 409 APPROVAL_REQUIRED -> SSE approval-required
+    const liveProj = await (await fetch(srv.base + "/api/project")).json();
+    const projs = await (await fetch(srv.base + "/api/projects")).json();
+    patchBody.projectId = projs.active;
+    patchBody.baseRevision = liveProj.revision;
+    const trig1 = await fetch(srv.base + "/api/project/patch", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patchBody),
+    });
+    assert.equal(trig1.status, 409);
+    const body1 = await trig1.json();
+    assert.equal(body1.code, "APPROVAL_REQUIRED");
+
+    for (let i = 0; i < 30; i++) {
+      const open = await evaluate("Boolean(document.querySelector('dialog.runtime-batch-approval[open]'))");
+      if (open) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    // Measure across all 6 widths in zh-CN & en, plus dark and light themes
+    for (const lang of ["zh-CN", "en"]) {
+      await evaluate(`mcView.set({ language: ${JSON.stringify(lang)} }); showRuntimeApprovalCard(${JSON.stringify(body1.approvalRequired)}); true`);
+      for (const w of [280, 360, 390, 560, 1000, 1280]) {
+        await send("Emulation.setDeviceMetricsOverride", { width: w, height: 800, deviceScaleFactor: 1, mobile: false });
+        await new Promise((r) => setTimeout(r, 60));
+        const m = await evaluate(`(() => {
+          const dlg = document.querySelector("dialog.runtime-batch-approval");
+          const h3 = dlg && dlg.querySelector("h3");
+          const r = dlg.getBoundingClientRect();
+          const cs = getComputedStyle(dlg);
+          const texts = [...dlg.querySelectorAll("p")].map((p) => p.textContent).filter(Boolean);
+          return {
+            isModal: dlg.matches(":modal"),
+            ariaModal: dlg.getAttribute("aria-modal"),
+            ariaLabelledBy: dlg.getAttribute("aria-labelledby"),
+            h3Id: h3 && h3.id,
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            offRight: r.right > innerWidth + 0.5,
+            offBottom: r.bottom > innerHeight + 0.5,
+            bg: cs.backgroundColor,
+            paddingTop: cs.paddingTop,
+            borderRadius: cs.borderRadius,
+            texts,
+          };
+        })()`);
+        assert.equal(m.isModal, true, `modal at width ${w} (${lang})`);
+        assert.equal(m.ariaModal, "true");
+        assert.equal(m.ariaLabelledBy, m.h3Id);
+        assert.ok(m.x > 0, `centered x > 0 at width ${w} (${lang}), got ${m.x}`);
+        assert.equal(m.offRight, false, `no right overflow at width ${w} (${lang})`);
+        assert.equal(m.offBottom, false, `no bottom overflow at width ${w} (${lang})`);
+        assert.equal(m.paddingTop, "16px");
+        assert.equal(m.borderRadius, "10px");
+        assert.notEqual(m.bg, "rgb(255, 255, 255)", "dark theme uses --panel, not unstyled white");
+        const joined = m.texts.join(" | ");
+        if (lang === "zh-CN") {
+          assert.match(joined, /不同意就什么都不改。/);
+          assert.match(joined, /删掉 V2 轨 00:02 那一段/);
+          assert.match(joined, /一共动到 3 个片段（涉及 V1、V2 轨）/);
+          assert.doesNotMatch(joined, /锁解开|第 \d+ 段/);
+        } else {
+          assert.match(joined, /Saying no changes nothing\./);
+          assert.match(joined, /Delete the clip at 00:02 on track V2/);
+          assert.match(joined, /3 clips in all \(tracks V1, V2\)/);
+        }
+      }
+    }
+
+    // Light theme check (data-host-theme="light")
+    const lightColors = await evaluate(`(() => {
+      document.documentElement.setAttribute("data-host-theme", "light");
+      const dlg = document.querySelector("dialog.runtime-batch-approval");
+      const cs = getComputedStyle(dlg);
+      const out = { bg: cs.backgroundColor, color: cs.color };
+      document.documentElement.removeAttribute("data-host-theme");
+      return out;
+    })()`);
+    assert.ok(lightColors.bg && lightColors.color && lightColors.bg !== lightColors.color);
+
+    // Restore zh-CN at 1280x800 and verify Esc key triggers cancel -> POST /api/approval deny
+    await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await evaluate(`mcView.set({ language: "zh-CN" }); showRuntimeApprovalCard(${JSON.stringify(body1.approvalRequired)}); document.querySelector("dialog.runtime-batch-approval button").focus(); true`);
+    await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+    for (let i = 0; i < 30; i++) {
+      const closed = await evaluate("!document.querySelector('dialog.runtime-batch-approval[open]')");
+      if (closed) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(await evaluate("!document.querySelector('dialog.runtime-batch-approval[open]')"), true, "Esc closes modal via deny");
+
+    // Re-open card, delay /api/approval by 220ms, fire two rapid clicks on primary button:
+    // verify in-flight "正在执行…" + aria-live status + single POST + 200 single-use commit
+    const inFlightCheck = await evaluate(`(async () => {
+      let approvalPosts = 0;
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (url, opts) => {
+        if (String(url).includes("/api/approval")) {
+          approvalPosts += 1;
+          await new Promise((r) => setTimeout(r, 220));
+        }
+        return origFetch(url, opts);
+      };
+      try {
+        showRuntimeApprovalCard(${JSON.stringify(body1.approvalRequired)});
+        const dlg = document.querySelector("dialog.runtime-batch-approval");
+        const okBtn = dlg.querySelector("button.primary");
+        const st = dlg.querySelector(".rt-ap-status");
+        okBtn.click();
+        okBtn.click();
+        const midLabel = okBtn.textContent;
+        const midStatus = st.textContent;
+        const midVisible = !st.classList.contains("hidden");
+        const midRole = st.getAttribute("role");
+        const midLive = st.getAttribute("aria-live");
+        const midBusy = dlg.getAttribute("aria-busy");
+        await new Promise((r) => setTimeout(r, 380));
+        return {
+          approvalPosts,
+          midLabel,
+          midStatus,
+          midVisible,
+          midRole,
+          midLive,
+          midBusy,
+          closedAfter: !document.querySelector("dialog.runtime-batch-approval[open]"),
+        };
+      } finally {
+        window.fetch = origFetch;
+      }
+    })()`);
+    assert.equal(inFlightCheck.approvalPosts, 1, "double click sends exactly 1 POST /api/approval");
+    assert.equal(inFlightCheck.midLabel, "正在执行…");
+    assert.equal(inFlightCheck.midVisible, true);
+    assert.equal(inFlightCheck.midRole, "status");
+    assert.equal(inFlightCheck.midLive, "polite");
+    assert.equal(inFlightCheck.midBusy, "true");
+    assert.equal(inFlightCheck.closedAfter, true);
+
+    // Approved once -> replay succeeds (200), second replay returns 409
+    const commitRes = await fetch(srv.base + "/api/project/patch", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patchBody),
+    });
+    assert.equal(commitRes.status, 200);
+    const replay2 = await fetch(srv.base + "/api/project/patch", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patchBody),
+    });
+    assert.equal(replay2.status, 409);
+
+    // Expired card toast is distinct from project-changed stale toast
+    const expToast = await evaluate(`(async () => {
+      showRuntimeApprovalCard({ ...${JSON.stringify(body1.approvalRequired)}, expiresInMs: 15 });
+      await new Promise((r) => setTimeout(r, 35));
+      document.querySelector("dialog.runtime-batch-approval button.primary").click();
+      await new Promise((r) => setTimeout(r, 40));
+      const t = document.getElementById("toast");
+      return t ? t.textContent : "";
+    })()`);
+    assert.match(expToast, /过期/);
+    assert.doesNotMatch(expToast, /工程已经变动/);
+  });
 });
