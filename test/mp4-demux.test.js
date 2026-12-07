@@ -163,19 +163,19 @@ test("real files match ffprobe's packet list", { skip: !hasFfmpeg() && "bundled 
     "nvenc-bframes.mp4": ["-c:v", "h264_nvenc", "-bf", "2", "-g", "15"],
     "qsv-bframes.mp4": ["-c:v", "h264_qsv", "-bf", "2", "-g", "15"],
   };
+  /* #436 (QQ): ask ffmpeg what it can encode instead of running it and reading the error afterwards. The list is
+     the fact; the message is whatever this build happens to say ("Unknown encoder 'libx264'", or
+     "Unrecognized option 'x265-params'" when the option belongs to a codec it does not have). A sample this build
+     cannot make is skipped with a diagnostic; every other failure now belongs to the runner. */
+  const have = FF.encoders();
   for (const [name, args] of Object.entries(files)) {
     const f = path.join(dir, name);
-    try {
-      execFileSync(require("./ffmpeg-here").bin("ffmpeg"), ["-v", "error", "-y", ...src, ...args, f], { stdio: "pipe" });
-    } catch (e) {
-      /* #436: skip a sample only when this ffmpeg does not have the encoder (the LGPL build has no x264 /
-         x265, a machine may have no nvenc / qsv). Everything else — a wrong path, a crash, a full disk —
-         is a real failure and must be seen, with the first 200 characters of ffmpeg's own words. */
-      const stderr = String((e && e.stderr) || "") + String((e && e.message) || "");
-      // two conditions together: the expected exit code AND ffmpeg's own words naming the encoder
-      if (FF.isMissingEncoder(e && e.status, stderr)) continue;
-      throw new Error(name + ": ffmpeg failed for a reason that is not a missing encoder: " + stderr.slice(0, 200));
+    const codec = args[args.indexOf("-c:v") + 1];
+    if (codec && !have.has(codec)) {
+      t.diagnostic(name + ": this ffmpeg has no " + codec);
+      continue;
     }
+    execFileSync(FF.bin("ffmpeg"), ["-v", "error", "-y", ...src, ...args, f], { stdio: "pipe" });
     const buf = new Uint8Array(fs.readFileSync(f));
     const moov = M.boxes(buf).find((b) => b.type === "moov");
     const mv = M.parseMovie(buf.subarray(moov.start, moov.end));
@@ -192,17 +192,22 @@ test("real files match ffprobe's packet list", { skip: !hasFfmpeg() && "bundled 
   }
 });
 
-/* MontClip#436 (QQ's fifth point): only "this build has no such encoder" may skip a sample. A permission error,
-   a missing file or a crash must reach the runner — otherwise the narrowed catch is the old swallow with words. */
-test("only a missing encoder counts as a skip; permission and missing-file errors do not", () => {
-  // the code ffmpeg uses for "no such encoder" is not the same in every build (1 here, 8 in CI), so the
-  // words decide, and any non-zero status lets them: a real word match is the one thing that may skip.
-  assert.equal(FF.isMissingEncoder(1, "[AVFilterGraph @ 0x1] Unknown encoder 'libx264'"), true);
-  assert.equal(FF.isMissingEncoder(8, "Unknown encoder 'libx264'"), true, "Node 18/20 CI: ffmpeg exits 8 here");
-  assert.equal(FF.isMissingEncoder(255, "Error selecting an encoder"), true);
-  assert.equal(FF.isMissingEncoder(1, "Permission denied"), false, "a permissions error is not a missing encoder");
-  assert.equal(FF.isMissingEncoder(1, "No such file or directory"), false, "a missing file is not a missing encoder");
-  assert.equal(FF.isMissingEncoder(1, "Error initializing output stream: No space left on device"), false);
-  assert.equal(FF.isMissingEncoder(0, "Unknown encoder 'libx264'"), false, "a zero exit is not a failure at all");
-  assert.equal(FF.isMissingEncoder(undefined, "Unknown encoder 'libx264'"), false, "no status at all is not a failure either");
+/* #436 (QQ): the decision comes from `ffmpeg -encoders`, so what matters is reading that list. */
+test("the encoder list is read from ffmpeg's own output", () => {
+  const text = [
+    "Encoders:",
+    " V..... = Video",
+    " ------",
+    " V....D libx264              libx264 H.264 / AVC (codec h264)",
+    " V....D libx265              libx265 H.265 / HEVC (codec hevc)",
+    " V....D h264_nvenc           NVIDIA NVENC H.264 encoder (codec h264)",
+    " A....D aac                  AAC (Advanced Audio Coding)",
+  ].join("\n");
+  const have = FF.parseEncoders(text);
+  assert.equal(have.has("libx264"), true);
+  assert.equal(have.has("libx265"), true);
+  assert.equal(have.has("h264_nvenc"), true);
+  assert.equal(have.has("aac"), true, "audio encoders count too");
+  assert.equal(have.has("V....D"), false, "the flag column is not a name");
+  assert.equal(have.has("h264_qsv"), false, "a missing encoder is missing, not guessed");
 });
