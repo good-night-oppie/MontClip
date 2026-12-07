@@ -124,7 +124,8 @@ function addSeams(total, one) {
  *                   (「我」 19.85-20.0, 「们」 20.0-20.15) are two words. A later word starting no later
  *                   than the earlier one, and not the same sound, lies in what the earlier piece heard whole, and
  *                   is dropped.
- *  Then no word ends after the next one starts. A gap {start, end, reason} is clipped to its piece's kept range.
+ *  Then no word ends after the next one starts, the word right after a merge included (Cindy on PR #405). A gap
+ *  {start, end, reason} is clipped to its piece's kept range.
  *  Counted, never acted on: `seams` says, for the cuts made in a quiet and the forced cuts apart, how many cuts there
  *  were, at how many of them the word before the cut and the word after it have the same text (`repeats`: after a
  *  cut in a quiet both are kept, so a word said once may read twice there), and how many words the pieces after
@@ -155,7 +156,7 @@ function mergePieces(parts, opts = {}) {
     const before = words.length, lastChars = before ? chars(words[before - 1]) : 0;
     let cmp = null;   // the earlier piece's last word as it was heard: what the later piece's words are checked against
     for (const w of own) {
-      if (!seam || !words.length) { words.push(w); seam = false; continue; }
+      if (!seam || !words.length) { words.push(w); fit(words.length - 1); seam = false; continue; }
       const k = words.length - 1, prev = cmp || (cmp = words[k].slice());
       if (same(prev, w, forced)) {   // one sound: one word over both times, the longer one's text
         const after = k < 1 || w[1] > words[k - 1][1];   // w may not start before the word ahead
