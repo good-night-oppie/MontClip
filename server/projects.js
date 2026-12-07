@@ -112,10 +112,13 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
   /* The document of a project: ./project.json for the open one. */
   const readDoc = (id) => (id === activeId() ? readRoot() : readJSON(docFile(id)));
   const writeDoc = (id, doc) => {
+    if (doc && typeof doc === "object") delete doc.lastBatchId;
     if (id !== activeId()) { writeJSON(docFile(id), doc); return; }
     // the open project: bump the revision like any other save, so tabs reload
     const cur = readRoot();
-    writeJSON(projectFile, { ...doc, revision: Math.max(cur.revision || 0, doc.revision || 0) + 1 });
+    const next = { ...doc, revision: Math.max(cur.revision || 0, doc.revision || 0) + 1 };
+    delete next.lastBatchId;
+    writeJSON(projectFile, next);
   };
 
   // width / height / fps come from the project file, which an agent, another tool or a backup can write: numbers only (QQ)
@@ -333,7 +336,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
 
 
   /** Official atomic save channel for ./project.json: checks projectId, baseRevision / expectedRevision, and writes via non-fixed tmp. */
-  function saveOpen(doc, { projectId = null, expectedRevision = null, baseRevision = null, force = false, language = null } = {}) {
+  function saveOpen(doc, { projectId = null, expectedRevision = null, baseRevision = null, force = false, language = null, batchId = null } = {}) {
     if (!doc || typeof doc !== "object") throw Object.assign(new Error("project must be an object"), { status: 400 });
     let cur = {};
     try { cur = readJSON(projectFile); } catch {}
@@ -358,6 +361,8 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
         throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "REVISION_CONFLICT", revision: curRev });
       }
     }
+    if (typeof batchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(batchId)) doc.lastBatchId = batchId;
+    else delete doc.lastBatchId;
     writeJSON(projectFile, doc);
     return { ok: true, revision: doc.revision || 0, project: openId };
   }
@@ -381,6 +386,8 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
       if ((doc.revision || 0) <= curRev)
         throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "REVISION_CONFLICT", revision: curRev });
     }
+    if (typeof opts.batchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(opts.batchId)) doc.lastBatchId = opts.batchId;
+    else delete doc.lastBatchId;
     writeJSON(file, doc);
     return { ok: true, revision: doc.revision || 0, project: id };
   }
