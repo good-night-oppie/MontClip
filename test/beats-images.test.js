@@ -102,3 +102,48 @@ test('montclip_beats with images: a beat list and six pictures in one call, then
   a.match(bad.text, /locked/);
   a.equal(readProject(dir).clips.length, 6, 'the locked track took nothing new');
 });
+
+/* ── #425 评审：节拍时钟必须带上 music clip 的入点（server/mcp-server.js 的 src0） ── */
+const fs2 = require('node:fs'), path2 = require('node:path'), FF = require('../server/ffmpeg-path');
+const skipFf = !FF.resolveTool('ffmpeg').ok && "MontClip's ffmpeg is not in vendor/ (node desktop/fetch-ffmpeg.cjs)";
+/** A 16-bit mono WAV of clicks every 0.5 s — the drum track the tool listens to (no recording, no model). */
+function writeClicks(file, len = 20, rate = 16000, every = 0.5) {
+  const n = Math.round(len * rate), data = Buffer.alloc(n * 2);
+  for (let t = 0; t < len; t += every) {
+    const o = Math.round(t * rate);
+    for (let i = 0; i < Math.round(0.008 * rate) && o + i < n; i++) {
+      const v = Math.round((Math.random() * 2 - 1) * Math.exp(-i / (0.0015 * rate)) * 32000);
+      data.writeInt16LE(Math.max(-32768, Math.min(32767, v)), (o + i) * 2);
+    }
+  }
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8); h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36);
+  h.writeUInt32LE(data.length, 40);
+  fs2.writeFileSync(file, Buffer.concat([h, data]));
+  return file;
+}
+
+test('montclip_beats {images}: a music clip that starts 3.37 s in — the grid is on the timeline clock, not the clip\'s own (#425)', { skip: skipFf }, async (t) => {
+  const { makeDataDir, startMcp, readProject } = require('./helpers');
+  const music = { id: 'm_music', name: 'clicks.wav', kind: 'audio', src: '/media/clicks.wav', duration: 20 };
+  const dir = makeDataDir(t, docWith({
+    media: [...PICS(), music],
+    clips: [{ id: 'c_music', mediaId: 'm_music', kind: 'audio', track: 'A1', start: 0, in: 3.37, duration: 5, props: {} }],
+  }));
+  fs2.mkdirSync(path2.join(dir, 'media'), { recursive: true });
+  writeClicks(path2.join(dir, 'media', 'clicks.wav'));
+  const mcp = startMcp(t, dir, { MONTCLIP_NO_AUTOSTART: '1' });
+  await mcp.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  const r = await mcp.callTool('montclip_beats', { clipId: 'c_music', images: { mediaIds: ['m_p0', 'm_p1', 'm_p2'] } });
+  a.equal(r.isError, false, r.text);
+  const pics = readProject(dir).clips.filter((c) => c.kind === 'image').sort((x, y) => x.start - y.start);
+  a.equal(pics.length, 3);
+  // a picture at timeline t plays file time t + in: that is where the click has to be (the timeline clock, #425)
+  for (const c of pics) {
+    const fileT = c.start + 3.37, off = Math.abs(fileT - Math.round(fileT * 2) / 2);
+    a.ok(off <= 0.05, `picture at ${c.start} s plays file time ${fileT.toFixed(3)} s, which is ${(off * 1000).toFixed(0)} ms off a 0.5 s click`);
+  }
+  a.ok(pics[1].start - pics[0].start > 0.4 && pics[1].start - pics[0].start < 0.6, 'one click per picture');
+});
