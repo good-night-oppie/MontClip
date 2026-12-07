@@ -42,6 +42,29 @@ test("PUT /api/project saves a newer revision", async (t) => {
   assert.equal(readProject(dir).name, "Saved");
 });
 
+test("PUT /api/project returns 409 while another live writer holds a lease", async (t) => {
+  const { dir, base } = await boot(t);
+  const file = path.join(dir, "project.json");
+  const before = fs.readFileSync(file);
+  const mtime = fs.statSync(file, { bigint: true }).mtimeNs;
+  const lease = file + ".writer-" + process.pid + "-" + crypto.randomUUID();
+  const put = () => fetch(base + "/api/project", {
+    method: "PUT", body: JSON.stringify(seedProject({ revision: 2, name: "Saved after release" })),
+  });
+  fs.writeFileSync(lease, "", { flag: "wx" });
+  try {
+    const blocked = await put();
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).code, "WRITER_BUSY");
+    assert.deepEqual(fs.readFileSync(file), before);
+    assert.equal(fs.statSync(file, { bigint: true }).mtimeNs, mtime);
+  } finally {
+    fs.unlinkSync(lease);
+  }
+  assert.equal((await put()).status, 200);
+  assert.equal(readProject(dir).name, "Saved after release");
+});
+
 test("PUT /api/project rejects a stale write instead of clobbering it", async (t) => {
   const { dir, base } = await boot(t);
   // revision 1 is already on disk: an equal or lower revision is a stale read.

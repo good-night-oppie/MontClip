@@ -1461,11 +1461,11 @@ async function handleRequest(req, res) {
       // a save the editor made for another project (it sends the id it loaded) never lands here
       const meant = req.headers["x-fablecut-project"], open = projects.peekActive();
       if (meant && open && meant !== open) {
-        sendJSON(res, 409, { error: "another project is open now", revision: cur.revision || 0, project: open });
+        sendJSON(res, 409, { code: "PROJECT_CHANGED", error: "another project is open now", revision: cur.revision || 0, project: open });
         return;
       }
       if ((data.revision || 0) <= (cur.revision || 0) && url.searchParams.get("force") !== "1") {
-        sendJSON(res, 409, { error: "stale revision — project changed since it was read", revision: cur.revision || 0 });
+        sendJSON(res, 409, { code: "STALE_REVISION", error: "stale revision — project changed since it was read", revision: cur.revision || 0 });
         return;
       }
       require("./project-save").saveProject(PROJECT_FILE, data, { guard() {
@@ -1475,7 +1475,15 @@ async function handleRequest(req, res) {
         if ((latest.revision || 0) >= (data.revision || 0)) throw new Error("stale revision");
       } });
       sendJSON(res, 200, { ok: true, revision: data.revision });
-    } catch (e) { sendJSON(res, 400, { error: String(e) }); }
+    } catch (e) {
+      const conflicts = {
+        "CONFLICT: another writer is saving this project": "WRITER_BUSY",
+        "stale revision": "STALE_REVISION",
+        "another project is open now": "PROJECT_CHANGED",
+      };
+      if (Object.hasOwn(conflicts, e.message)) sendJSON(res, 409, { code: conflicts[e.message], error: e.message });
+      else sendJSON(res, 400, { error: String(e) });
+    }
     return;
   }
 
