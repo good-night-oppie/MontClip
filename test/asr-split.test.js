@@ -175,38 +175,53 @@ test('seam, forced cut: different neighbouring words on the two sides are all ke
   a.equal(texts(n), '天 气');
 });
 
-test('seam, forced cut: two different words that only touch, starts 0.12 or 0.15 s apart, are both kept (Rea B1\')', () => {
-  // Rea and Cindy on 4146f524: 「我」 19.85-20.0 then 「们」 20.0-20.15 lost 「们」
-  let m = mergePieces([
-    { from: 0, to: 20, words: [['我', 19.85, 20.0]], gaps: [] },
-    { from: 20, to: 40, overlap: 0.3, words: [['们', 20.0, 20.15], ['好', 20.15, 20.4]], gaps: [] }]);
-  a.equal(texts(m), '我 们 好');
-  ordered(m);
-  m = mergePieces([
-    { from: 0, to: 20, words: [['就', 19.9, 20.02]], gaps: [] },
-    { from: 20, to: 40, overlap: 0.3, words: [['是', 20.02, 20.2]], gaps: [] }]);
-  a.equal(texts(m), '就 是', 'starts 0.12 s apart, no shared time: two words');
+// The rule settled by Deja and QQ (review 6214177816): one sound when the times overlap, or when the gap is at most
+// eps (30 ms) and the text is the same or one contains the other; otherwise both stay. Never merged for starting close.
+// Gaps are kept off the 0.03 s line itself (0.003, 0.01, 0.02 inside; 0.05 outside).
+const seam2 = (left, right) => mergePieces([
+  { from: 0, to: 20, words: left, gaps: [] }, { from: 20, to: 40, overlap: 0.3, words: right, gaps: [] }]);
+
+test('seam rule 1: the same word, gap 0.05 s, no shared time: both kept (QQ 6214177816)', () => {
+  const m = seam2([['看', 19.9, 20.0]], [['看', 20.05, 20.24]]);
+  a.deepEqual(m.words, [['看', 19.9, 20.0], ['看', 20.05, 20.24]]);
 });
 
-test('seam, forced cut: the same sound is still kept once inside the tolerances (Rea B1\', the other side)', () => {
-  // the same word, starts 0.1 s apart, only touching: once
-  let m = mergePieces([
-    { from: 0, to: 20, words: [['好', 19.9, 20.0]], gaps: [] },
-    { from: 20, to: 40, overlap: 0.3, words: [['好', 20.0, 20.2], ['吧', 20.2, 20.4]], gaps: [] }]);
+test('seam rule 2: the same word, gap 0.003 s or 0.02 s: once, the longer', () => {
+  let m = seam2([['好', 19.85, 20.0]], [['好', 20.003, 20.2]]);
+  a.deepEqual(m.words, [['好', 20.003, 20.2]]);
+  m = seam2([['好', 19.8, 19.98]], [['好', 20.0, 20.25], ['吧', 20.25, 20.4]]);
   a.equal(texts(m), '好 吧');
-  // one syllable heard as two different words, starts 0.05 s apart: once, the longer
-  m = mergePieces([
-    { from: 0, to: 20, words: [['是', 19.95, 20.1]], gaps: [] },
-    { from: 20, to: 40, overlap: 0.3, words: [['事', 20.0, 20.22], ['吧', 20.22, 20.4]], gaps: [] }]);
-  a.equal(texts(m), '事 吧');
-  // the same word, starts 0.28 s apart (inside the 0.3 s overlap) and touching: once; 0.32 s apart: two
-  m = mergePieces([
-    { from: 0, to: 20, words: [['好', 19.72, 20.0]], gaps: [] },
-    { from: 20, to: 40, overlap: 0.3, words: [['好', 20.0, 20.2]], gaps: [] }]);
-  a.equal(texts(m), '好');
-  m = mergePieces([
-    { from: 0, to: 20, words: [['好', 19.68, 19.98]], gaps: [] },
-    { from: 20, to: 40, overlap: 0.3, words: [['好', 20.0, 20.2]], gaps: [] }]);
+  a.deepEqual(m.words[0], ['好', 20.0, 20.25], 'gap 0.02 s: the longer (0.25 s) kept');
+});
+
+test('seam rule 3: two different words, gap 0 (only touching): both kept (Rea B1\')', () => {
+  // Rea and Cindy on 4146f524: 「我」 19.85-20.0 then 「们」 20.0-20.15 lost 「们」
+  let m = seam2([['我', 19.85, 20.0]], [['们', 20.0, 20.15], ['好', 20.15, 20.4]]);
+  a.equal(texts(m), '我 们 好');
+  ordered(m);
+  m = seam2([['就', 19.9, 20.02]], [['是', 20.02, 20.2]]);
+  a.equal(texts(m), '就 是');
+});
+
+test('seam rule 4: two different words, gap 0.01 s or 0.02 s: both kept (Cindy on 39096b2f)', () => {
+  let m = seam2([['字', 19.9, 19.95]], [['们', 19.96, 20.2]]);
+  a.deepEqual(m.words, [['字', 19.9, 19.95], ['们', 19.96, 20.2]]);
+  m = seam2([['字', 19.9, 19.95]], [['们', 19.97, 20.2]]);
+  a.equal(texts(m), '字 们');
+});
+
+test('seam rule 5: the same word, times overlapping: once, the longer', () => {
+  let m = seam2([['好', 19.8, 20.1]], [['好', 19.95, 20.3], ['吗', 20.3, 20.5]]);
+  a.equal(texts(m), '好 吗');
+  a.deepEqual(m.words[0], ['好', 19.95, 20.3], 'the later one is longer (0.35 s against 0.3 s)');
+  m = seam2([['好', 19.8, 20.12]], [['好', 19.95, 20.2]]);
+  a.deepEqual(m.words, [['好', 19.8, 20.12]], 'the earlier one is longer (0.32 s against 0.25 s)');
+});
+
+test('seam, cut in a quiet: the same word only touching is two words, nothing was decoded twice', () => {
+  const m = mergePieces([
+    { from: 0, to: 20, words: [['好', 19.8, 20.0]], gaps: [] },
+    { from: 20, to: 40, overlap: 0, words: [['好', 20.0, 20.2]], gaps: [] }]);
   a.equal(texts(m), '好 好');
 });
 
