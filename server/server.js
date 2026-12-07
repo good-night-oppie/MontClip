@@ -1513,7 +1513,7 @@ async function handleRequest(req, res) {
       const project = projects.peekActive();
       const current = readCurrent();
       if (!project || args.projectId !== project) {
-        sendJSON(res, 409, failure(current, "PROJECT_CHANGED", "Read the active project before retrying"));
+        sendJSON(res, 409, sanitizeHttp(failure(current, "PROJECT_CHANGED", "Read the active project before retrying")));
         return;
       }
       const actions = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
