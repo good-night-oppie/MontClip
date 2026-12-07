@@ -851,14 +851,19 @@ cut in the longest pause (about 0.2 s or more) 12 to 20 s into the piece
 read 0.3 s past the cut, so a piece is decoded for at most 20.6 s; at the seam a
 word heard on both sides is kept once, and a word only one side heard is kept; but
 two separate words there become one word if their times overlap, or if they are at
-most 30 ms apart and one's text is the same as or contains the other's: it takes the
-text of the one that lasts longer (the earlier one's if they last as long) and runs
-from the earlier start to the later end, except that when the later word starts no
-later than the word before the earlier one, it keeps the earlier one's text and
-start. At a seam cut in a pause no words are merged, so a word there may appear
-twice. Speech that never pauses for 55 s is also cut there by the VAD itself, with
-no overlap. Every word keeps its time in the file. A transcript made before stays as
-it was until the file is transcribed again (`again:true`).
+most 30 ms apart and one's text is the same as or contains the other's. The merged
+word runs from the earlier start to the later end and keeps the fuller text, not the
+text of whichever lasts longer: the one whose text contains the other's, otherwise
+the one with more characters, otherwise the one that lasts longer, otherwise the
+earlier one. The exception: when the later word starts no later than the word before
+the earlier one, the merged word keeps the earlier one's text and start. Keeping the
+fuller text leans toward extra characters that may not have been said (「好」 on the
+left and 「好的」 on the right become 「好的」); it is chosen because the other way is sure
+to drop a character, and what decides which text is right is the S3 listening
+comparison. At a seam cut in a pause no words are merged, so a word there may appear
+twice. Speech that never pauses for 55 s is also cut there by the VAD itself, with no
+overlap. Every word keeps its time in the file. A transcript made before stays as it
+was until the file is transcribed again (`again:true`).
 
 The model hears Mandarin, with English words mixed in. Chinese words are single
 characters and read without spaces (`MontClipTranscribe.join`); English words keep
