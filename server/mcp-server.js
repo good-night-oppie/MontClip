@@ -472,7 +472,7 @@ async function silenceTool(args) {
   const rampedN = enabled.length - live.length;
   if (!live.length) throw new Error("those clips have a speed ramp (speed keyframes) — silence removal works on clips at a steady speed");
   const heard = new Set();
-  const sound = await voiceRegions(doc, live.flat(), opts.threshold, S.MIN_SOUND, heard, { analysis: true });
+  const sound = await voiceRegions(doc, live.flat(), opts.threshold, S.MIN_SOUND, heard);
   // only time that was actually listened to can be silent: a clip with no audio stream is left alone
   const usable = live.filter((g) => g.every((x) => heard.has(x.id)));
   if (!usable.length) throw new Error("those clips have no audio stream — nothing to listen to");
@@ -545,26 +545,44 @@ async function songsTool(args) {
   revisionState.value = proj.revision;
   return lines.join("\n") + `\nKept in the project as project.songs (revision ${proj.revision}); times are seconds of each file.`;
 }
-/* montclip_beats: beats.js on the music clip's sound, then its ops (markers, snap, retime). */
+/* montclip_beats: beats.js on the music clip's sound, then its ops (markers, snap, retime), or pictures laid out on the
+   beat (images). A beat list found earlier can stand in for the listening (beats). */
 const BEATS_MAX_SECS = 20 * 60;
 async function beatsTool(args) {
   const Bt = require("../beats.js");
   const doc = readProject();
   const readRev = doc.revision || 0;
-  const clip = doc.clips.find((c) => c.id === String(args.clipId || ""));
-  if (!clip) throw new Error("`clipId` must name the music clip on the timeline (montclip_get_project {compact:true} lists them)");
-  if (clip.kind !== "audio" && clip.kind !== "video") throw new Error(`clip ${clip.id} is ${clip.kind} — no sound to find a beat in`);
-  if (Bt.ramped(clip)) throw new Error(`clip ${clip.id} has a speed ramp — beats follow music playing at a steady speed`);
-  const sp = Math.min(8, Math.max(0.1, +clip.props?.speed || 1));
-  if (clip.duration * sp > BEATS_MAX_SECS) throw new Error(`clip ${clip.id} is longer than ${BEATS_MAX_SECS / 60} minutes of music — split it, or find the beat on a part of it`);
-  const parts = [];
-  const nCh = await streamClipAudio(doc, clip, () => true, (chs) => parts.push(Bt.mono(chs)), { analysis: true });
-  if (!nCh) throw new Error(`clip ${clip.id} has no audio stream — nothing to listen to`);
-  const len = parts.reduce((n, p) => n + p.length, 0), all = new Float32Array(len);
-  let at = 0;
-  for (const p of parts) { all.set(p, at); at += p.length; }
-  const a = Bt.analyze(Bt.resample(all, NORM_SR));
-  const src0 = clip.in || 0;
+  if (args.images != null) {
+    if (args.markers || args.snap || args.retime) throw new Error("`images` lays pictures out on the beat — markers, snap and retime are a separate edit; ask for one or the other");
+    const im = args.images;
+    if (typeof im !== "object" || Array.isArray(im)) throw new Error("`images` must be {mediaIds:[…], track?, every?, from?, minDur?, maxDur?}");
+    const given = givenBeats(args);
+    let grid = given;
+    if (!grid) {
+      const listened = await listenForBeats(doc, args);
+      // a.beats are seconds from the clip's own in point: the grid's from/to are file seconds, so they get src0 too
+      // (the same map the report path does at `const abs`, #425)
+      grid = Bt.toTimeline(Bt.grid(listened.a.beats.map((t) => t + listened.src0), listened.a.bpm, listened.src0, listened.src1), listened.clip);
+    }
+    if (!grid.length) throw new Error("no steady beat to lay pictures out on — listen to music with a clear rhythm, or pass a `beats` list");
+    const p = Bt.imagePlan(doc, grid, im.mediaIds, { track: im.track, every: im.every, from: im.from, minDur: im.minDur, maxDur: im.maxDur });
+    const proj = readProject();
+    if ((proj.revision || 0) !== readRev)
+      throw new Error(`the project changed while working (revision ${readRev} → ${proj.revision}) — nothing changed; run montclip_beats again`);
+    ProjectOps.applyPatch(proj, p.ops, { savedItems });
+    const diskRev = readProject().revision || 0;   // a failed read stops it: never write over what we can't see
+    if (diskRev !== readRev) throw new Error(`the project changed meanwhile (revision ${readRev} → ${diskRev}) — nothing changed; run montclip_beats again`);
+    proj.revision = readRev + 1;
+    writeProject(proj);
+    revisionState.value = proj.revision;
+    return `Laid ${p.placed.length} picture${p.placed.length === 1 ? "" : "s"} on ${p.track} to the beat, ${p.every} beat${p.every === 1 ? "" : "s"} each, ` +
+      `from ${fmtSeconds(p.placed[0].start)} to ${fmtSeconds(p.placed[0].start + p.span)} (${p.span.toFixed(3)} s, back to back, nothing doubled or left out): ` +
+      p.placed.map((q, i) => `${i + 1}. ${q.mediaId} ${fmtSeconds(q.start)}→${fmtSeconds(q.start + q.duration)}`).join(" · ") +
+      `${p.placed.some((q) => q.beats !== p.every) ? " (a picture that had too short a beat took the next one too)" : ""}` +
+      ` (revision ${proj.revision}; one undo step, UI hot-reloaded.)`;
+  }
+  const listened = await listenForBeats(doc, args);
+  const clip = listened.clip, src0 = listened.src0, a = listened.a;
   const abs = { beats: a.beats.map((t) => t + src0), bpm: a.bpm, drop: a.drop != null ? a.drop + src0 : null };
   const acts = { markers: args.markers === true, snap: args.snap || false, retime: args.retime || false, every: args.every, force: args.force === true };
   const r = Bt.plan(doc, clip, abs, acts);
@@ -586,6 +604,34 @@ async function beatsTool(args) {
   return Bt.describe(r, { applied: true }) + ` (revision ${proj.revision}; UI hot-reloaded.)` +
     (acts.snap || acts.retime ? verWarn || " The project as it was is kept as a version (montclip_versions; restore undoes it)." : "");
 }
+/** A beat list already found (`beats`, timeline seconds) instead of listening: sorted, or null when none was given. */
+function givenBeats(args) {
+  if (args.beats == null) return null;
+  if (!Array.isArray(args.beats) || args.beats.length < 2) throw new Error("`beats` must list at least two beat times in seconds (timeline seconds)");
+  const list = args.beats.map((t) => Number(t));
+  if (list.some((t) => !Number.isFinite(t) || t < 0)) throw new Error("`beats` must be times in seconds from the start of the timeline");
+  return list.sort((x, y) => x - y);
+}
+/** The music clip's beat: {clip, src0, src1, a} — ffmpeg decodes the clip's own sound (beats.js), as the Inspector does. */
+async function listenForBeats(doc, args) {
+  const Bt = require("../beats.js");
+  const clip = doc.clips.find((c) => c.id === String(args.clipId || ""));
+  if (!clip) throw new Error("`clipId` must name the music clip on the timeline (montclip_get_project {compact:true} lists them) — or pass `beats`, a beat list already found");
+  if (clip.kind !== "audio" && clip.kind !== "video") throw new Error(`clip ${clip.id} is ${clip.kind} — no sound to find a beat in`);
+  if (Bt.ramped(clip)) throw new Error(`clip ${clip.id} has a speed ramp — beats follow music playing at a steady speed`);
+  const sp = Math.min(8, Math.max(0.1, +clip.props?.speed || 1));
+  if (clip.duration * sp > BEATS_MAX_SECS) throw new Error(`clip ${clip.id} is longer than ${BEATS_MAX_SECS / 60} minutes of music — split it, or find the beat on a part of it`);
+  const parts = [];
+  const nCh = await streamClipAudio(doc, clip, () => true, (chs) => parts.push(Bt.mono(chs)));
+  if (!nCh) throw new Error(`clip ${clip.id} has no audio stream — nothing to listen to`);
+  const len = parts.reduce((n, p) => n + p.length, 0), all = new Float32Array(len);
+  let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.length; }
+  const a = Bt.analyze(Bt.resample(all, NORM_SR));
+  const src0 = clip.in || 0;
+  return { clip, src0, src1: src0 + clip.duration * sp, a };
+}
+function fmtSeconds(s) { return `${Math.floor(s / 60)}:${(s % 60).toFixed(3).padStart(6, "0")}`; }
 /* montclip_reframe: a new sequence on the canvas asked for (or the open one), then reframe.js on frames
    ffmpeg samples from each full-frame shot's window. */
 const REFRAME_MAX_SECS = 15 * 60;
