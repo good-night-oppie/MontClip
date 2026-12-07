@@ -49,8 +49,12 @@
     return Object.assign(new Error(msg), { status: 409, code: "STALE_PLAN", userMessage: msg, messages: STALE_PLAN_MESSAGES });
   }
   const randomId = () => Math.random().toString(36).slice(2, 9);
-  function checkTransactionForce(request) {
-    if (request?.force === true)
+  function checkTransactionForce(request, ctx) {
+    if (request?.confirmed !== undefined)
+      throw Object.assign(new Error("force requires runtime approval"), { code: "APPROVAL_REQUIRED" });
+    if ((request?.approval !== undefined || request?.approvalTicket !== undefined) && !ctx?.runtimeApproved)
+      throw Object.assign(new Error("force requires runtime approval"), { code: "APPROVAL_REQUIRED" });
+    if (request?.force === true && !ctx?.runtimeApproved)
       throw Object.assign(new Error("force requires runtime approval"), { code: "APPROVAL_REQUIRED" });
   }
   const lockedError = message => Object.assign(new Error(message), { code: "LOCKED" });
@@ -89,7 +93,8 @@
   const relinkedDocs = new WeakSet();
   function timelineEdit(proj, op, refuseLocked, lockReason, ctx) {
     const name = op.op;
-    const E = EditOps.forDoc(proj, { tracks: op.tracks, force: op.force === true, uid: ctx?.uid || randomId });
+    const forceEdit = ctx?.transaction ? Boolean(ctx.runtimeApproved && (ctx.requestForce === true || op.force === true)) : op.force === true;
+    const E = EditOps.forDoc(proj, { tracks: op.tracks, force: forceEdit, uid: ctx?.uid || randomId });
     // Links are rebuilt from timing on every editor load; do the same once per
     // patch so clips an agent added (without linkGroup) ride along with their stems.
     if (!relinkedDocs.has(proj)) { E.relinkClips(); relinkedDocs.add(proj); }
@@ -257,9 +262,14 @@
       }
       return null;
     };
+    const isForced = (op) => Boolean(ctx?.requestForce === true || (op && op.force === true));
     const refuseLocked = (opName, reason, op) => {
-      if (reason && ctx?.transaction) throw lockedError(opName + ": " + reason + "; runtime approval required");
-      if (reason && (!op || op.force !== true))
+      if (!reason) return;
+      if (ctx?.transaction) {
+        if (ctx.runtimeApproved && isForced(op)) return;
+        throw lockedError(opName + ": " + reason + "; runtime approval required");
+      }
+      if (!op || op.force !== true)
         throw lockedError(`${opName}: ${reason} — the user locked it. Leave it alone, or pass force:true if they asked you to change it`);
     };
     /* The effect chain an op names: a clip (and its linked stems), an
@@ -422,12 +432,12 @@
     };
     const applyOps = (opList) => { for (const op of opList) {
       if (opList === ops) ctx?.beforeOp?.(op);
-      if (ctx?.transaction) checkTransactionForce(op);
+      if (ctx?.transaction) checkTransactionForce(op, ctx);
       switch (op.op) {
         case "replaceCaptions": {
           if (!Array.isArray(op.captions)) throw new Error("replaceCaptions requires a captions array");
           const previous = proj.clips.filter(Captions.isCaption);
-          for (const c of previous) refuseLocked("replaceCaptions", lockReason(c), {});
+          for (const c of previous) refuseLocked("replaceCaptions", lockReason(c), ctx?.transaction ? op : {});
           const lanes = proj.tracks?.length ? proj.tracks : DEFAULT_TRACKS;
           const tracks = new Set([...lanes.filter(t => t.kind === "video").map(t => t.id),
             ...proj.clips.map(c => c.track).filter(t => /^V\d+$/.test(t))]);
@@ -453,7 +463,7 @@
           if (!track || !Array.isArray(op.clips)) throw new Error("replaceTrack requires a project track and clips array");
           refuseLocked("replaceTrack", protectedTrackWhy(track.id), op);
           const previous = proj.clips.filter(c => c.track === track.id);
-          for (const c of previous) refuseLocked("replaceTrack", lockReason(c), {});
+          for (const c of previous) refuseLocked("replaceTrack", lockReason(c), ctx?.transaction ? op : {});
           for (const c of op.clips) {
             if (!c || typeof c.id !== "string" || !c.id || c.track !== track.id ||
                 !Number.isFinite(c.start) || c.start < 0 || !Number.isFinite(c.duration) || c.duration <= 0)
@@ -501,7 +511,7 @@
           const c = proj.clips.find((x) => x.id === op.id);
           if (!c) throw new Error("updateClip: no clip " + op.id);
           if (ctx?.transaction) {
-            refuseLocked("updateClip", lockReason(c), {});
+            refuseLocked("updateClip", lockReason(c), op);
             if (!op.set || typeof op.set !== "object" || Array.isArray(op.set)) throw new Error("updateClip needs set");
             const fields = ["kind", "mediaId", "track", "start", "duration", "in", "props", "keyframes", "grade",
               "compId", "parent", "transitionIn", "transitionOut", "locked", "disabled", "name", "linkGroup", "unlinked", "fx", "fxKeys", "words", "text"];
@@ -1325,9 +1335,9 @@
         case "setProject": {
           const allowed =["name", "width", "height", "fps", "background", "markers", "disabledTracks", "lockedTracks", "hiddenTracks", "untargetedTracks", "exportFrame", "encodeProfile", "delivery", "outputs", "master", "inPoint", "outPoint", "monoPanReviewed"];
           for (const [k, v] of Object.entries(op.set || {})) {
-            if (ctx?.transaction && k === "lockedTracks" && [...lockedTracks()].some(id => !Array.isArray(v) || !v.includes(id)))
+            if (ctx?.transaction && k === "lockedTracks" && [...lockedTracks()].some(id => !Array.isArray(v) || !v.includes(id)) && !(ctx.runtimeApproved && isForced(op)))
               throw lockedError("Removing locked tracks requires runtime approval");
-            if (ctx?.transaction && k === "hiddenTracks" && [...hiddenTracks()].some(id => !Array.isArray(v) || !v.includes(id)))
+            if (ctx?.transaction && k === "hiddenTracks" && [...hiddenTracks()].some(id => !Array.isArray(v) || !v.includes(id)) && !(ctx.runtimeApproved && isForced(op)))
               throw lockedError("Removing protected hidden tracks requires runtime approval");
             if ((k === "lockedTracks" || k === "hiddenTracks") && v != null && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
               throw new Error(`setProject: ${k} must be an array of track ids (or null)`);

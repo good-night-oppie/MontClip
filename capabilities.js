@@ -145,6 +145,10 @@
   /* Steps the streamer confirms every time, in every mode — Yolo and 自动 too, never 「都批准」 (Deja, 2026-11-05): the
      assistant's reframe makes a new sequence and switches to it, and it reads the footage frame by frame. */
   const CONFIRM_EVERY_TIME = Object.freeze(["reframe"]);
-  const confirmEveryTime = (name) => CONFIRM_EVERY_TIME.includes(name);
+  const hasControlledPatchFlag = (ops) => Array.isArray(ops) && ops.some((o) =>
+    !!o && typeof o === "object" && (o.force === true || o.confirmed !== undefined || o.approval !== undefined || o.approvalTicket !== undefined || hasControlledPatchFlag(o.ops)));
+  const confirmEveryTime = (name, args) => CONFIRM_EVERY_TIME.includes(name) ||
+    (name === "montclip_patch_project" && !!args && typeof args === "object" && !Array.isArray(args) &&
+      (args.force === true || args.confirmed !== undefined || args.approval !== undefined || args.approvalTicket !== undefined || hasControlledPatchFlag(args.ops)));
   return Object.freeze({ RISKS, BLOCKED, CONFIRM_EVERY_TIME, confirmEveryTime, FACTS: freeze(FACTS), get, riskOf, list, label, limits });
 });

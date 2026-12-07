@@ -2352,6 +2352,13 @@ function listenSSE() {
   es.addEventListener("transcript", (e) => onTranscriptEvent(e.data));
   es.addEventListener("asr", (e) => onAsrEvent(e.data));
   es.addEventListener("ui-command", (e) => onUiCommand(e.data));
+  es.addEventListener("ui-channel", (e) => {
+    try { runtime.uiChannelToken = JSON.parse(e.data).uiChannelToken || null; } catch { }
+  });
+  es.addEventListener("approval-required", (e) => {
+    try { showRuntimeApprovalCard(JSON.parse(e.data)); } catch { }
+  });
+  es.addEventListener("approval-settled", () => { closeRuntimeApprovalCard(); });
   // embedded in Cindy: this stream's own id, bound to the task by its one-time ticket (host-embed.js, MontClip-Cindy#18)
   es.addEventListener("conn", (e) => {
     try { runtime.sseConn = JSON.parse(e.data).conn; } catch { return; }
@@ -26027,6 +26034,93 @@ function agentReframeProgress(text){
  el.querySelector('[data-rf-progress]').textContent=text;
 }
 function agentReframeDone(){if(agentReframeRun.el){agentReframeRun.el.remove();agentReframeRun.el=null;}}
+let runtimeApprovalEl=null,runtimeApprovalSeq=0;
+function closeRuntimeApprovalCard(){
+ if(runtimeApprovalEl){
+  try{if(runtimeApprovalEl.open)runtimeApprovalEl.close();}catch{}
+  runtimeApprovalEl.remove();runtimeApprovalEl=null;
+ }
+}
+function showRuntimeApprovalCard(info){
+ if(EXPORT_WORKER||!info||typeof info.targetDigest!=='string'||!info.card)return;
+ closeRuntimeApprovalCard();
+ const lang=mcView.get().language==='en'?'en':'zh-CN';
+ const card=info.card[lang]||info.card['zh-CN'];
+ if(!card)return;
+ const shownAt=Date.now();
+ const ttlMs=typeof info.expiresInMs==='number'&&info.expiresInMs>0?info.expiresInMs:120000;
+ const dlg=document.createElement('dialog');
+ dlg.className='agent-approval runtime-batch-approval';
+ dlg.setAttribute('data-runtime-approval','');
+ const titleId='rtApTitle_'+(++runtimeApprovalSeq);
+ dlg.setAttribute('aria-labelledby',titleId);
+ dlg.setAttribute('aria-modal','true');
+ const h3=document.createElement('h3');h3.id=titleId;h3.textContent=card.title||'';dlg.append(h3);
+ const rows=[
+  [card.summary,false],
+  [card.scopeLine,false],
+  [card.undoLine,false],
+  [card.denyLine,true],
+  [card.restartLine,true],
+ ];
+ for(const [line,dim] of rows){
+  if(!line)continue;
+  const p=document.createElement('p');
+  if(dim)p.className='rt-ap-foot';
+  p.textContent=line;dlg.append(p);
+ }
+ const statusEl=document.createElement('p');
+ statusEl.className='rt-ap-status hidden';
+ statusEl.setAttribute('role','status');
+ statusEl.setAttribute('aria-live','polite');
+ dlg.append(statusEl);
+ const row=document.createElement('div');row.className='tr-row';
+ const denyBtn=document.createElement('button');denyBtn.type='button';denyBtn.className='btn';denyBtn.textContent=card.denyLabel||uiText('own.ap-deny');
+ const okBtn=document.createElement('button');okBtn.type='button';okBtn.className='btn primary';okBtn.textContent=card.approveLabel||uiText('own.ap-once');
+ let deciding=false;
+ const sendDecision=async(decision)=>{
+  if(deciding)return;
+  deciding=true;
+  denyBtn.disabled=true;okBtn.disabled=true;
+  if(decision==='approve'&&Date.now()-shownAt>=ttlMs){
+   closeRuntimeApprovalCard();
+   toast(uiText('own.rt-ap-expired'));
+   return;
+  }
+  if(decision==='approve'){
+   okBtn.textContent=uiText('own.rt-ap-applying');
+   statusEl.textContent=uiText('own.rt-ap-applying-note');
+   statusEl.classList.remove('hidden');
+   dlg.setAttribute('aria-busy','true');
+  }
+  try{
+   const headers={'Content-Type':'application/json'};
+   if(runtime.uiChannelToken)headers['X-MontClip-Ui-Channel']=runtime.uiChannelToken;
+   const r=await fetch('/api/approval',{method:'POST',headers,body:JSON.stringify({
+    targetDigest:info.targetDigest,
+    projectId:info.projectId,
+    sequenceId:info.sequenceId,
+    baseRevision:info.baseRevision,
+    ...(info.turnId?{turnId:info.turnId}:{}),
+    decision,
+   })});
+   closeRuntimeApprovalCard();
+   if(!r.ok){
+    toast(uiText(r.status===409?'own.rt-ap-stale':'own.rt-ap-failed'));
+    return;
+   }
+   toast(uiText(decision==='approve'?'own.rt-ap-approved':'own.rt-ap-denied'));
+  }catch{closeRuntimeApprovalCard();toast(uiText('own.rt-ap-failed'));}
+ };
+ denyBtn.addEventListener('click',()=>void sendDecision('deny'));
+ okBtn.addEventListener('click',()=>void sendDecision('approve'));
+ dlg.addEventListener('cancel',(e)=>{e.preventDefault();void sendDecision('deny');});
+ row.append(denyBtn,okBtn);dlg.append(row);
+ document.body.append(dlg);
+ if(typeof dlg.showModal==='function')dlg.showModal();else dlg.show();
+ denyBtn.focus();
+ runtimeApprovalEl=dlg;
+}
 /** Read the footage, then make and open the copy. → {ok:true, sequence, name} | {ok:false, code}. */
 async function runAgentReframe(aspect,{eventId=null,token=null}={}){
  if(state.exporting||state.gesture||reframeRun.busy||agentReframeRun.busy)return {ok:false,code:'BUSY'};

@@ -34,14 +34,18 @@ function needsBaseRevision(project) {
     || project.comps?.some(comp => comp.clips?.length));
 }
 
-function failure(current, code, message, failedOpIndex = null, lang = null) {
+function failure(current, code, message, failedOpIndex = null, lang = null, extra = null) {
   return require("./tool-error").toolError({ ok: false, code, message, currentRevision: current.revision ?? 0,
     ...(code === "CONFLICT" ? { userMessage: stalePlanMessage(lang), messages: STALE_PLAN_MESSAGES } : {}),
+    ...(extra || {}),
     failedOpIndex, snapshot: (current.clips || []).map(({ id, track, start, duration }) => ({ id, track, start, duration })),
     recovery: "Read the current timeline, adjust the operations, then preview again." });
 }
 
 function evaluatePatch(current, args, context) {
+  const RuntimeApproval = require("./runtime-approval");
+  const grant = args && typeof args === "object" ? args[RuntimeApproval.APPROVAL_GRANT] : null;
+  const runtimeApproved = Boolean((context && context.runtimeApproved === true) || (grant && grant.approved === true));
   const revision = current.revision ?? 0;
   let failedOpIndex = null;
   let code = "INVALID_BASE_REVISION";
@@ -57,7 +61,9 @@ function evaluatePatch(current, args, context) {
     }
     code = "INVALID_PATCH";
     if (!Array.isArray(args.ops) || !args.ops.length) throw new Error("ops must be a non-empty array");
-    checkTransactionForce(args);
+    if (args.turnId != null && (typeof args.turnId !== "string" || !RuntimeApproval.TURN_ID_RE.test(args.turnId)))
+      throw new Error("turnId must be 1–128 letters, digits, _, ., : or -");
+    checkTransactionForce(args, { runtimeApproved });
     if (Object.hasOwn(args, "dryRun") && typeof args.dryRun !== "boolean") throw new Error("dryRun must be boolean");
     if (args.batchId != null && (typeof args.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(args.batchId)))
       throw new Error("batchId must be 1–128 letters, digits, _, ., : or -");
@@ -66,7 +72,7 @@ function evaluatePatch(current, args, context) {
     const ops = structuredClone(args.ops);
     const seed = require("node:crypto").createHash("sha256").update(JSON.stringify([args.projectId, revision, ops])).digest("hex").slice(0, 12);
     let sequence = 0;
-    const { notes, toSave } = applyPatch(document, ops, { ...context, transaction: true,
+    const { notes, toSave } = applyPatch(document, ops, { ...context, runtimeApproved, requestForce: args?.force === true, transaction: true,
       uid: () => seed + (++sequence).toString(36),
       beforeOp(op) {
         failedOpIndex = ops.indexOf(op);
@@ -80,7 +86,15 @@ function evaluatePatch(current, args, context) {
   } catch (error) {
     if (error.code === "APPROVAL_REQUIRED" || error.code === "LOCKED" || error.code === "INVALID_BASE_REVISION") code = error.code;
     else if (/no clip/.test(error.message)) code = "ELEMENT_NOT_FOUND";
-    return failure(current, code, error.message, failedOpIndex, args?.language || args?.lang);
+    const lang = args?.language || args?.lang;
+    const extra = code === "APPROVAL_REQUIRED"
+      ? RuntimeApproval.buildApprovalFailureFields(current, args, {
+          projectId: args?.projectId || "default",
+          lang,
+          targetSpec: grant?.targetSpec || context?.targetSpec || null,
+        })
+      : null;
+    return failure(current, code, error.message, failedOpIndex, lang, extra);
   }
 }
 

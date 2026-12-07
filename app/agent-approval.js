@@ -8,9 +8,9 @@
    Inside another app (?host=cindy, host-embed.js) the pane is hidden, so no card could be seen (QQ on #219): ask() is
    「不同意」 at once, with code HOST_EMBEDDED — no card, nothing waits, nothing runs. */
 (function (root, factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory();
-  else root.MontClipApproval = factory();
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  if (typeof module === "object" && module.exports) module.exports = factory(require("../agent-policy"));
+  else root.MontClipApproval = factory(root.MontClipPolicy);
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Policy) {
   "use strict";
   const ORDER = ["once", "session", "deny"];
   const HOST_EMBEDDED = "HOST_EMBEDDED";
@@ -70,5 +70,5 @@
       },
     };
   }
-  return Object.freeze({ create, ORDER, HOST_EMBEDDED });
+  return Object.freeze({ create, ORDER, HOST_EMBEDDED, RESTART_NOTE: Policy.RESTART_NOTE, describeBatch: Policy.describeBatch });
 });
