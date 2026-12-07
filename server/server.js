@@ -16,15 +16,7 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 "use strict";
 const POST_PATCH_OPS = Object.freeze([
-  "addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions",
-  "duplicateToOverlay", "split", "rippleDelete", "closeGap", "lift", "extract",
-  "rippleTrim", "roll", "slip", "slide", "insert", "overwrite", "crossfade",
-  "addMedia", "updateMedia", "removeMedia", "relinkMedia", "replaceMedia", "setAudioTrack", "setSongs",
-  "setCollection", "removeCollection", "setProject", "setTrack", "removeTrack", "setBus", "removeBus",
-  "setFx", "setFxKeys", "setGrade", "setGradeLayer", "setMask", "removeMask", "setMaskKeys", "setMatte",
-  "setShape", "removeShape", "setParent", "setMotionPath", "setTextPath",
-  "addComp", "updateComp", "removeComp", "precompose", "inComp", "applyPreset", "addTemplate", "setTemplate",
-  "addSequence", "openSequence", "updateSequence", "removeSequence", "inSequence",
+  "addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions", "duplicateToOverlay",
 ]);
 const PUT_PATCH_OPS = Object.freeze([
   "addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions",
