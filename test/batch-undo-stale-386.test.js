@@ -41,8 +41,8 @@ function seedRichProject() {
     clips: [
       { id: "c_vid", mediaId: "m_vid", kind: "video", track: "V1", start: 0, in: 0, duration: 12, linkGroup: "lg_1", props: { scale: 1, x: 0, y: 0 } },
       { id: "c_aud", mediaId: "m_vid", kind: "audio", track: "A1", start: 0, in: 0, duration: 12, linkGroup: "lg_1", props: { volume: 1 } },
-      { id: "c_sub1", kind: "text", track: "V2", start: 0.5, in: 0, duration: 3, props: { text: "大家好欢迎来到直播间", fontSize: 54, color: "#ffffff", captionSource: { kind: "caption", sourceCaptionId: "s1" } } },
-      { id: "c_sub2", kind: "text", track: "V2", start: 4.5, in: 0, duration: 3.5, props: { text: "这一把直接冲高地", fontSize: 54, color: "#ffffff", captionSource: { kind: "caption", sourceCaptionId: "s2" } } },
+      { id: "c_sub1", kind: "text", track: "V2", start: 0.5, in: 0, duration: 3, props: { text: "大家好欢迎来到直播间", fontSize: 54, color: "#ffffff", caption: true, captionSource: { kind: "caption", sourceCaptionId: "s1" } } },
+      { id: "c_sub2", kind: "text", track: "V2", start: 4.5, in: 0, duration: 3.5, props: { text: "这一把直接冲高地", fontSize: 54, color: "#ffffff", caption: true, captionSource: { kind: "caption", sourceCaptionId: "s2" } } },
       { id: "c_wrap", kind: "text", track: "V3", start: 0, in: 0, duration: 12, props: { text: "主播日常切片", fontSize: 40, color: "#ffd166" } },
       { id: "c_bgm", mediaId: "m_bgm", kind: "audio", track: "A2", start: 0, in: 0, duration: 12, props: { volume: 0.6 } },
     ],
@@ -69,9 +69,9 @@ function makeEditorWorld(baseUrl, initialDoc, projectId) {
     undo: [], redo: [], projectId, saveTimer: null, saving: null, saveFailed: false,
     syncSeq: 0, pendingSync: false, audioBufs: new Map(), eventLog: Events.createLog(), compGen: 0,
   };
-  const state = { connected: true, gesture: false, exporting: false, binTab: "project", compCtx: null, dirtyTimeline: false };
+  const state = { connected: true, gesture: false, exporting: false, binTab: "project", compCtx: null, dirtyTimeline: false, disabledTracks: new Set(), lockedTracks: new Set(), untargetedTracks: new Set(), soloId: null, soloRestore: null };
   const toasts = [];
-  let confirmCalls = 0;
+  let confirmCalls = 0, trackUiSyncCalls = 0;
   const applyTracksFromProject = (tracks) => { project.tracks = JSON.parse(JSON.stringify(tracks || [])); };
   const serializeTracks = () => JSON.parse(JSON.stringify(project.tracks || []));
   const applyProject = (d) => {
@@ -88,6 +88,11 @@ function makeEditorWorld(baseUrl, initialDoc, projectId) {
       disabledTracks: JSON.parse(JSON.stringify(d.disabledTracks || [])),
       untargetedTracks: JSON.parse(JSON.stringify(d.untargetedTracks || [])),
     });
+    state.disabledTracks = new Set(project.disabledTracks);
+    state.lockedTracks = new Set(project.lockedTracks);
+    state.untargetedTracks = new Set(project.untargetedTracks);
+    state.soloId = null;
+    state.soloRestore = null;
   };
   const projectJSON = () => JSON.parse(JSON.stringify(project));
   const saveRequests = [];
@@ -106,6 +111,8 @@ function makeEditorWorld(baseUrl, initialDoc, projectId) {
     projectsOpen: () => false, pjLoad() {}, probeMissingMeta: async () => {}, renderProjectGrid() {},
     pj: { verOf: null, verDiff: new Map() }, pjDropDiffs() {},
     applyTracksFromProject, serializeTracks, applyProject, projectJSON,
+    syncAllTrackDisabledUI() { trackUiSyncCalls++; },
+    normalizeDisabledTracks: (arr) => Array.isArray(arr) ? [...new Set(arr.filter((x) => typeof x === "string"))].sort() : [],
     persistUndoSoon() {},
     fetch: async (u, opts) => {
       if (opts && opts.method === "PUT") saveRequests.push({ url: u, headers: opts.headers, body: JSON.parse(opts.body) });
@@ -116,12 +123,13 @@ function makeEditorWorld(baseUrl, initialDoc, projectId) {
   env.scheduleSave = () => { state.dirtyTimeline = true; runtime.saving = fns.saveNow(); };
   const names = Object.keys(env);
   const fns = new Function(...names, `
+    ${slice("function isTrackEnabled(", "const EDIT = MontClipEdit.create(")}
     ${slice("async function saveNow()", "async function flushSaveForClose(")}
     ${slice("function undoSnapshot()", "function defaultTrackFor(")}
     ${slice("async function syncFromServer(", "/** Populate a media entry")}
-    return { undoSnapshot, pushUndo, undo, redo, undoRun, syncFromServer, saveNow, flushSave, withBatchId: typeof withBatchId === "function" ? withBatchId : null };
+    return { undoSnapshot, pushUndo, undo, redo, undoRun, syncFromServer, saveNow, flushSave, isTrackEnabled, isTrackLocked, isTrackTargeted, withBatchId: typeof withBatchId === "function" ? withBatchId : null };
   `)(...names.map((k) => env[k]));
-  return { ...fns, project, runtime, state, toasts, saveRequests, getConfirmCalls: () => confirmCalls };
+  return { ...fns, project, runtime, state, toasts, saveRequests, getConfirmCalls: () => confirmCalls, getTrackUiSyncCalls: () => trackUiSyncCalls };
 }
 
 const comparableState = (p) => ({
@@ -386,4 +394,187 @@ test("V1: in-editor multi-step AI run (actor:'ai', shared runId) coalesces on un
   await w.runtime.saving;
   assert.deepEqual(comparableState(w.project), afterRun);
   assert.equal(w.runtime.undo.length, 1);
+});
+
+function writeMonoWav(filePath, seconds, sampleRate = 8000) {
+  const numSamples = Math.max(1, Math.round(seconds * sampleRate));
+  const buf = Buffer.alloc(44 + numSamples, 128);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + numSamples, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate, 28);
+  buf.writeUInt16LE(1, 32);
+  buf.writeUInt16LE(8, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(numSamples, 40);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, buf);
+}
+
+test("Review #1: HTTP PUT /api/project and MCP replaceMedia probe file duration, trim out-of-bounds clips, and atomically reject missing files", async (t) => {
+  const dir = makeDataDir(t);
+  writeMonoWav(path.join(dir, "media", "long20.wav"), 20);
+  writeMonoWav(path.join(dir, "media", "short5.wav"), 5);
+  const proj = seedRichProject();
+  proj.media.push({ id: "m_voice", name: "long20.wav", kind: "audio", src: "/media/long20.wav", duration: 20 });
+  proj.clips.push({ id: "c_voice_late", mediaId: "m_voice", kind: "audio", track: "A2", start: 2, in: 10, duration: 8, props: { volume: 1 } });
+  writeProject(dir, proj);
+
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(srv.base + "/api/projects");
+  const initRes = await fetch(srv.base + "/api/project");
+  const pid = initRes.headers.get("x-fablecut-project");
+  const rev0 = (await initRes.json()).revision;
+
+  // 1. Missing replacement file in a multi-op HTTP batch -> atomic rejection, zero partial write
+  const rawBefore = fs.readFileSync(path.join(dir, "project.json"));
+  const badRes = await fetch(srv.base + "/api/project", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-FableCut-Project": pid },
+    body: JSON.stringify({
+      baseRevision: rev0,
+      ops: [
+        { op: "updateClip", id: "c_sub1", set: { props: { text: "不应落盘" } } },
+        { op: "replaceMedia", id: "m_voice", src: "/media/missing5.wav" },
+      ],
+    }),
+  });
+  assert.equal(badRes.status, 400);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(dir, "project.json")), rawBefore), 0, "missing file in replaceMedia leaves project.json byte-identical");
+
+  // 2. Valid 5s replacement via HTTP PUT /api/project -> probes 5s duration and trims in=10s clip within 5s
+  const okRes = await fetch(srv.base + "/api/project", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-FableCut-Project": pid },
+    body: JSON.stringify({
+      baseRevision: rev0,
+      ops: [{ op: "replaceMedia", id: "m_voice", src: "/media/short5.wav" }],
+    }),
+  });
+  assert.equal(okRes.status, 200);
+  const afterHttp = readProject(dir);
+  const mAfterHttp = afterHttp.media.find((m) => m.id === "m_voice");
+  const cAfterHttp = afterHttp.clips.find((c) => c.id === "c_voice_late");
+  assert.equal(mAfterHttp.duration, 5, "HTTP replaceMedia updates media duration from probed 5s file");
+  assert.ok(cAfterHttp.in < 5, `clip in (${cAfterHttp.in}) must be trimmed inside 5s file`);
+  assert.ok(cAfterHttp.in + cAfterHttp.duration <= 5.05, `clip end (${cAfterHttp.in + cAfterHttp.duration}) must not run far past 5s file`);
+
+  // 3. Also verify MCP montclip_patch_project replaceMedia probes async probeFile properly
+  writeMonoWav(path.join(dir, "media", "shorter3.wav"), 3);
+  const mcp = await startMcp(t, dir, { MONTCLIP_PORT: String(srv.port) });
+  const mcpRes = await mcp.callTool("montclip_patch_project", {
+    baseRevision: afterHttp.revision,
+    ops: [{ op: "replaceMedia", id: "m_voice", src: "/media/shorter3.wav" }],
+  });
+  assert.ok(!mcpRes.isError, "MCP replaceMedia succeeds");
+  const afterMcp = readProject(dir);
+  assert.equal(afterMcp.media.find((m) => m.id === "m_voice").duration, 3, "MCP replaceMedia updates media duration to 3s");
+  assert.ok(afterMcp.clips.find((c) => c.id === "c_voice_late").in < 3, "MCP replaceMedia trims clip in inside 3s");
+});
+
+test("Review #2: Undo and Redo of disabledTracks / lockedTracks / untargetedTracks rebuild runtime state Sets and UI", async (t) => {
+  const dir = makeDataDir(t);
+  const initial = seedRichProject();
+  delete initial.disabledTracks;
+  delete initial.lockedTracks;
+  delete initial.untargetedTracks;
+  writeProject(dir, initial);
+
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(srv.base + "/api/projects");
+  const initRes = await fetch(srv.base + "/api/project");
+  const pid = initRes.headers.get("x-fablecut-project");
+  const initialDoc = await initRes.json();
+  const w = makeEditorWorld(srv.base, initialDoc, pid);
+
+  assert.equal(w.isTrackEnabled("A1"), true);
+  assert.equal(w.isTrackLocked("V1"), false);
+  assert.equal(w.isTrackTargeted("V2"), true);
+
+  const patchRes = await fetch(srv.base + "/api/project", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-FableCut-Project": pid },
+    body: JSON.stringify({
+      baseRevision: initialDoc.revision,
+      ops: [{ op: "setProject", set: { disabledTracks: ["A1"], lockedTracks: ["V1"], untargetedTracks: ["V2"] } }],
+    }),
+  });
+  assert.equal(patchRes.status, 200);
+  assert.equal(await w.syncFromServer(), true);
+
+  assert.equal(w.isTrackEnabled("A1"), false);
+  assert.equal(w.isTrackLocked("V1"), true);
+  assert.equal(w.isTrackTargeted("V2"), false);
+
+  const uiCallsBeforeUndo = w.getTrackUiSyncCalls();
+  w.undo();
+  await w.runtime.saving;
+  assert.deepEqual(w.project.disabledTracks || [], []);
+  assert.deepEqual(w.project.lockedTracks || [], []);
+  assert.deepEqual(w.project.untargetedTracks || [], []);
+  assert.equal(w.state.disabledTracks.has("A1"), false, "undo clears A1 from state.disabledTracks");
+  assert.equal(w.state.lockedTracks.has("V1"), false, "undo clears V1 from state.lockedTracks");
+  assert.equal(w.state.untargetedTracks.has("V2"), false, "undo clears V2 from state.untargetedTracks");
+  assert.equal(w.isTrackEnabled("A1"), true);
+  assert.equal(w.isTrackLocked("V1"), false);
+  assert.equal(w.isTrackTargeted("V2"), true);
+  assert.ok(w.getTrackUiSyncCalls() > uiCallsBeforeUndo, "undo refreshes track UI");
+
+  const uiCallsBeforeRedo = w.getTrackUiSyncCalls();
+  w.redo();
+  await w.runtime.saving;
+  assert.equal(w.state.disabledTracks.has("A1"), true, "redo restores A1 in state.disabledTracks");
+  assert.equal(w.state.lockedTracks.has("V1"), true, "redo restores V1 in state.lockedTracks");
+  assert.equal(w.state.untargetedTracks.has("V2"), true, "redo restores V2 in state.untargetedTracks");
+  assert.equal(w.isTrackEnabled("A1"), false);
+  assert.equal(w.isTrackLocked("V1"), true);
+  assert.equal(w.isTrackTargeted("V2"), false);
+  assert.ok(w.getTrackUiSyncCalls() > uiCallsBeforeRedo, "redo refreshes track UI");
+});
+
+test("Review #3: lastBatchId only applies to explicit batchId writes and never swallows subsequent independent MCP edits", async (t) => {
+  const dir = makeDataDir(t);
+  writeProject(dir, seedRichProject());
+  const srv = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(srv.base + "/api/projects");
+  const initRes = await fetch(srv.base + "/api/project");
+  const pid = initRes.headers.get("x-fablecut-project");
+  const initialDoc = await initRes.json();
+  const w = makeEditorWorld(srv.base, initialDoc, pid);
+  const mcp = await startMcp(t, dir, { MONTCLIP_PORT: String(srv.port) });
+
+  // 1. Assistant turn_A writes with explicit batchId: "turn_A"
+  const r1 = await mcp.callTool("montclip_patch_project", {
+    baseRevision: initialDoc.revision,
+    batchId: "turn_A",
+    ops: [{ op: "updateClip", id: "c_wrap", set: { props: { text: "助手第一轮改角标" } } }],
+  });
+  assert.ok(!r1.isError);
+  assert.equal(readProject(dir).lastBatchId, "turn_A");
+  assert.equal(await w.syncFromServer(), true);
+  assert.equal(w.runtime.undo.length, 1);
+
+  // 2. Independent MCP call (montclip_captions {remove:true}) runs with NO editor save in between
+  const r2 = await mcp.callTool("montclip_captions", { remove: true });
+  assert.ok(!r2.isError);
+  assert.equal(readProject(dir).lastBatchId, undefined, "non-batch MCP write must clear stale lastBatchId on disk");
+  assert.equal(await w.syncFromServer(), true);
+  assert.equal(w.runtime.undo.length, 2, "independent montclip_captions must NOT coalesce into turn_A");
+
+  // 3. One Undo only restores the removed captions, keeping turn_A intact!
+  w.undo();
+  await w.runtime.saving;
+  assert.equal(w.project.clips.filter((c) => c.props?.captionSource?.kind === "caption").length, 2, "1st undo restores removed captions");
+  assert.equal(w.project.clips.find((c) => c.id === "c_wrap").props.text, "助手第一轮改角标", "1st undo does NOT revert turn_A");
+  assert.equal(readProject(dir).lastBatchId, undefined, "editor save never writes stale lastBatchId");
+
+  // 4. Second Undo reverts turn_A
+  w.undo();
+  await w.runtime.saving;
+  assert.equal(w.project.clips.find((c) => c.id === "c_wrap").props.text, "主播日常切片", "2nd undo reverts turn_A");
 });
