@@ -1516,19 +1516,47 @@ async function handleRequest(req, res) {
         sendJSON(res, 409, sanitizeHttp(failure(current, "PROJECT_CHANGED", "Read the active project before retrying")));
         return;
       }
-      const actions = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
-      const result = evaluatePatch(current, args, { allowedOps: actions });
-      if (!result.ok) { sendJSON(res, 409, result); return; }
-      if (result.toSave.length) throw new Error("Project patches cannot save library items");
-      let revision = result.currentRevision;
-      if (result.changed && !args.dryRun) {
-        result.document.revision = ++revision;
-        require("./project-save").saveProject(PROJECT_FILE, result.document, { guard() {
-          const latest = readCurrent();
-          if (project !== projects.peekActive() || (latest.revision || 0) !== result.currentRevision)
-            throw new Error("CONFLICT: project changed before save");
-          history.beforeAgent("Before agent edits");
-        } });
+      const sequenceId = require("../sequences").activeId(current) || "default";
+      const scope = hasKey && !args.dryRun
+        ? { projectId: project, sequenceId, surface: "http:/api/project/patch", idempotencyKey: args.idempotencyKey }
+        : null;
+      let digestInfo = null;
+      if (scope) {
+        const existing = idempotency.get(scope);
+        const required = existing ? existing.hasBaseRevision : needsBaseRevision(current);
+        try { digestInfo = Idempotency.patchRequestDigest(args, { required }); }
+        catch (err) {
+          const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
+          sendJSON(res, 409, sanitizeHttp(failure(current, c, err.message)));
+          return;
+        }
+        const sKey = Idempotency.scopeKeyOf(scope);
+        const inflight = inFlightPatches.get(sKey);
+        if (inflight) {
+          if (inflight.digest !== digestInfo.digest) {
+            sendJSON(res, 409, sanitizeHttp(failure(current, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters")));
+            return;
+          }
+          const shared = await inflight.promise;
+          if (!shared.ok) {
+            sendJSON(res, shared.status, sanitizeHttp(shared.body));
+            return;
+          }
+          sendJSON(res, 200, sanitizeHttp({ ...shared.body, replayed: true }));
+          return;
+        }
+        if (existing) {
+          if (existing.digest !== digestInfo.digest) {
+            sendJSON(res, 409, sanitizeHttp(failure(current, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters")));
+            return;
+          }
+          if ((current.revision ?? 0) !== existing.committedRevision) {
+            sendJSON(res, 409, sanitizeHttp(failure(current, "CONFLICT", "Project revision advanced past the committed receipt; re-read the timeline before retrying")));
+            return;
+          }
+          sendJSON(res, 200, sanitizeHttp({ ...existing.receipt, replayed: true }));
+          return;
+        }
       }
       sendJSON(res, 200, { ok: true, revision, dryRun: !!args.dryRun, changes: result.changes, notes: result.notes });
     } catch (err) {
