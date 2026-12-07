@@ -1472,7 +1472,11 @@ async function handleRequest(req, res) {
             return;
           }
           const shared = await inflight.promise;
-          sendJSON(res, 200, sanitizeHttp({ ...shared, replayed: true }));
+          if (!shared.ok) {
+            sendJSON(res, shared.status, sanitizeHttp(shared.body));
+            return;
+          }
+          sendJSON(res, 200, sanitizeHttp({ ...shared.body, replayed: true }));
           return;
         }
         if (existing) {
@@ -1529,9 +1533,23 @@ async function handleRequest(req, res) {
         inFlightPatches.set(sKey, { digest: digestInfo.digest, promise: pShare });
         try {
           const out = await execute();
-          if (out.status === 200) settle(out.body);
-          else inFlightPatches.delete(sKey);
-          sendJSON(res, out.status, out.body);
+          const body = sanitizeHttp(out.body);
+          settle({ ok: out.status === 200, status: out.status, body });
+          sendJSON(res, out.status, body);
+        } catch (err) {
+          let errStatus = 400;
+          let errBody = { ok: false, code: "INVALID_PATCH", message: "Unable to apply project patch" };
+          if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
+            errStatus = err.status || 400;
+            errBody = sanitizeHttp({ ok: false, code: err.code, message: err.message });
+          } else if (err && typeof err.message === "string" && err.message.startsWith("CONFLICT:")) {
+            let cur = { revision: 0, clips: [] };
+            try { cur = readCurrent(); } catch {}
+            errStatus = 409;
+            errBody = sanitizeHttp(failure(cur, "CONFLICT", err.message));
+          }
+          settle({ ok: false, status: errStatus, body: errBody });
+          sendJSON(res, errStatus, errBody);
         } finally {
           inFlightPatches.delete(sKey);
         }
@@ -2120,8 +2138,12 @@ async function handleRequest(req, res) {
               const found = prior.find((s) => s && s.index === idx);
               return found && idempotency.verifySegmentFile(EXPORTS_DIR, PREVIEWS_DIR, found);
             });
-            const concatOk = !opts.concat || (existing.receipt?.src && idempotency.verifyArtifactExists(EXPORTS_DIR, PREVIEWS_DIR, existing.receipt.src));
-            if (allVerified && concatOk && existing.receipt) {
+            const concatOk = !opts.concat || (
+              existing.concatArtifact
+                ? idempotency.verifySegmentFile(EXPORTS_DIR, PREVIEWS_DIR, existing.concatArtifact)
+                : (existing.receipt?.src && idempotency.verifyArtifactExists(EXPORTS_DIR, PREVIEWS_DIR, existing.receipt.src))
+            );
+            if (existing.status === "done" && allVerified && concatOk && existing.receipt) {
               const reusedSegments = opts.segments.map((_, idx) => idx);
               sendJSON(res, 200, sanitizeHttp({
                 ...existing.receipt,
@@ -2177,8 +2199,11 @@ async function handleRequest(req, res) {
           delivery = n.spec; notes = n.notes;
         }
         if (sampleNote) notes = [...notes, sampleNote];
-        let revision = null;
-        try { revision = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")).revision ?? null; } catch {}
+        let startRevision = currentRevision;
+        try {
+          const diskRev = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")).revision;
+          if (Number.isFinite(diskRev)) startRevision = diskRev;
+        } catch {}
         checkProject();
 
         if (Array.isArray(localOpts.segments)) {
@@ -2192,7 +2217,7 @@ async function handleRequest(req, res) {
             throw Object.assign(new Error("no editor tab is open — open the editor, or use where:\"headless\""), { code: 409 });
           }
           const existing = scope ? idempotency.get(scope) : null;
-          const prior = existing && (existing.revision === null || existing.revision === revision) && Array.isArray(existing.segments)
+          const prior = existing && (existing.revision === null || existing.revision === startRevision) && Array.isArray(existing.segments)
             ? existing.segments : [];
           const stateSegments = new Array(localOpts.segments.length).fill(null);
           const reusedSegments = [];
@@ -2227,7 +2252,7 @@ async function handleRequest(req, res) {
           segmentedJobs.set(sj.id, sj);
           if (scope) {
             idempotency.saveExport({
-              ...scope, digest, status: "running", jobId: sj.id, revision,
+              ...scope, digest, status: "running", jobId: sj.id, revision: startRevision,
               segments: stateSegments.filter(Boolean), receipt: null,
             });
           }
@@ -2247,7 +2272,7 @@ async function handleRequest(req, res) {
                   delivery: deliveries ? null : delivery,
                   deliveries,
                   where: localOpts.where,
-                  revision,
+                  revision: startRevision,
                 });
                 sj.currentSubJobId = sub.id;
                 sj.via = sub.via;
@@ -2260,19 +2285,31 @@ async function handleRequest(req, res) {
                   sj.updated = Date.now();
                   if (scope) {
                     idempotency.saveExport({
-                      ...scope, digest, status: ended.status, jobId: sj.id, revision,
+                      ...scope, digest, status: ended.status, jobId: sj.id, revision: startRevision,
                       segments: stateSegments.filter(Boolean), receipt: null,
                     });
                   }
                   return;
                 }
                 const artifact = idempotency.inspectSegmentArtifact(EXPORTS_DIR, PREVIEWS_DIR, {
-                  index: idx, start: seg.start, end: seg.end, src: ended.src, elapsedMs: Date.now() - segStarted,
+                  index: idx,
+                  start: seg.start,
+                  end: seg.end,
+                  src: ended.src,
+                  outputs: ended.result && Array.isArray(ended.result.outputs) ? ended.result.outputs : null,
+                  elapsedMs: Date.now() - segStarted,
                 });
                 if (!artifact) {
                   sj.status = "failed";
+                  sj.code = "EXPORT_OUTPUT_MISSING";
                   sj.error = "segment output missing after completion";
                   sj.updated = Date.now();
+                  if (scope) {
+                    idempotency.saveExport({
+                      ...scope, digest, status: "failed", jobId: sj.id, revision: startRevision,
+                      segments: stateSegments.filter(Boolean), receipt: null,
+                    });
+                  }
                   return;
                 }
                 stateSegments[idx] = artifact;
@@ -2281,7 +2318,7 @@ async function handleRequest(req, res) {
                 sj.updated = Date.now();
                 if (scope) {
                   idempotency.saveExport({
-                    ...scope, digest, status: "running", jobId: sj.id, revision,
+                    ...scope, digest, status: "running", jobId: sj.id, revision: startRevision,
                     segments: stateSegments.filter(Boolean), receipt: null,
                   });
                 }
@@ -2290,31 +2327,72 @@ async function handleRequest(req, res) {
                 sj.status = "cancelled";
                 sj.error = "cancelled";
                 sj.updated = Date.now();
+                if (scope) {
+                  idempotency.saveExport({
+                    ...scope, digest, status: "cancelled", jobId: sj.id, revision: startRevision,
+                    segments: stateSegments.filter(Boolean), receipt: null,
+                  });
+                }
                 return;
               }
-              let finalSrc = stateSegments[stateSegments.length - 1].src;
+              let finalSrc = null;
               if (localOpts.concat === true && stateSegments.length > 1) {
                 const ext = path.extname(stateSegments[0].file) || ".mp4";
                 const joinedName = `joined_${sj.id}${ext}`;
                 const listFile = path.join(EXPORTS_DIR, `.concat-${sj.id}.txt`);
                 const partFile = path.join(EXPORTS_DIR, `.part-${joinedName}`);
                 const outFile = path.join(EXPORTS_DIR, joinedName);
+                let mux = null;
+                let concatOk = false;
                 try {
                   const listText = stateSegments.map((s) => `file '${path.join(EXPORTS_DIR, s.file).replace(/'/g, "'\\''")}'`).join("\n") + "\n";
                   fs.writeFileSync(listFile, listText);
-                  const mux = require("node:child_process").spawnSync(
+                  mux = require("node:child_process").spawnSync(
                     FF.path("ffmpeg"),
-                    ["-hide_banner", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", partFile],
+                    ["-hide_banner", "-v", "error", "-xerror", "-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", partFile],
                     { encoding: "utf8", timeout: 120000 }
                   );
-                  if (mux.status === 0 && fs.existsSync(partFile)) {
-                    fs.renameSync(partFile, outFile);
-                    finalSrc = "/exports/" + encodeURIComponent(joinedName);
+                  if (!mux.error && mux.status === 0 && fs.existsSync(partFile)) {
+                    const partStat = fs.statSync(partFile);
+                    if (partStat.isFile() && partStat.size > 0) {
+                      fs.renameSync(partFile, outFile);
+                      if (fs.existsSync(outFile) && fs.statSync(outFile).size > 0) {
+                        finalSrc = "/exports/" + encodeURIComponent(joinedName);
+                        concatOk = true;
+                      }
+                    }
                   }
                 } finally {
                   try { fs.rmSync(listFile, { force: true }); } catch {}
                   try { fs.rmSync(partFile, { force: true }); } catch {}
                 }
+                if (!concatOk) {
+                  const rawReason = mux && mux.error
+                    ? String(mux.error.message || mux.error)
+                    : (mux && typeof mux.stderr === "string" && mux.stderr.trim()
+                        ? mux.stderr.trim().split(/\r?\n/).slice(-2).join(" ")
+                        : `ffmpeg concat exited with status ${mux ? mux.status : "unknown"}`);
+                  sj.status = "failed";
+                  sj.code = "EXPORT_CONCAT_FAILED";
+                  sj.error = sanitizeHttp(`segmented export concat failed: ${rawReason}`);
+                  sj.src = null;
+                  sj.result = {
+                    outputs: stateSegments.map((s) => ({ file: s.file, src: s.src, ok: true, index: s.index, elapsedMs: s.elapsedMs })),
+                    segments: stateSegments,
+                    encodedSegments,
+                    reusedSegments,
+                  };
+                  sj.updated = Date.now();
+                  if (scope) {
+                    idempotency.saveExport({
+                      ...scope, digest, status: "failed", jobId: sj.id, revision: startRevision,
+                      segments: stateSegments.filter(Boolean), receipt: null,
+                    });
+                  }
+                  return;
+                }
+              } else {
+                finalSrc = stateSegments[stateSegments.length - 1].src;
               }
               sj.status = "done";
               sj.progress = 1;
@@ -2327,18 +2405,27 @@ async function handleRequest(req, res) {
               };
               sj.updated = Date.now();
               if (scope) {
-                let doneRev = revision;
-                try { doneRev = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")).revision ?? revision; } catch {}
+                const concatArtifact = localOpts.concat === true && stateSegments.length > 1
+                  ? idempotency.inspectSegmentArtifact(EXPORTS_DIR, PREVIEWS_DIR, { index: -1, src: finalSrc })
+                  : null;
                 const viewDone = viewSegmentedJob(sj);
                 idempotency.saveExport({
-                  ...scope, digest, status: "done", jobId: sj.id, revision: doneRev,
-                  segments: stateSegments, receipt: viewDone,
+                  ...scope, digest, status: "done", jobId: sj.id, revision: startRevision,
+                  segments: stateSegments, concatArtifact, receipt: viewDone,
                 });
               }
             } catch (err) {
               sj.status = "failed";
-              sj.error = String(err && err.message || err);
+              sj.code = sj.code || "EXPORT_FAILED";
+              sj.error = sanitizeHttp(String(err && err.message || err));
+              sj.src = null;
               sj.updated = Date.now();
+              if (scope) {
+                idempotency.saveExport({
+                  ...scope, digest, status: "failed", jobId: sj.id, revision: startRevision,
+                  segments: stateSegments.filter(Boolean), receipt: null,
+                });
+              }
             }
           })();
 
@@ -2348,7 +2435,7 @@ async function handleRequest(req, res) {
         const startedAt = Date.now();
         const job = exportJobs.request({
           project: exportProject, session, range: localOpts.range, preview: localOpts.preview === true,
-          profile: localOpts.profile, delivery: deliveries ? null : delivery, deliveries, where: localOpts.where, revision,
+          profile: localOpts.profile, delivery: deliveries ? null : delivery, deliveries, where: localOpts.where, revision: startRevision,
         });
         const decorated = deliveries ? { ...job, delivery: `${deliveries.length} outputs from one render`, notes: outNotes }
           : delivery ? { ...job, delivery: Delivery.describe(delivery), notes }
@@ -2356,7 +2443,7 @@ async function handleRequest(req, res) {
 
         if (scope) {
           idempotency.saveExport({
-            ...scope, digest, status: job.status, jobId: job.id, revision, segments: [], receipt: null,
+            ...scope, digest, status: job.status, jobId: job.id, revision: startRevision, segments: [], receipt: null,
           });
           singleJobCallbacks.set(job.id, (ended) => {
             if (ended.status === "done") {
@@ -2366,23 +2453,28 @@ async function handleRequest(req, res) {
                 start: spanObj ? spanObj.start : null,
                 end: spanObj ? spanObj.end : null,
                 src: ended.src,
+                outputs: ended.result && Array.isArray(ended.result.outputs) ? ended.result.outputs : null,
                 elapsedMs: Date.now() - startedAt,
               });
+              if (!seg) {
+                idempotency.saveExport({
+                  ...scope, digest, status: "failed", jobId: ended.id, revision: startRevision, segments: [], receipt: null,
+                });
+                return;
+              }
               const doneReceipt = sanitizeHttp({
                 ...ended,
                 ...(decorated.delivery ? { delivery: decorated.delivery } : {}),
                 ...(decorated.notes ? { notes: decorated.notes } : {}),
                 result: { ...(ended.result || {}), encodedSegments: [0], reusedSegments: [] },
               });
-              let doneRev = revision;
-              try { doneRev = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")).revision ?? revision; } catch {}
               idempotency.saveExport({
-                ...scope, digest, status: "done", jobId: ended.id, revision: doneRev,
-                segments: seg ? [seg] : [], receipt: doneReceipt,
+                ...scope, digest, status: "done", jobId: ended.id, revision: startRevision,
+                segments: [seg], receipt: doneReceipt,
               });
             } else {
               idempotency.saveExport({
-                ...scope, digest, status: ended.status, jobId: ended.id, revision, segments: [], receipt: null,
+                ...scope, digest, status: ended.status, jobId: ended.id, revision: startRevision, segments: [], receipt: null,
               });
             }
           });
@@ -2394,6 +2486,7 @@ async function handleRequest(req, res) {
       if (scope) {
         const sKey = Idempotency.scopeKeyOf(scope);
         const promise = startWork();
+        promise.catch(() => {});
         inFlightExports.set(sKey, { digest, promise });
         try {
           const out = await promise;
