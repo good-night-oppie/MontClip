@@ -511,6 +511,8 @@
     "hl-reading": ["Reading the timeline's sound and sentences…", "正在读取时间线的声音和字幕…"],
     "hl-found": ["{n} candidates. Go to one to check it; tick the ones to keep.", "找到 {n} 个候选。可以先点「跳转」看一看，再勾选要保留的。"],
     "hl-jump": ["Go to", "跳转"],
+    "hl-loudest": ["Play loudest 6s", "听最响的 6 秒"],
+    "hl-loudest-stop": ["Stop", "停下"],
     "hl-back": ["Highlight candidates ({n}) — back to the list", "高光候选（{n}）· 回到列表"],
     "hl-keep": ["Keep only the ticked ones", "只留勾选的片段"],
     "hl-keep-note": ["Everything not ticked is cut from the timeline. The source files stay as they are, and Undo brings it back.", "没勾选的部分会从时间线上剪掉；原片不变，可以撤销。"],
@@ -737,6 +739,8 @@
     "as-likely-end": ["The end is fairly likely here; still, click “▶ Hear the end” before deciding.", "结尾比较可能在这里，还是点「▶ 听结尾」听一下再定。"],
     "as-tick-to-adjust": ["Tick it to adjust its start and end.", "勾上以后可以调开头结尾。"],
     "as-play": ["▶ Preview", "▶ 试看"],
+    "as-loudest": ["Play loudest 6s", "听最响的 6 秒"],
+    "as-loudest-stop": ["Stop", "停下"],
     "as-fine": ["Adjust", "调一下"],
     "as-drop": ["Not this one", "不要这条"],
     // v12 (frozen; Deja 2026-11-03): 记住我的剪辑习惯 — the card, the line under the cards, 补一段, the page, 设置 › 自动出切片
