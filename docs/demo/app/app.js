@@ -20814,6 +20814,7 @@ async function openExportSetup() {
   }
   fillExportRangeSelect();
   syncExportRangeUi();
+  if ($("nleExportStatus")) { $("nleExportStatus").textContent = ""; $("nleExportStatus").classList.add("hidden"); }
   syncExportProfileVisibility();
   Promise.all([fetchEncodeProfiles(), fetchDeliveryInfo()]).then(() => {
     populateExportProfileSelect();
@@ -23382,6 +23383,57 @@ $("btnDelete").addEventListener("click", () => {
 $("btnRippleDelete").addEventListener("click", () => {
   if (!clearFocusedTransition()) rippleDeleteSelected();
 });
+async function exportTimelineInterchange() {
+  const statusEl = $("nleExportStatus");
+  const showStatus = (msg) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.classList.toggle("hidden", !msg);
+  };
+  if (!state.connected) {
+    const msg = uiText("own.nle-no-server");
+    showStatus(msg);
+    toast(msg);
+    return;
+  }
+  const format = $("nleFormatSel")?.value || "all";
+  const rawName = ($("nleFilename")?.value || "").trim();
+  const overwrite = Boolean($("nleOverwrite")?.checked);
+  const btn = $("btnExportInterchange");
+  if (btn) btn.disabled = true;
+  try {
+    const payload = {
+      format,
+      range: exportRangeMode(),
+      overwrite,
+      ...(rawName ? { filename: rawName } : {}),
+    };
+    const r = await fetch("/api/export/interchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok || !body.ok) {
+      const msg = body.code === "EXPORT_EXISTS" ? uiText("own.nle-exists") : String(body.error || `Export failed (${r.status})`);
+      showStatus(msg);
+      toast(msg);
+      return;
+    }
+    const names = Array.isArray(body.files) ? body.files.map((f) => f.filename).join(", ") : "";
+    const msg = uiText("own.nle-done", { files: names });
+    showStatus(msg);
+    toast(msg);
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    showStatus(msg);
+    toast(msg);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+$("btnExportInterchange")?.addEventListener("click", exportTimelineInterchange);
 $("btnExport").addEventListener("click", openExportSetup);
 $("btnStartExport").addEventListener("click", startChosenExport);
 els.exportSetup?.addEventListener("change", (e) => {

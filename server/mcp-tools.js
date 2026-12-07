@@ -529,6 +529,54 @@ const TOOLS = [
       required: ["proposalId"],
     },
   },
+  {
+    name: "montclip_export_interchange",
+    description: "Export the open (or named) sequence as public standard NLE interchange files inside exports/: OpenTimelineIO (.otio), FCPXML 1.10 (.fcpxml), CMX 3600 EDL (.edl), or cut-aligned truncated SubRip subtitles plus bidirectional time map (.srt + .time-map.json), or format:\"all\" for all four together. Pure local text/JSON/XML generation with exact 120,000 ticks/s integer/rational time conversion, full XML/JSON/EDL/SRT escaping, relative media references only, and fs.realpath containment under exports/. Existing files in exports/ are never silently overwritten (pass overwrite:true only when the user asked to replace an existing export file).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        format: {
+          type: "string",
+          enum: ["otio", "fcpxml", "edl", "srt", "all"],
+          description: "Which interchange format to write under exports/: otio (.otio), fcpxml (.fcpxml 1.10), edl (CMX 3600 .edl), srt (cut-aligned .srt + .time-map.json), or all",
+        },
+        filename: {
+          type: "string",
+          description: "Optional pure filename or base name inside exports/ (no directory separators, .., drive letters or UNC paths). Defaults to the sequence/project name.",
+        },
+        sequenceId: {
+          type: "string",
+          description: "Optional sequence id to export (defaults to the open sequence).",
+        },
+        range: {
+          type: "string",
+          enum: ["entire", "in-out"],
+          description: "Export the entire sequence (default) or only the IN-OUT work area.",
+        },
+        keepRanges: {
+          type: "array",
+          description: "Optional ordered, non-overlapping timeline ranges [{from, to}] (seconds) to compact back-to-back, truncating and shifting cross-cut captions accordingly.",
+          items: {
+            type: "object",
+            properties: {
+              from: { type: "number", minimum: 0 },
+              to: { type: "number", exclusiveMinimum: 0 },
+            },
+            required: ["from", "to"],
+          },
+        },
+        dropFrame: {
+          type: "boolean",
+          description: "For 29.97 / 59.94 fps EDL / FCPXML timecode display: true for SMPTE drop-frame (;), false (default) for non-drop-frame (:).",
+        },
+        overwrite: {
+          type: "boolean",
+          description: "Replace an existing file of the same name in exports/ (default false: refuses with EXPORT_EXISTS instead of overwriting).",
+        },
+      },
+      required: ["format"],
+    },
+  },
 ];
 for (const tool of TOOLS) {
   if (tool.name === "montclip_patch_project" || tool.name === "montclip_export") {

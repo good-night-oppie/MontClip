@@ -22,7 +22,7 @@ const { loadEncodeProfiles, listProfilesPublic, resolveProfile, profileSummary }
 
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
-  hashFile, resolveSafeUnderRoot,
+  hashFile, resolveSafeUnderRoot, resolveSafeExportTarget, writeSafeExportFiles,
 } = require("./paths");
 const { downloadImportUrl, kindFromName, maybeFaststart } = require("./import-url");
 const UrlImportPolicy = require("./url-import-policy");
@@ -46,6 +46,7 @@ const CompLib = require("../comp");
 const SeqLib = require("../sequences");
 const Templates = require("../templates");
 const Delivery = require("../delivery");
+const NleExport = require("../nle-export");
 const { probeFile, infoForEntry } = require("./media-probe");
 const { findProxies } = require("./proxy");
 /** The user's saved presets / templates (library/presets, library/templates), validated; bad files skipped. */
@@ -1416,6 +1417,60 @@ async function proxyTool(args) {
   };
   return list.map(line).join("\n") + (busy() ? "\nStill working — call montclip_proxy again (without create) to check." : "");
 }
+async function exportInterchangeTool(args = {}) {
+  const probeName = args.filename !== undefined && args.filename !== null && args.filename !== ""
+    ? args.filename
+    : "__interchange_probe__.tmp";
+  const pre = resolveSafeExportTarget(EXPORTS_DIR, probeName, { dataDir: DATA_DIR, overwrite: true });
+  if (!pre.ok) {
+    const err = new Error(`${pre.code}: ${pre.message}`);
+    err.code = pre.code;
+    err.status = pre.status;
+    throw err;
+  }
+  const doc = readProject();
+  const rendered = NleExport.serializeInterchange(doc, {
+    format: args.format,
+    filename: args.filename,
+    sequenceId: args.sequenceId,
+    range: args.range,
+    keepRanges: args.keepRanges,
+    dropFrame: args.dropFrame,
+    reelMode: args.reelMode,
+  });
+  let receipts;
+  try {
+    receipts = writeSafeExportFiles(EXPORTS_DIR, rendered.files, {
+      dataDir: DATA_DIR,
+      overwrite: args.overwrite === true,
+    });
+  } catch (e) {
+    const code = (e && e.code) || "EXPORT_INTERCHANGE_FAILED";
+    const err = new Error(`${code}: ${e && e.message ? e.message : String(e)}`);
+    err.code = code;
+    err.status = e && e.status;
+    throw err;
+  }
+  return JSON.stringify(
+    sanitizeMcp({
+      ok: true,
+      format: rendered.format,
+      sequenceId: rendered.sequenceId,
+      sequenceName: rendered.sequenceName,
+      revision: rendered.revision,
+      fps: rendered.fps,
+      durationTicks: rendered.durationTicks,
+      durationRational: rendered.durationRational,
+      segmentCount: rendered.segmentCount,
+      primarySegmentCount: rendered.primarySegmentCount,
+      captionCount: rendered.captionCount,
+      files: receipts,
+    }),
+    null,
+    2
+  );
+}
+
 async function exportTool(args) {
   Idempotency.assertNoForbiddenFields(args);
   const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
@@ -1881,6 +1936,8 @@ async function runTool(name, args, attempt = 0) {
       return trackTool(args);
     case "montclip_export":
       return exportTool(args);
+    case "montclip_export_interchange":
+      return exportInterchangeTool(args);
     case "montclip_scopes":
       return scopesTool(args);
     case "montclip_review":

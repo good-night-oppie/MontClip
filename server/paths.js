@@ -355,9 +355,263 @@ async function resolveControlledMediaPath(mediaDir, rawInput, { dataDir } = {}) 
   };
 }
 
+const WIN_RESERVED_BASENAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+/** Validate a pure single-segment export filename (no path separators, .., drive letters, UNC, NUL, or control chars). */
+function validateExportFilename(rawName) {
+  if (typeof rawName !== "string" || !rawName || rawName.length > 160) {
+    return { ok: false, status: 400, code: "INVALID_EXPORT_FILENAME", message: "Export filename must be a non-empty string up to 160 characters" };
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(rawName)) {
+    return { ok: false, status: 400, code: "INVALID_EXPORT_FILENAME", message: "Export filename must not contain control characters" };
+  }
+  if (
+    rawName.startsWith("\\\\") ||
+    rawName.startsWith("//") ||
+    rawName.includes("/") ||
+    rawName.includes("\\") ||
+    rawName.includes(":") ||
+    rawName === "." ||
+    rawName === ".." ||
+    rawName.includes("..") && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawName)
+  ) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target must be a pure filename inside exports/" };
+  }
+  if (rawName !== rawName.trim() || /[ .]$/.test(rawName)) {
+    return { ok: false, status: 400, code: "INVALID_EXPORT_FILENAME", message: "Export filename must not have leading/trailing spaces or a trailing dot" };
+  }
+  if (
+    path.basename(rawName) !== rawName ||
+    path.posix.basename(rawName) !== rawName ||
+    path.win32.basename(rawName) !== rawName
+  ) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target must be a pure filename inside exports/" };
+  }
+  if (WIN_RESERVED_BASENAME.test(rawName)) {
+    return { ok: false, status: 400, code: "INVALID_EXPORT_FILENAME", message: "Export filename uses a reserved device name" };
+  }
+  return { ok: true, filename: rawName };
+}
+
+function realpathStrictSync(p) {
+  return typeof fs.realpathSync.native === "function" ? fs.realpathSync.native(p) : fs.realpathSync(p);
+}
+
+/** Synchronous lexical + lstat + fs.realpath containment & overwrite gate for writing one file inside exports/.
+ *  Never echoes any host absolute path or OS username in error messages. */
+function resolveSafeExportTarget(exportsDir, rawName, { dataDir, overwrite = false } = {}) {
+  const valid = validateExportFilename(rawName);
+  if (!valid.ok) return valid;
+
+  const exportsResolved = path.resolve(exportsDir);
+  let realData = null;
+  if (dataDir) {
+    const dataResolved = path.resolve(dataDir);
+    if (!isStrictlyInside(dataResolved, exportsResolved)) {
+      return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Exports directory must stay inside the project data directory" };
+    }
+    try {
+      realData = realpathStrictSync(dataResolved);
+    } catch {
+      return { ok: false, status: 500, code: "EXPORTS_DIR_UNAVAILABLE", message: "Project data directory is unavailable" };
+    }
+  }
+
+  let expLstat = null;
+  try {
+    expLstat = fs.lstatSync(exportsResolved);
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      try {
+        fs.mkdirSync(exportsResolved, { recursive: true });
+        expLstat = fs.lstatSync(exportsResolved);
+      } catch {
+        return { ok: false, status: 500, code: "EXPORTS_DIR_UNAVAILABLE", message: "Exports directory could not be created" };
+      }
+    } else {
+      return { ok: false, status: 500, code: "EXPORTS_DIR_UNAVAILABLE", message: "Exports directory is unavailable" };
+    }
+  }
+
+  if (!expLstat || expLstat.isSymbolicLink() || !expLstat.isDirectory()) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Exports directory must be a real directory inside the workspace" };
+  }
+
+  let realExports;
+  try {
+    realExports = realpathStrictSync(exportsResolved);
+  } catch {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Exports directory could not be verified" };
+  }
+
+  if (realData && !isStrictlyInside(realData, realExports)) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Exports directory escapes the project data directory" };
+  }
+
+  const candidate = path.resolve(realExports, valid.filename);
+  if (!isStrictlyInside(realExports, candidate) || normCase(path.dirname(candidate)) !== normCase(realExports)) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target must stay inside exports/" };
+  }
+
+  let realParent;
+  try {
+    realParent = realpathStrictSync(path.dirname(candidate));
+  } catch {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target parent directory could not be verified" };
+  }
+  if (normCase(realParent) !== normCase(realExports)) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target parent directory escapes exports/" };
+  }
+
+  let targetLstat = null;
+  try {
+    targetLstat = fs.lstatSync(candidate);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") {
+      return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target could not be inspected" };
+    }
+  }
+
+  if (targetLstat) {
+    if (targetLstat.isSymbolicLink()) {
+      return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target must not be a symbolic link or junction" };
+    }
+    if (targetLstat.isDirectory()) {
+      return { ok: false, status: 400, code: "INVALID_EXPORT_FILENAME", message: "Export target names an existing directory" };
+    }
+    if (overwrite !== true) {
+      return { ok: false, status: 409, code: "EXPORT_EXISTS", message: "Target export file already exists; pass overwrite: true to replace it" };
+    }
+    let realExisting;
+    try {
+      realExisting = realpathStrictSync(candidate);
+    } catch {
+      return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Existing export target could not be verified" };
+    }
+    if (!isStrictlyInside(realExports, realExisting)) {
+      return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Existing export target escapes exports/" };
+    }
+  }
+
+  return {
+    ok: true,
+    filename: valid.filename,
+    file: candidate,
+    realExports,
+    existed: Boolean(targetLstat),
+    src: "/exports/" + encodeURIComponent(valid.filename),
+  };
+}
+
+/** Atomically pre-check and write a batch of export files [{role?, filename, content}] under exports/.
+ *  Returns sanitized receipts with project-relative `/exports/...` paths only (never host paths). */
+function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false } = {}) {
+  if (!Array.isArray(entries) || !entries.length) {
+    const err = new Error("No export files to write");
+    err.status = 400;
+    err.code = "INVALID_EXPORT_FILES";
+    throw err;
+  }
+  const seen = new Set();
+  const plans = [];
+  for (const item of entries) {
+    const key = process.platform === "win32" ? String(item.filename || "").toLowerCase() : String(item.filename || "");
+    if (seen.has(key)) {
+      const err = new Error("Duplicate export filename in batch");
+      err.status = 400;
+      err.code = "INVALID_EXPORT_FILENAME";
+      throw err;
+    }
+    seen.add(key);
+    const res = resolveSafeExportTarget(exportsDir, item.filename, { dataDir, overwrite });
+    if (!res.ok) {
+      const err = new Error(res.message);
+      err.status = res.status;
+      err.code = res.code;
+      throw err;
+    }
+    plans.push({ ...res, role: item.role || null, content: String(item.content ?? "") });
+  }
+
+  const written = [];
+  const receipts = [];
+  try {
+    for (const plan of plans) {
+      const buf = Buffer.from(plan.content, "utf8");
+      if (overwrite !== true) {
+        try {
+          fs.writeFileSync(plan.file, buf, { flag: "wx" });
+        } catch (e) {
+          if (e && e.code === "EEXIST") {
+            const err = new Error("Target export file already exists; pass overwrite: true to replace it");
+            err.status = 409;
+            err.code = "EXPORT_EXISTS";
+            throw err;
+          }
+          throw e;
+        }
+        written.push({ file: plan.file, fresh: true });
+      } else {
+        const recheck = resolveSafeExportTarget(exportsDir, plan.filename, { dataDir, overwrite: true });
+        if (!recheck.ok) {
+          const err = new Error(recheck.message);
+          err.status = recheck.status;
+          err.code = recheck.code;
+          throw err;
+        }
+        const tmp = path.join(plan.realExports, `.${plan.filename}.${crypto.randomUUID()}.tmp`);
+        fs.writeFileSync(tmp, buf, { flag: "wx" });
+        try {
+          const realTmp = realpathStrictSync(tmp);
+          if (!isStrictlyInside(plan.realExports, realTmp)) {
+            const err = new Error("Temporary export file escaped exports/");
+            err.status = 403;
+            err.code = "EXPORT_PATH_OUTSIDE_ROOT";
+            throw err;
+          }
+          const finalLstat = (() => { try { return fs.lstatSync(plan.file); } catch { return null; } })();
+          if (finalLstat && (finalLstat.isSymbolicLink() || finalLstat.isDirectory())) {
+            const err = new Error("Export target changed to a link or directory before commit");
+            err.status = 403;
+            err.code = "EXPORT_PATH_OUTSIDE_ROOT";
+            throw err;
+          }
+          fs.renameSync(tmp, plan.file);
+        } finally {
+          try { if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true }); } catch {}
+        }
+      }
+      const realWritten = realpathStrictSync(plan.file);
+      if (!isStrictlyInside(plan.realExports, realWritten)) {
+        try { fs.rmSync(plan.file, { force: true }); } catch {}
+        const err = new Error("Written export file escaped exports/");
+        err.status = 403;
+        err.code = "EXPORT_PATH_OUTSIDE_ROOT";
+        throw err;
+      }
+      receipts.push({
+        ...(plan.role ? { role: plan.role } : {}),
+        filename: plan.filename,
+        src: plan.src,
+        bytes: buf.length,
+      });
+    }
+  } catch (e) {
+    for (const w of written) {
+      if (w.fresh) {
+        try { fs.rmSync(w.file, { force: true }); } catch {}
+      }
+    }
+    throw e;
+  }
+  return receipts;
+}
+
 module.exports = {
   APP_DIR, DATA_DIR, SPLIT,
   MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE,
   LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, IDEMPOTENCY_FILE, ensureDirs, readSaved, writeSaved,
   hashFile, isStrictlyInside, resolveSafeUnderRoot, resolveControlledMediaPath,
+  validateExportFilename, resolveSafeExportTarget, writeSafeExportFiles,
 };
