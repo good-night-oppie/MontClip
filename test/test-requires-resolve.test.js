@@ -68,6 +68,7 @@ test("no test loads a relative module inside a try whose catch swallows it", () 
   const files = fs.readdirSync(__dirname).filter((f) => f.endsWith(".test.js")).sort();
   const bad = [];
   for (const f of files) {
+    if (f === "test-requires-resolve.test.js") continue;   // this file's fixtures are the shapes it refuses
     const raw = fs.readFileSync(path.join(__dirname, f), "utf8").split("\n");
     let tpl = false;   // inside a multi-line template literal: source text, not a load
     raw.forEach((line, i) => {
