@@ -38,7 +38,7 @@ function has(program = "ffmpeg") {
  *  own words naming the encoder as unknown / unselectable. Anything else — a permission error, a missing file,
  *  a crash — is not a reason to skip a sample and must reach the runner. */
 function isMissingEncoder(status, stderr) {
-  if (status !== 1) return false;   // 1 is ffmpeg's exit code for a bad encoder/option
+  if (!status) return false;   // a zero/absent status is not a failure; the exact code differs between builds (1, 8, …)
   const words = String(stderr || "");
   return /Unknown encoder|Encoder not found|Error selecting an encoder|not supported by this build|Unrecognized option/i.test(words)
     && /encoder/i.test(words);
