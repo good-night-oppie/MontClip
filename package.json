@@ -33,6 +33,7 @@
   "scripts": {
     "start": "node server/server.js",
     "test": "node --test",
+    "test:slow": "node --test --test-timeout=0 slow-tests/flv-packet-scan.slow.js slow-tests/flv-truth-v2.slow.js",
     "test:integration": "node --test dev/real-tests/openrouter.integration.cjs",
     "test:e2e": "node dev/real-tests/run-deepseek-e2e.cjs",
     "test:e2e:meta": "node dev/real-tests/run-meta-e2e.cjs"

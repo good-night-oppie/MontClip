@@ -327,10 +327,11 @@ test("server (#411): packaged or explicit missing FFmpeg never silently uses a >
 
 // QQ (#28, 5c986adf): every runtime file anywhere in the repository — .js, .cjs and .mjs, not only the root and desktop/ —
 // so a new file cannot slip past. Allowed by name, and only these: CI scripts (they make fixtures with the runner's own
-// ffmpeg and never ship), tests, and the demo-media generator (a development script; the demo ships its outputs only).
+// ffmpeg and never ship), tests (test/ and the opt-in sweeps in slow-tests/, which are never shipped either), and the
+// demo-media generator (a development script; the demo ships its outputs only).
 test("no runtime .js / .cjs / .mjs file anywhere runs ffmpeg or ffprobe by name", () => {
   const { execFileSync } = require("node:child_process");
-  const ALLOWED_DIRS = [".github/scripts/", "test/"];
+  const ALLOWED_DIRS = [".github/scripts/", "test/", "slow-tests/"];
   const ALLOWED_FILES = ["docs/demo/make-media.js"];
   for (const f of ALLOWED_FILES) assert.ok(fs.existsSync(path.join(ROOT, f)), "an allowed file that no longer exists: " + f);
   const files = execFileSync("git", ["ls-files", "*.js", "*.cjs", "*.mjs"], { cwd: ROOT, encoding: "utf8" }).trim().split("\n")
