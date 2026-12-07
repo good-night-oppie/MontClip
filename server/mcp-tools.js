@@ -382,6 +382,22 @@ const TOOLS = [
         timeout: { type: "number", description: "Seconds to wait before returning the job's status instead (default 900); the export keeps running" },
         job: { type: "string", description: "Report on an export started earlier instead of starting one" },
         cancel: { type: "string", description: "Cancel this export job" },
+        segments: {
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          description: "Multi-segment export ranges [{start, end, label?}]. With idempotencyKey, each finished segment is recorded locally and a retry runs only missing segments.",
+          items: {
+            type: "object",
+            properties: {
+              start: { type: "number", minimum: 0 },
+              end: { type: "number", exclusiveMinimum: 0 },
+              label: { type: "string", maxLength: 80 }
+            },
+            required: ["start", "end"]
+          }
+        },
+        concat: { type: "boolean", description: "When exporting multiple segments, also join finished segments into a single deliverable file." },
         bypassReason: { type: "string", description: "Only when the owner has told you to export a long stretch (over 60 s) that has not passed a video check (montclip_review): say why, in a few words. The reason is not stored; that a bypass happened (when, which stretch) is recorded. Without it, a full export of more than 60 s is refused until montclip_review has passed over its whole length." },
       },
     },
@@ -506,7 +522,16 @@ const TOOLS = [
   },
 ];
 for (const tool of TOOLS) {
-  tool.inputSchema.properties.idempotency_key = { type: 'string', description: 'Reuse this key for a retry of the same modification; the saved result is returned without another revision. Use a new key for a new intended edit.' };
+  if (tool.name === "montclip_patch_project" || tool.name === "montclip_export") {
+    tool.inputSchema.properties.idempotencyKey = {
+      type: "string",
+      minLength: 1,
+      maxLength: 128,
+      description: "Optional bounded idempotency key (1–128 identifier characters) for safe retry without repeating a committed patch or export; conflicting parameters with the same key return IDEMPOTENCY_CONFLICT."
+    };
+  } else {
+    tool.inputSchema.properties.idempotency_key = { type: 'string', description: 'Reuse this key for a retry of the same modification; the saved result is returned without another revision. Use a new key for a new intended edit.' };
+  }
   if (['montclip_transcribe', 'montclip_captions', 'montclip_songs', 'montclip_highlights'].includes(tool.name)) {
     Object.assign(tool.inputSchema.properties, {
       wait_ms: { type: 'number', minimum: 0, maximum: 15000, description: 'Bounded wait (default 6000 when supplied by Cindy). Returns status, taskId and progress; repeat this same tool with taskId to retrieve its saved result. Avoid busy polling.' },
