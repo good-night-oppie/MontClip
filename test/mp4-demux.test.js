@@ -195,10 +195,14 @@ test("real files match ffprobe's packet list", { skip: !hasFfmpeg() && "bundled 
 /* MontClip#436 (QQ's fifth point): only "this build has no such encoder" may skip a sample. A permission error,
    a missing file or a crash must reach the runner — otherwise the narrowed catch is the old swallow with words. */
 test("only a missing encoder counts as a skip; permission and missing-file errors do not", () => {
+  // the code ffmpeg uses for "no such encoder" is not the same in every build (1 here, 8 in CI), so the
+  // words decide, and any non-zero status lets them: a real word match is the one thing that may skip.
   assert.equal(FF.isMissingEncoder(1, "[AVFilterGraph @ 0x1] Unknown encoder 'libx264'"), true);
-  assert.equal(FF.isMissingEncoder(1, "Error selecting an encoder"), true);
+  assert.equal(FF.isMissingEncoder(8, "Unknown encoder 'libx264'"), true, "Node 18/20 CI: ffmpeg exits 8 here");
+  assert.equal(FF.isMissingEncoder(255, "Error selecting an encoder"), true);
   assert.equal(FF.isMissingEncoder(1, "Permission denied"), false, "a permissions error is not a missing encoder");
   assert.equal(FF.isMissingEncoder(1, "No such file or directory"), false, "a missing file is not a missing encoder");
   assert.equal(FF.isMissingEncoder(1, "Error initializing output stream: No space left on device"), false);
   assert.equal(FF.isMissingEncoder(0, "Unknown encoder 'libx264'"), false, "a zero exit is not a failure at all");
+  assert.equal(FF.isMissingEncoder(undefined, "Unknown encoder 'libx264'"), false, "no status at all is not a failure either");
 });
