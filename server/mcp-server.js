@@ -289,7 +289,7 @@ function audioTracksNote(m) {
   if (!Array.isArray(m.audioTracks) || m.audioTracks.length < 2) return "";
   return `\nIt has ${m.audioTracks.length} audio tracks: ` +
     m.audioTracks.map((t, i) => `${i}: ${t.channels} ch${t.title ? ` "${t.title}"` : ""}${t.default ? " (default)" : ""}`).join(" · ") +
-    `. Songs, loudness and the transcript listen to track ${MediaLib.audioTrackOf(m)}; the export always uses track 0. If the streamer's voice is on another one, ` +
+    `. Songs, loudness, the transcript and the exported sound all use track ${MediaLib.audioTrackOf(m)}. If the streamer's voice is on another one, ` +
     `ask the streamer which (montclip_audio_track {mediaId, listen} cuts a few seconds of each to play), then montclip_audio_track {mediaId, track}.`;
 }
 /* montclip_audio_track: list a recording's audio streams, cut a few seconds of each to listen to, or pick the one
@@ -329,7 +329,7 @@ async function audioTrackTool(args) {
   proj.revision = readRev + 1;
   writeProject(proj);
   revisionState.value = proj.revision;
-  return `${notes.join(" ")} — songs, loudness, the transcript, beats and silences of ${m.id} now listen to audio track ${args.track}; the export keeps track 0 (revision ${proj.revision}; one undo step). ` +
+  return `${notes.join(" ")} — songs, loudness, the transcript, beats and silences of ${m.id}, and the exported sound, now use audio track ${args.track} (revision ${proj.revision}; one undo step). ` +
     `Songs found from the other track were dropped: run montclip_songs / montclip_transcribe again for this one.` + (verWarn || "");
 }
 
@@ -378,13 +378,13 @@ function probeChannels(file, track = 0) {
 }
 /** Decode a clip's source window with ffmpeg and hand each chunk to
  *  `onChunk(channels)`. Resolves to the channel count (0 = no audio stream).
- *  `analysis`: listening to the sound (silence, beats, highlights) reads the entry's audioTrack; working on the
- *  exported sound (normalize, auto-duck) reads track 0, the one the export uses (JJ on #177). */
-function streamClipAudio(proj, c0, onStart, onChunk, { analysis = false } = {}) {
+ *  Every reader — the analysis (silence, beats, highlights) and the exported sound (normalize, auto-duck) — reads the
+ *  entry's audioTrack (#397), so nothing listens to one stream and writes another. */
+function streamClipAudio(proj, c0, onStart, onChunk) {
   const media = proj.media.find((m) => m.id === c0.mediaId);
   const file = media && mediaFile(media.src);
   if (!file) return Promise.reject(new Error(`clip ${c0.id}: media file not found`));
-  const track = analysis ? MediaLib.audioTrackOf(media) : 0;
+  const track = MediaLib.audioTrackOf(media);
   const nCh = probeChannels(file, track);
   if (!nCh || onStart(nCh) === false) return Promise.resolve(0);
   return new Promise((resolve, reject) => {
