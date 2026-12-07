@@ -122,8 +122,12 @@ Editing via full get→modify→set costs thousands of tokens per change. Cheape
 ### Timeline edit ops (`montclip_patch_project`)
 
 Send ordered `ops` with the exact `baseRevision` observed on the target
-timeline. A populated timeline requires a non-negative safe integer; numeric
-zero is valid at revision zero. `replaceTrack` takes `track` and `clips`.
+timeline. A populated timeline — and any patch request carrying
+`idempotencyKey` (even on an empty project) — requires a non-negative safe
+integer; numeric zero is valid at revision zero, and omitting `baseRevision`
+when `idempotencyKey` is present returns `BASE_REVISION_REQUIRED`. Requests
+without `idempotencyKey` that omit `baseRevision` on an empty project remain
+allowed, but are not idempotently retryable. `replaceTrack` takes `track` and `clips`.
 `replaceCaptions` takes `captions`, the complete logical caption collection for
 the open sequence. It replaces only entries in `doc.clips` with `kind:"text"`
 and `props.caption:true`. An empty list clears that selection. Supply stable
@@ -140,7 +144,7 @@ inspect `{ok:false,code,message,currentRevision,failedOpIndex,snapshot,recovery}
 The index is zero-based, or null for a request-level failure. Read the current
 timeline and preview a revised batch before submitting. HTTP clients use
 `POST /api/project/patch` with the active `projectId` from the project's
-`X-FableCut-Project` response header. Pass optional `batchId` (1–128 chars) across consecutive patches in the same assistant turn so the editor coalesces them into a single Undo/Redo unit alongside single-call multi-op batches; `PUT /api/project` also accepts `{ops, baseRevision?, batchId?}` and returns HTTP 409 (`STALE_PLAN`) with plain-language `userMessage` (`zh-CN` / `en`) when `baseRevision` is stale. Both `montclip_patch_project` and `POST /api/project/patch` accept a single optional `idempotencyKey` (1–128 identifier characters; `toolCallId` is never accepted): `dryRun`, formal commits and `idempotencyKey` request digests share `checkBaseRevision` (`typeof baseRevision === "number" && Number.isSafeInteger(baseRevision) && baseRevision >= 0`), exact retries at the committed revision return the stored receipt with `replayed: true` and zero disk writes, changed parameters with the same key return **409** `IDEMPOTENCY_CONFLICT`, retries after a newer revision return **409** `CONFLICT`, and `dryRun: true` never writes to the bounded local ledger (`analysis/idempotency-ledger.json`).
+`X-FableCut-Project` response header. Pass optional `batchId` (1–128 chars) across consecutive patches in the same assistant turn so the editor coalesces them into a single Undo/Redo unit alongside single-call multi-op batches; `PUT /api/project` also accepts `{ops, baseRevision?, batchId?}` and returns HTTP 409 (`STALE_PLAN`) with plain-language `userMessage` (`zh-CN` / `en`) when `baseRevision` is stale. `montclip_patch_project`, `POST /api/project/patch` and `PUT /api/project` `{ops}` accept a single optional `idempotencyKey` (1–128 identifier characters; `toolCallId` is never accepted): every patch request carrying `idempotencyKey` must explicitly provide `baseRevision` regardless of whether the project is empty (missing or `null` `baseRevision` returns HTTP **400** / MCP error `BASE_REVISION_REQUIRED`; unkeyed empty-project requests that omit `baseRevision` are unchanged and cannot be retried idempotently), `dryRun`, formal commits and `idempotencyKey` request digests share `checkBaseRevision` (`typeof baseRevision === "number" && Number.isSafeInteger(baseRevision) && baseRevision >= 0`), exact retries at the committed revision return the stored receipt with `replayed: true` and zero disk writes, changed parameters with the same key return **409** `IDEMPOTENCY_CONFLICT`, retries after a newer revision return **409** `CONFLICT` (or `STALE_PLAN` if the local ledger was lost), and `dryRun: true` never writes to the bounded local ledger (`analysis/idempotency-ledger.json`).
 
 The editor's own split / ripple / trim code (`edit-ops.js`), run on the
 document — so linked audio stems ride along, edits land on the **targeted**

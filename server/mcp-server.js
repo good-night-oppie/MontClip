@@ -1876,9 +1876,30 @@ async function dispatchTool(name, args, opts = {}) {
   if ((LONG_TOOLS.has(name) && (args.wait_ms != null || args.taskId)) || (args.idempotency_key && !(name === "montclip_patch_project" && args.dryRun === true))) {
     const { wait_ms, taskId, idempotency_key, ...input } = args;
     if (name === "montclip_patch_project" && !taskId) {
-      const current = readProject();
-      const { checkBaseRevision, needsBaseRevision } = require("./patch-transaction");
-      checkBaseRevision(input, needsBaseRevision(current));
+      const hasSnakeKey = Object.hasOwn(args || {}, "idempotency_key") && idempotency_key !== undefined;
+      const hasPublicKey = Object.hasOwn(input, "idempotencyKey") && input.idempotencyKey !== undefined;
+      if (hasSnakeKey && !hasPublicKey) {
+        try {
+          Idempotency.validateIdempotencyKey(idempotency_key);
+          Idempotency.requireIdempotentBaseRevision(input);
+        } catch (err) {
+          let cur = { revision: 0, clips: [] };
+          try { cur = readProject(); } catch {}
+          const { failure } = require("./patch-transaction");
+          if (err.code === "BASE_REVISION_REQUIRED") {
+            throw Object.assign(
+              new Error(JSON.stringify(sanitizeMcp(failure(cur, "BASE_REVISION_REQUIRED", err.message)))),
+              { code: "BASE_REVISION_REQUIRED" }
+            );
+          }
+          throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: err.code || "INVALID_IDEMPOTENCY_KEY", currentRevision: cur.revision || 0, failedOpIndex: null, message: err.message, snapshot: [] })));
+        }
+      }
+      if (!hasPublicKey) {
+        const current = readProject();
+        const { checkBaseRevision, needsBaseRevision } = require("./patch-transaction");
+        checkBaseRevision(input, needsBaseRevision(current) || hasSnakeKey);
+      }
     }
     const projectId = o.project || taskProjects.activeId();
     const scope = JSON.stringify([o.session || null, projectId]);
@@ -2029,15 +2050,24 @@ async function runTool(name, args, attempt = 0) {
       });
     }
     case "montclip_patch_project": {
-      const { evaluatePatch, needsBaseRevision, failure } = require("./patch-transaction");
+      const { evaluatePatch, failure } = require("./patch-transaction");
       Idempotency.assertNoForbiddenFields(args);
       const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
-      if (hasKey) {
-        try { Idempotency.validateIdempotencyKey(args.idempotencyKey); }
-        catch (err) {
-          let curRev = 0;
-          try { curRev = readProject().revision || 0; } catch {}
-          throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: err.code || "INVALID_IDEMPOTENCY_KEY", currentRevision: curRev, failedOpIndex: null, message: err.message, snapshot: [] })));
+      const hasSnakeKey = Object.hasOwn(args || {}, "idempotency_key") && args.idempotency_key !== undefined;
+      if (hasKey || hasSnakeKey) {
+        try {
+          Idempotency.validateIdempotencyKey(hasKey ? args.idempotencyKey : args.idempotency_key);
+          Idempotency.requireIdempotentBaseRevision(args);
+        } catch (err) {
+          let cur = { revision: 0, clips: [] };
+          try { cur = readProject(); } catch {}
+          if (err.code === "BASE_REVISION_REQUIRED") {
+            throw Object.assign(
+              new Error(JSON.stringify(sanitizeMcp(failure(cur, "BASE_REVISION_REQUIRED", err.message)))),
+              { code: "BASE_REVISION_REQUIRED" }
+            );
+          }
+          throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: err.code || "INVALID_IDEMPOTENCY_KEY", currentRevision: cur.revision || 0, failedOpIndex: null, message: err.message, snapshot: [] })));
         }
       }
       const current = readProject();
@@ -2049,16 +2079,18 @@ async function runTool(name, args, attempt = 0) {
         throw new Error(JSON.stringify(sanitizeMcp(failure(current, "INVALID_PATCH", "dryRun must be boolean"))));
 
       const sequenceId = SeqLib.activeId(current) || "default";
+      const activeProjectId = hasKey && !args.dryRun ? (projectId || taskProjects.activeId()) : projectId;
       const scope = hasKey && !args.dryRun
-        ? { projectId: projectId || "default", sequenceId, surface: "mcp:montclip_patch_project", idempotencyKey: args.idempotencyKey }
+        ? { projectId: activeProjectId || "default", sequenceId, surface: "mcp:montclip_patch_project", idempotencyKey: args.idempotencyKey }
         : null;
       let digestInfo = null;
       if (scope) {
         const existing = idempotency.get(scope);
-        const required = existing ? existing.hasBaseRevision : needsBaseRevision(current);
-        try { digestInfo = Idempotency.patchRequestDigest(args, { required }); }
+        try { digestInfo = Idempotency.patchRequestDigest(args, { required: true }); }
         catch (err) {
-          const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
+          const c = err.code === "BASE_REVISION_REQUIRED"
+            ? "BASE_REVISION_REQUIRED"
+            : err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
           throw new Error(JSON.stringify(sanitizeMcp(failure(current, c, err.message))));
         }
         const sKey = Idempotency.scopeKeyOf(scope);
@@ -2143,7 +2175,7 @@ async function runTool(name, args, attempt = 0) {
         proj.revision = readRev + 1;
         let verWarn = "";
         writeProject(proj, { batchId: args.batchId || null, guard() {
-          if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== projectId))
+          if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== activeProjectId))
             throw new Error("CONFLICT: re-read the project and retry with the current revision");
           verWarn = versionBeforeAgent(false);
         } });
