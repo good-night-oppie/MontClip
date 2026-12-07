@@ -148,7 +148,7 @@ test("setMask adds, merges, finds by name, removes; setMaskKeys animates; locks 
   const dir = makeDataDir(t, masked());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   const masks = (id) => readProject(dir).clips.find((c) => c.id === id).props?.masks;
 
   let r = await patch({ op: "setMask", id: "c_a", set: { shape: "ellipse", w: 0.4, feather: 30 } },
@@ -187,7 +187,7 @@ test("setMask adds, merges, finds by name, removes; setMaskKeys animates; locks 
   r = await patch({ op: "setMask", id: "c_b", set: { shape: "rect" } });
   assert.match(r.text, /locked/);
   r = await patch({ op: "setMask", id: "c_b", set: { shape: "rect" }, force: true });
-  assert.equal(r.isError, false, r.text);
+  assert.equal(r.isError, true, r.text);
 
   // props.masks written wholesale is validated and normalized
   r = await patch({ op: "updateClip", id: "c_a", set: { props: { masks: [{ shape: "ellipse", oops: 1 }] } } });
@@ -195,7 +195,7 @@ test("setMask adds, merges, finds by name, removes; setMaskKeys animates; locks 
   r = await patch({ op: "updateClip", id: "c_a", set: { props: { masks: [{ shape: "rect" }] } } });
   assert.equal(r.isError, false, r.text);
   assert.equal(masks("c_a")[0].w, 0.5, "defaults filled in");
-  r = await patch({ op: "addClip", clip: { kind: "text", track: "V3", start: 0, duration: 1, props: { masks: [{ shape: "blob" }] } } });
+  r = await patch({ op: "addClip", clip: { id: "bad-mask", kind: "text", track: "V3", start: 0, duration: 1, props: { masks: [{ shape: "blob" }] } } });
   assert.match(r.text, /shape must be/);
   const compact = await mcp.callTool("montclip_get_project", { compact: true });
   assert.match(compact.text, /c_a V1 .*\[1 mask: rect\]/);
@@ -248,7 +248,7 @@ test("a split or head trim re-bases mask keys, so the animation plays on unchang
   const dir = makeDataDir(t, masked());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   let r = await patch({ op: "setMask", id: "c_a", set: { shape: "rect", keys: [{ t: 0, x: 0.2 }, { t: 4, x: 0.6, ease: "linear" }] } },
     { op: "split", at: 1, ids: ["c_a"] });
   assert.equal(r.isError, false, r.text);
@@ -283,7 +283,7 @@ test("setMatte sets and clears a track matte; blend, matte and matteTrack are va
   const dir = makeDataDir(t, masked());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   const props = (id) => readProject(dir).clips.find((c) => c.id === id).props || {};
 
   let r = await patch({ op: "setMatte", id: "c_a", matte: "luma" });

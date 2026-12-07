@@ -92,7 +92,7 @@ const boot = async (t, project) => {
   const dir = makeDataDir(t, project);
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  return { dir, mcp, patch: (...ops) => mcp.callTool("montclip_patch_project", { ops }), doc: () => readProject(dir) };
+  return { dir, mcp, patch: (...ops) => mcp.patchProject({ ops }), doc: () => readProject(dir) };
 };
 
 test("setBus / setTrack out / removeBus route tracks through submix buses", async (t) => {
