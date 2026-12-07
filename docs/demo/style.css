@@ -2152,7 +2152,7 @@ input[type=range] {
 }
 
 .track-headers {
-  width: 86px;
+  width: 98px;
   flex: none;
   border-right: 1px solid var(--border);
   padding-top: 0;
@@ -2198,7 +2198,8 @@ input[type=range] {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 0 4px;
+  padding: 0 3px;
+  white-space: nowrap;
   border-bottom: 1px solid #232328;
   font-size: 11px;
   font-weight: 700;
@@ -2213,7 +2214,7 @@ input[type=range] {
   min-width: 0;
   max-width: 4ch;
   margin: 0;
-  padding: 1px 3px;
+  padding: 1px 2px;
   border: 1px solid transparent;
   border-radius: 3px;
   background: transparent;
@@ -2239,13 +2240,50 @@ input[type=range] {
   background: #7b6cff4d;
 }
 
+.track-protect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--dim);
+  opacity: .6;
+  cursor: pointer;
+}
+
+.track-protect-btn .track-ico {
+  display: block;
+  width: 11px;
+  height: 11px;
+  pointer-events: none;
+}
+
+.track-protect-btn:hover {
+  color: var(--text, #fff);
+  opacity: 1;
+  background: #ffffff12;
+}
+
+.track-protect-btn.active {
+  color: #061816;
+  opacity: 1;
+  background: #14b8a6;
+  border-color: #0d9488;
+}
+
 .track-lock {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   margin: 0;
   padding: 0;
   border: 1px solid transparent;
@@ -2281,8 +2319,8 @@ input[type=range] {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   margin: 0;
   padding: 0;
   border: 1px solid transparent;
@@ -2310,6 +2348,23 @@ input[type=range] {
 
 .track-head.disabled {
   opacity: .55;
+}
+
+.track-head.hidden-protected {
+  box-shadow: inset 3px 0 0 #14b8a6;
+  background: rgba(20, 184, 166, 0.09);
+}
+
+html[data-host-theme="light"] .track-head.hidden-protected {
+  box-shadow: inset 3px 0 0 #0d9488;
+  background: rgba(13, 148, 136, 0.11);
+}
+
+.clip-flag:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+  border-style: dashed;
+  color: var(--dim);
 }
 
 .track-head.solo:not(.disabled) {
@@ -2364,8 +2419,10 @@ input[type=range] {
   align-items: center;
   justify-content: center;
   flex: none;
+  width: 16px;
+  height: 16px;
   margin: 0;
-  padding: 2px;
+  padding: 1px;
   border: 0;
   background: transparent;
   cursor: pointer;
@@ -2379,8 +2436,8 @@ input[type=range] {
 
 .track-toggle .track-ico {
   display: block;
-  width: 15px;
-  height: 15px;
+  width: 13px;
+  height: 13px;
   pointer-events: none;
 }
 
