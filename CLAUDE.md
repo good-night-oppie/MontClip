@@ -87,6 +87,9 @@ Every Claude Code session then has these tools:
   always the open one. See "Projects" below.
 - `montclip_versions` — a project's saved versions: save one before big edits, compare
   a version with now, restore one (never destructive), mark the final cut. See "Versions" below.
+- `montclip_scenes` — a whole project, every sequence, as one lossless integer-tick document
+  (`schema: "montclip.scenes"`, 120000 ticks/s): export it, import it back with no cut drifting by a
+  frame. See "Multi-sequence packages" below.
 - `montclip_danmaku` — import a Bilibili recording's danmaku XML (录播姬 or Bilibili's own) for one
   recording, list or remove them. See "Danmaku (Bilibili recordings)" below.
 
@@ -119,8 +122,12 @@ Editing via full get→modify→set costs thousands of tokens per change. Cheape
 ### Timeline edit ops (`montclip_patch_project`)
 
 Send ordered `ops` with the exact `baseRevision` observed on the target
-timeline. A populated timeline requires a non-negative safe integer; numeric
-zero is valid at revision zero. `replaceTrack` takes `track` and `clips`.
+timeline. A populated timeline — and any patch request carrying
+`idempotencyKey` (even on an empty project) — requires a non-negative safe
+integer; numeric zero is valid at revision zero, and omitting `baseRevision`
+when `idempotencyKey` is present returns `BASE_REVISION_REQUIRED`. Requests
+without `idempotencyKey` that omit `baseRevision` on an empty project remain
+allowed, but are not idempotently retryable. `replaceTrack` takes `track` and `clips`.
 `replaceCaptions` takes `captions`, the complete logical caption collection for
 the open sequence. It replaces only entries in `doc.clips` with `kind:"text"`
 and `props.caption:true`. An empty list clears that selection. Supply stable
@@ -137,7 +144,7 @@ inspect `{ok:false,code,message,currentRevision,failedOpIndex,snapshot,recovery}
 The index is zero-based, or null for a request-level failure. Read the current
 timeline and preview a revised batch before submitting. HTTP clients use
 `POST /api/project/patch` with the active `projectId` from the project's
-`X-FableCut-Project` response header.
+`X-FableCut-Project` response header. Pass optional `batchId` (1–128 chars) across consecutive patches in the same assistant turn so the editor coalesces them into a single Undo/Redo unit alongside single-call multi-op batches; `PUT /api/project` also accepts `{ops, baseRevision?, batchId?}` and returns HTTP 409 (`STALE_PLAN`) with plain-language `userMessage` (`zh-CN` / `en`) when `baseRevision` is stale. `montclip_patch_project`, `POST /api/project/patch` and `PUT /api/project` `{ops}` accept a single optional `idempotencyKey` (1–128 identifier characters; `toolCallId` is never accepted): every patch request carrying `idempotencyKey` must explicitly provide `baseRevision` regardless of whether the project is empty (missing or `null` `baseRevision` returns HTTP **400** / MCP error `BASE_REVISION_REQUIRED`; unkeyed empty-project requests that omit `baseRevision` are unchanged and cannot be retried idempotently), `dryRun`, formal commits and `idempotencyKey` request digests share `checkBaseRevision` (`typeof baseRevision === "number" && Number.isSafeInteger(baseRevision) && baseRevision >= 0`), exact retries at the committed revision return the stored receipt with `replayed: true` and zero disk writes, changed parameters with the same key return **409** `IDEMPOTENCY_CONFLICT`, retries after a newer revision return **409** `CONFLICT` (or `STALE_PLAN` if the local ledger was lost), and `dryRun: true` never writes to the bounded local ledger (`analysis/idempotency-ledger.json`).
 
 The editor's own split / ripple / trim code (`edit-ops.js`), run on the
 document — so linked audio stems ride along, edits land on the **targeted**
@@ -146,6 +153,7 @@ as with the keyboard shortcuts. Times are seconds.
 
 | op | does |
 |---|---|
+| `{op:"duplicateToOverlay", id \| ids, track?}` | copy visual clip(s) in-place onto an upper available video overlay track (creating sequential `V*` when full) with identical `start`, `in`, `duration` — never appended to timeline end or lengthening project duration |
 | `{op:"split", at, ids?}` | cut at `at` — the named clips (and their stems), or every targeted track |
 | `{op:"rippleDelete", ids}` | remove clips; later clips on those tracks close the hole |
 | `{op:"closeGap", at}` | close the gap under `at` on every targeted track |
@@ -433,6 +441,8 @@ Examples in `library/svg/`: `sparkles.svg` (loop), `lower-third.svg`,
   // ^ optional — track ids (e.g. V4 V3 V2 V1 A1 A2 A3) omitted from preview/export when listed
   "lockedTracks": [ "A3" ],
   // ^ optional — locked lanes: nothing on them may be edited or moved (see Semantics)
+  "hiddenTracks": [ "V3" ],
+  // ^ optional — protected hidden lanes: hidden from output and write-protected like lockedTracks
   "untargetedTracks": [ "V2" ],
   // ^ optional — lanes edits skip (split, insert, ripple, close gap…); default: all targeted
   "encodeProfile": "hq",  // optional — fast-export profile id (see encoding-profiles.json)
@@ -598,7 +608,7 @@ These are quick looks. For real grading use `props.grade` (see "Color" below).
 | `bgColor` `bgOpacity` | "#000", 0 | rounded pill behind each line |
 | `textAnim` | "none" | typewriter · word-pop · word-slide · karaoke · **highlight** (every word shown; the one being said in `highlightColor`) · **letter-pop** (per-character entrance; Arabic/Indic auto-fallback to per-word clusters so joined letters shape correctly) · **wave** (looping per-character ride; same shaping fallback) · **bounce** (looping per-word hop) · **shake** (looping jitter) · **clip-reveal** (wipe-mask sweep, per line) · **zoom-in** (scale + opacity settle) · **font-cut** (rhythmically swaps typeface, then settles — see `fontCutSet`) · **rise-mask** (line rises from behind its baseline, lower-third reveal) |
 | `wordRate` | 0.15 | seconds per word (typewriter: /4, letter-pop: /3 per character); also staggers `clip-reveal`/`zoom-in`/`rise-mask` per line |
-| `wordTimes` | — | `[[start, end], …]`, one pair per word (seconds from the clip's start): word-pop, word-slide, karaoke and highlight follow these instead of `wordRate` — a caption timed to speech. If the text is edited to another number of words they are spread over the clip. See "Captions" |
+| `wordTimes` · `words` | — | `wordTimes`: `[[start, end], …]`, one pair per word/token (seconds from the clip's start); `words`: `[{w, s, e}, …]` keeping exact CJK/Emoji/English token boundaries. `word-pop`, `word-slide`, `karaoke` and `highlight` follow these on complete Unicode codepoint/grapheme boundaries in `drawFrame(t)`. Editing `props.text` without supplying matching `words` clears stale `words` and `wordTimes` automatically and degrades speech-timed caption `textAnim` to `"none"`. See "Captions" |
 | `highlightColor` | "#ffd166" | the colour of the word being said in `highlight` |
 | `caption` · `captionStyle` | — | set on caption clips (see "Captions"): how they are found, replaced and exported |
 | `textPath` | — | set the title along a path: one shape item (`path`, `line`, `ellipse`, `rect`, `polygon`, `star`) whose outline is the baseline; more lines follow on parallel curves below it. See "Motion paths, motion blur and text on a path" |
@@ -811,7 +821,16 @@ edits the key under the playhead. Agents:
   kept no longer than the clip, as with a trim. The music clip itself (and its linked
   stems) is never re-cut, even when it sits on the track being re-cut. Cuts land
   on whole frames. A clip with a speed ramp is refused: its music doesn't keep
-  time on the timeline. In the editor: the Inspector's **Beats** section on an
+  time on the timeline. `images:{mediaIds:[…], track?, every?, from?, minDur?, maxDur?}`
+  is the pictures' way in: each picture takes `every` beats (default 1) of the
+  grid in the order given, back to back on one video track (V1 by default) from
+  the first beat — no overlap, no hole, the whole batch one revision. A locked
+  track, more pictures than the grid holds, or a beat interval longer than
+  `maxDur` refuses everything and writes nothing; a beat shorter than `minDur`
+  (default 0.05 s) merges, so the picture takes the next beat too. `clipId` may
+  be left out when `beats` already gives the grid as a list of timeline seconds
+  (a beat found earlier, or one the user measured). In the editor: the
+  Inspector's **Beats** section on an
   audio or video clip — **Find beats** shows the beat as ticks across the
   timeline and the BPM and drop below; then **Mark**, **Snap cuts**, and
   **Re-cut** a track every N beats (each one undo step).
@@ -845,6 +864,25 @@ the file's sound, the silero VAD finds the speech, and sherpa-onnx-node 2.0.1 ru
 the **Paraformer zh** model (`sherpa-onnx-paraformer-zh-2023-09-14`, int8, 232 MB) on
 each stretch of it, with per-character times; the **CT-Transformer** model adds
 punctuation when it is installed (optional, 76 MB). Nothing is sent anywhere.
+A stretch of speech longer than 20.3 s is transcribed in pieces of at most 20 s, each
+cut in the longest pause (about 0.2 s or more) 12 to 20 s into the piece
+(`server/asr-split.js`, #388). With no pause there it is cut at 20 s and both pieces
+read 0.3 s past the cut, so a piece is decoded for at most 20.6 s; at the seam a
+word heard on both sides is kept once, and a word only one side heard is kept; but
+two separate words there become one word if their times overlap, or if they are at
+most 30 ms apart and one's text is the same as or contains the other's. The merged
+word runs from the earlier start to the later end and keeps the fuller text, not the
+text of whichever lasts longer: the one whose text contains the other's, otherwise
+the one with more characters, otherwise the one that lasts longer, otherwise the
+earlier one. The exception: when the later word starts no later than the word before
+the earlier one, the merged word keeps the earlier one's text and start. Keeping the
+fuller text leans toward extra characters that may not have been said (「好」 on the
+left and 「好的」 on the right become 「好的」); it is chosen because the other way is sure
+to drop a character, and what decides which text is right is the S3 listening
+comparison. At a seam cut in a pause no words are merged, so a word there may appear
+twice. Speech that never pauses for 55 s is also cut there by the VAD itself, with no
+overlap. Every word keeps its time in the file. A transcript made before stays as it
+was until the file is transcribed again (`again:true`).
 
 The model hears Mandarin, with English words mixed in. Chinese words are single
 characters and read without spaces (`MontClipTranscribe.join`); English words keep
@@ -974,10 +1012,17 @@ any title.
 
 A new caption starts at a pause of 0.6 s or more, after a sentence, after a comma
 once it has three words, or when it would run too long (lines, words or seconds).
-Lines are as long as fit the canvas at the style's size: sizes follow the
-canvas's shorter side, so a 9:16 reel gets narrower captions than a 16:9 video.
-Each caption stays about a quarter of a second after its last word, never into
-the next one, and starts and ends on whole frames.
+Lines are broken by weighted CJK/ASCII/Emoji display width (`maxWeightedWidth`,
+default `18.0`: CJK Hanzi, fullwidth punctuation/symbols and Emoji count as `1.0`,
+ASCII letters, digits, spaces and punctuation count as `0.5`): ① sentence/clause
+punctuation and speech pauses break first; ② lines exceeding `18.0` back off to
+the nearest word or whitespace boundary without splitting English words or numbers;
+③ extreme unbroken single tokens wrap on full Unicode codepoint/grapheme boundaries
+without splitting UTF-16 surrogate pairs. Each caption stays about a quarter of a
+second after its last word, never into the next one, and starts and ends on whole
+frames. Editing a caption's text without providing matching `words` clears stale
+`words` / `wordTimes` anchors and degrades speech-driven caption animation to whole-cue
+display over `[start, start + duration]`.
 
 They go on the video lane captions are already on; otherwise on the top video
 lane when nothing is there while they run, else on a new lane above it. Making
@@ -999,7 +1044,8 @@ colour sits under **Animation**, and a note says its words follow the speech.
 - `{}` or `{style:"highlight"}` makes captions from every clip with sound
   (transcribing what has no transcript yet, as `montclip_transcribe` does), and
   answers with where they went and the first few. `clipIds`, `from` / `to` limit
-  it; `lines`, `words` and `size` (a scale on the style's size) adjust it;
+  it; `lines`, `words`, `maxWeightedWidth` (default `18.0`, finite positive number)
+  and `size` (a scale on the style's size) adjust it;
   `track` picks the lane; `replace:false` keeps the captions already there.
 - `{export:"srt"}` or `{export:"vtt"}` writes the captions that show (not disabled,
   not on a disabled track) to `exports/<project name>.srt` or `.vtt`, adding a number
@@ -1989,22 +2035,22 @@ proxy only changes how smoothly the preview runs, never the result.
   — organize files (`favorite:false` unstars; `tags:[]` clears). Metadata keys
   are refused: they come from the file.
 - **Audio tracks.** A recording with several audio streams (`audioTracks`) has
-  one its sound is *analysed* from: `audioTrack` (0 = the first, the default,
+  one every reader of its sound uses: `audioTrack` (0 = the first, the default,
   and not stored). Songs, loudness, the transcript and captions, beats,
-  silences and highlights listen to it. The *exported* sound — the export mix,
-  the waveform, the stems, and normalize / auto-duck, which work on it — is
-  always track 0, so picking the microphone for better song finding never
-  strips the game and the music out of the video. In an OBS recording the first
-  track is usually everything mixed together, so change it only when the
-  streamer's voice is on its own track. `{op:"setAudioTrack", id, track}` picks
+  silences, highlights, the waveform, the stems, the export mix and normalize /
+  auto-duck all read it (#397) — no reader takes one stream and writes another.
+  Nothing is ever mixed down: a recording with six streams is read one stream
+  at a time, and the default is the first, which in an OBS recording is usually
+  everything mixed together. Change it only when the streamer's voice is on its
+  own track. `{op:"setAudioTrack", id, track}` picks
   one (only tracks the file has; the songs found from the old one are dropped),
   or `montclip_audio_track {mediaId}` lists them, `{mediaId, listen: seconds}`
   cuts 6 s of each into `analysis/listen/` to play, `{mediaId, track}` picks one.
   Loudness, songs and transcripts are kept per track, so going back finds the
   first results again. The REST readers `/api/signals/loudness`, `/api/songs`,
-  `/api/transcript` and `/api/asr/transcribe` take `track`, and without it read
-  the open project's `audioTrack` for that file; `/api/audio-window` reads
-  track 0 unless `track` names another. In the editor: right-click the file →
+  `/api/transcript`, `/api/asr/transcribe` and `/api/audio-window` take
+  `track`, and without it read the open project's `audioTrack` for that file
+  (the export mix names it explicitly). In the editor: right-click the file →
   **Media info…** lists the tracks with **Listen**. Picking one reads the songs
   and loudness again in the background; captions are made again from the new
   track unless they were edited (a caption keeps the text it was made with in
@@ -2025,10 +2071,18 @@ proxy only changes how smoothly the preview runs, never the result.
   makes them (waits until done unless `wait:false`); `{delete:true, mediaIds?}`
   removes them. Proxies never change what you measure or export, so an agent
   only needs them when the user asks for smoother playback.
-- `{op:"relinkMedia", id, src:"/media/…", name?}` — the same footage found
-  elsewhere: put the file in `media/` (copy it, or `montclip_import_media` and
-  `removeMedia` the extra entry it registers), then relink. The note warns when
-  the new file's length differs.
+- `{op:"relinkMedia", id, src:"/media/…", name?}` (and `POST /api/media/relink`
+  `{projectId?, baseRevision, mediaId, src}` for REST/agent callers; the UI's
+  **Relink…** dialog saves through `PUT /api/project` and flags same-name
+  candidates whose size or `sha256` differs) — the same footage moved inside
+  `media/`: updates `src` and probed metadata (`POST /api/media/relink` and
+  media import compute `sha256` asynchronously via `hashFile`'s 256-entry LRU
+  cache keyed on `realpath + size + mtimeNs + ctimeNs + head/tail 4 KiB sample`,
+  never inside patch gates) while keeping `mediaId` and every sequence/comp
+  clip's cuts, keyframes and effects intact. Targets are verified inside
+  `media/` via dual-side `fs.realpath` (blocking `..`, symlinks and junctions
+  without leaking host paths), and `POST /api/media/relink` writes through
+  `server/project-save.js` with `baseRevision` `409` conflict protection.
 - `{op:"replaceMedia", id, src, name?}` — a different file behind the entry;
   clips keep their timing, trimmed to fit (the note says how many). `src` must
   be an existing file under `/media/` or `/library/` of the same kind (an
@@ -2300,6 +2354,77 @@ then captions; **cut-downs** — duplicate the edit as "30 s" and "15 s" and tig
 the trim ops inside `inSequence`; **selects reel** — an empty sequence the
 user drops favourite takes on, cut into the edit from the Source monitor.
 
+### Multi-sequence packages (`montclip.scenes`, #395)
+
+A project that holds a main cut and several highlight cuts can leave this editor as **one document**
+and come back without a cut moving: `montclip_scenes` (default action `export`), `GET /api/scenes`,
+and `POST /api/scenes` / `montclip_scenes {action:"import", scenes}` to bring one back. It replaces the
+open project in one save, keeps a version first, and refuses a package prepared from an older revision
+unless `force:true`. This is MontClip's own format; it reads and writes no third-party project file.
+
+**Times are integer ticks, and that is the whole point.** `ticksPerSecond: 120000`:
+
+| rate | ticks per frame | rate | ticks per frame |
+| --- | --- | --- | --- |
+| 24 | 5000 | 24000/1001 | 5005 |
+| 25 | 4800 | 30000/1001 | 4004 |
+| 30 | 4000 | 60000/1001 | 2002 |
+| 48 | 2500 | 60 | 2000 |
+| 50 | 2400 | 120 | 1000 |
+
+`ticks(seconds) = round(seconds × 120000)` once, never accumulated; `seconds(ticks) = ticks / 120000`
+for the editor. A frame boundary is an exact tick count, so frame 30000 of a 29.97 timeline is
+120120000 ticks (1001 s) in every sequence: cuts line up across a 16:9 and a 9:16 sequence of the same
+recording. Give a fractional rate as the rational it is (`"30000/1001"`, `[30000,1001]`,
+`{num,den}`); the decimal `29.97` is a different number and has no whole ticks per frame, so
+`scenes.frameTicks(1, 29.97)` throws instead of rounding. The project itself keeps the number it always
+had (`fps: 29.97`), and the package stores it unchanged.
+
+The document:
+
+```json
+{ "schema": "montclip.scenes", "version": 1, "ticksPerSecond": 120000,
+  "activeSequenceId": "main",
+  "media": [ {"id": "m_a", "name": "a.mp4", "size": 1234, "sha256": "…", "durationTicks": 1200000} ],
+  "sequences": [
+    {"id": "main", "name": "Main", "fps": 29.97, "width": 1920, "height": 1080, "durationTicks": 120120000,
+     "clips": [ {"id": "c1", "kind": "video", "mediaId": "m_a", "startTicks": 0, "inTicks": 0, "durationTicks": 8008} ],
+     "markers": [ {"tTicks": 4004, "label": "cue"} ] },
+    {"id": "highlights", "name": "Highlights", "clips": [] } ],
+  "project": { "folders": [], "collections": [], "comps": [] } }
+```
+
+- Every clip's `start` / `in` / `duration` becomes `startTicks` / `inTicks` / `durationTicks`; a
+  sequence's `inPoint` / `outPoint` become `inPointTicks` / `outPointTicks`; a marker's `t` becomes
+  `tTicks`; a media entry's `duration` becomes `durationTicks`. A subtitle is an ordinary clip, so its
+  start and length travel the same way. Everything else in a clip is kept verbatim.
+- **Ticks only, one truth per time.** The package never carries a seconds field next to a tick: export
+  drops `start` / `in` / `duration` / `inPoint` / `outPoint` / `t` / a media `duration`, and import
+  refuses a marker written with `t` instead of `tTicks`. A clip with `startTicks` must also have
+  `durationTicks` (a length without a position starts at 0); a package is never imported with a clip
+  that has lost its length. A project whose time is negative (a hand-edited `in: -0.25`) is **refused
+  at export** with `NEGATIVE_TIME` rather than written as a package the importer would reject.
+- Every sequence carries **`durationTicks`**, its exact length (`max(startTicks + durationTicks)`),
+  recomputed on export and on import. `sequences.durations(project)` reports the same length in seconds
+  for every sequence in a live project.
+- Media keep their `id`, `size` and `sha256`: two files with the same name are told apart by `mediaId`,
+  and a clip whose `mediaId` is not in the package is refused rather than silently pointing at a
+  same-named file. `mediaId` is how a clip names its footage everywhere else in the schema too.
+- A package with no `main` sequence gets an empty `main` added first, and `activeSequenceId` is pointed
+  at a sequence that exists.
+- Unknown fields at sequence, clip, marker and media level are kept in place. The document's own extras
+  travel in one bag: import puts a package's `extensions` and any unknown top-level key there (as the
+  project's `extensions`), and export writes that bag back under `extensions`, so a package keeps its
+  shape through export → import → export. (The editor's own save keeps the fields it knows, so this bag
+  is for documents exchanged by agents and tools.) `__proto__`, `constructor` and `prototype` are
+  refused with `PROTOTYPE_KEY`.
+- Seconds where ticks belong are refused (`INVALID_SCENES`): a package is not a place to round.
+
+Client side, `scenes.js` is the one implementation (`MontClipScenes` in the page): `toTicks`,
+`fromTicks`, `parseFps`, `ticksPerFrame`, `frameTicks`, `frameOf`, `exportScenes`, `importScenes`,
+`assertClean`, `lengthTicks`.
+
+
 ### Semantics
 
 - Rendering order: V1 is drawn first, then V2, V3, … on top. SVG/image/text clips
@@ -2327,10 +2452,13 @@ user drops favourite takes on, cut into the edit from the Source monitor.
     the picture lands on V1 if it is targeted, else the lowest targeted video
     lane (none → the edit lands audio-only); stems land on the first two
     targeted audio lanes. A **selection** is always edited wherever it sits.
-  - **Lock (padlock)** → `lockedTracks`. Nothing on a locked lane can be
-    moved, trimmed, split, deleted or edited in the inspector, and ripples leave
-    it where it is while the other lanes shift. A locked lane is never an edit
-    target. Typical use: lock the music bed, then ripple the picture freely.
+  - **Lock (padlock)** → `lockedTracks`, and **Protect & hide (shield)** on the
+    track header (or right-click **Hide & protect track**) → `hiddenTracks`.
+    The three track switches (`disabledTracks`, `hiddenTracks`, `lockedTracks`)
+    are independent on the track header; nothing on a locked or protected hidden
+    lane can be moved, trimmed, split, deleted, replaced or targeted by
+    `duplicateToOverlay`; patch batches touching them are rejected atomically
+    (`code: "LOCKED"`) with `project.json` bytes and `revision` unchanged.
 - **Clip lock / enable** — right-click a clip, or use the toggles at the top of
   the inspector. `locked: true` pins one clip the same way a locked lane does.
   `disabled: true` (⇧E) keeps the clip on the timeline but drops it from
@@ -2504,7 +2632,7 @@ obvious cuts were missed, raise it if motion is being misread as cuts.
 
 ## REST API (alternative to file editing)
 
-Request bodies are limited: 1 MB, except `PUT /api/project` and `PUT /api/ui/undo-stack` (64 MB), `POST /api/projects` (128 MB, imports and backups), `POST /api/transcript` (16 MB) and `POST /api/export/frame` (one raw frame of the largest canvas). A larger body gets **413** `{code:"BODY_TOO_LARGE", limit}` and is not kept. `POST /api/upload` and `/api/export/audio` stream to disk and have no such limit.
+Request bodies are limited: 1 MB, except `PUT /api/project`, `POST /api/scenes` and `PUT /api/ui/undo-stack` (64 MB), `POST /api/projects` (128 MB, imports and backups), `POST /api/transcript` (16 MB) and `POST /api/export/frame` (one raw frame of the largest canvas). A larger body gets **413** `{code:"BODY_TOO_LARGE", limit}` and is not kept. `POST /api/upload` and `/api/export/audio` stream to disk and have no such limit.
 
 An `/api/` path must be written plainly: lower case, no percent-encoding, no `//`, no `.` / `..` segments, no backslash. Any other spelling that could name an API route (`/api/%72eview/…`, `/API/…`, `/api//…`, `/api/x/../…`) gets **400** `{code:"NONCANONICAL_PATH"}` before anything else is read (MontClip #326 review). In the desktop app the main process stops such a request from the editor window before it leaves, with the same check (`server/api-path.js`). Query strings may be encoded as usual. The main process also stops every request to the server that does not come from the editor window itself (a SharedWorker or a Service Worker belongs to no window), and the window starts workers only from the app's own files (`worker-src 'self'`, no `blob:`). **Who is an agent is said positively** (MontClip #369): only a request carrying the MCP client's key (`X-MontClip-Mcp`, `server/mcp-key.js`: drawn when the server starts and written to `.montclip-mcp-key` in the data folder, which is never served; `mcp-server.js` — on its own or inside the Cindy plugin's worker — reads it and sends it on every request). Any other request — the page, a worker, an iframe, another program without the key — is read like the page: a review `send:true` needs the streamer's click.
 
@@ -2543,6 +2671,11 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   `{template, deleted}` for delete_template · `GET` / `PUT /api/projects/thumb?id=`
   — a project's JPEG thumbnail (1 MB max). SSE event `projects` (`{action, id, active}`) after each
   change. See "Projects".
+- `GET  /api/scenes` → the open project as one `montclip.scenes` document (every sequence, cut points in
+  120000/s integer ticks, media with size + SHA-256). `POST /api/scenes` (body = that document,
+  optional `x-montclip-base-revision` header or `baseRevision` in the body) → `{ok, revision,
+  activeSequenceId, addedMain, sequences}`; **409** `CONFLICT` when the project is newer, **400**
+  `INVALID_SCENES` / `PROTOTYPE_KEY` when the package is not one. See "Multi-sequence packages".
 - `GET  /api/versions[?project=]` → `{project, versions:[{v, name, note, kind, created, revision, clips, duration,
   final}]}` (newest first; default the open project) · `POST /api/versions {action, project?, version?, …}` —
   `save {name?, note?, final?}` → `{project, version}` · `diff {version, to?}` → `{same, lines, added, removed,
@@ -2680,7 +2813,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   `EXPORT_BLANK_PICTURE` / `EXPORT_BLANK_SOUND` / `EXPORT_BLANK_BOTH` when the file came out black or
   silent from start to end while the footage in `check` (`{video:[{t, src, at}], audio:[{src, at, dur}]}`) is not
 - Export jobs (what `montclip_export` drives): `POST /api/export/request`
-  `{range? | start?+end?, preview?, profile?, preset?, delivery?, outputs?, where?:"auto"|"tab"|"headless"}` → `{id, status, via, …}`
+  `{range? | start?+end? | segments?:[{start, end, label?}], concat?, idempotencyKey?, preview?, profile?, preset?, delivery?, outputs?, where?:"auto"|"tab"|"headless"}` → `{id, status, via, …}` (with `idempotencyKey`, an in-flight match returns the same job id, a finished match whose output still exists in `exports/` returns `replayed: true`, a multi-segment retry re-encodes only missing segments, and mismatched parameters return **409** `IDEMPOTENCY_CONFLICT`)
   (409 if one is already running, or nothing can render it). `start` / `end` at the top level are the same as
   `range:{start, end}` (both given: they must agree, else `RANGE_CONFLICT`; one alone: `RANGE_INCOMPLETE`). Any other
   field, at the top level or inside `range`, is refused with **400** `{code:"UNKNOWN_FIELD", fields, error}` and nothing
