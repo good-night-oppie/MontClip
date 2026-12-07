@@ -57,6 +57,7 @@ const FRAMES_DIR = path.join(ANALYSIS_DIR, "frames");
 /* Proxies (light copies of heavy footage the editor plays while editing).
    A regenerable cache too, so also inside analysis/. */
 const PROXIES_DIR = path.join(ANALYSIS_DIR, "proxies");
+const IDEMPOTENCY_FILE = path.join(ANALYSIS_DIR, "idempotency-ledger.json");
 const PROJECT_FILE = path.join(DATA_DIR, "project.json");
 const LIBRARY_SUBDIRS = ["sfx", "elements", "svg", "fonts", "presets", "templates"];
 
@@ -150,5 +151,5 @@ function writeSaved(kind, id, data) {
 module.exports = {
   APP_DIR, DATA_DIR, SPLIT,
   MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE,
-  LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
+  LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, IDEMPOTENCY_FILE, ensureDirs, readSaved, writeSaved,
 };
