@@ -43,7 +43,14 @@ recommended) **ffmpeg on PATH** for fast export and upload remuxing.
 3. **Run the test suite** before pushing:
    ```bash
    npm test          # node --test — no install needed, no dependencies
+   npm run test:slow # the two FLV fixture sweeps, 17-21 min when ffmpeg is present
    ```
+
+   `npm run test:slow` is deliberately **not** part of `npm test`: the two sweeps in
+   `slow-tests/` decode every fixture end to end and take 17-21 minutes on a machine
+   with ffmpeg, which is longer than the default per-test timeout. Run it when you
+   touch FLV import, transcoding, packet-header scanning or the export audio path,
+   and before a release. Everyone else keeps the fast suite.
    It covers the MCP protocol and tools, the REST API and its path/Host guards,
    and the shipped SVG library. CI runs the same command on Node 18, 20 and 22
    for every pull request. Add a test with your change when it touches any of
