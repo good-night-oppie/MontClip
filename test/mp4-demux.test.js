@@ -13,13 +13,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const M = require("../app/mp4-demux.js");
 
-const hasFfmpeg = () => {
-  try {
-    execFileSync(require("../server/ffmpeg-path").path("ffmpeg"), ["-version"], { stdio: "ignore" });
-    execFileSync(require("../server/ffmpeg-path").path("ffprobe"), ["-version"], { stdio: "ignore" });
-    return true;
-  } catch { return false; }
-};
+const hasFfmpeg = () => require("./ffmpeg-here").has();
 
 /* ── tiny box writer ── */
 const be32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
@@ -171,7 +165,7 @@ test("real files match ffprobe's packet list", { skip: !hasFfmpeg() && "bundled 
   for (const [name, args] of Object.entries(files)) {
     const f = path.join(dir, name);
     try { execFileSync(require("../server/ffmpeg-path").path("ffmpeg"), ["-v", "error", "-y", ...src, ...args, f], { stdio: "ignore" }); }
-    catch { continue; }   // an encoder this ffmpeg lacks
+    catch { continue; }   // #436 allowed: this catch means "this ffmpeg lacks the encoder", not "no ffmpeg"
     const buf = new Uint8Array(fs.readFileSync(f));
     const moov = M.boxes(buf).find((b) => b.type === "moov");
     const mv = M.parseMovie(buf.subarray(moov.start, moov.end));
