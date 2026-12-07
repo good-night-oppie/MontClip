@@ -3590,6 +3590,41 @@ function showMediaInfo(m, x, y) {
 /* 「主播的声音在哪条轨」 (#177): a recording with several audio streams lists them — number, channels, the name OBS
    wrote — each with a few seconds to listen to. The one picked is what songs, loudness, the transcript and the export
    read (MediaLib.audioTrackOf); picking is one undo step. Wording: drafts for JJ (own.at-*). */
+/** A recording with several sound streams whose pick is not the first one (#397 / #425, Deja's decision C): the browser's
+ *  <video>/<audio> plays the file's own stream, so the clip's element is muted rather than playing a sound the streamer did
+ *  not choose — a wrong sound is worse than none. Muting the element is the whole change: the playback path and the Web
+ *  Audio graph stay as they are, and the export (which reads the picked track) is untouched. */
+function previewPlaysAnotherTrack(m) {
+  return !!(m && Array.isArray(m.audioTracks) && m.audioTracks.length > 1 && MediaLib.audioTrackOf(m) !== 0);
+}
+/** Mute or unmute one clip's element for the rule above (its own element only; nothing else in the graph moves). */
+function applyPreviewTrackMute(id, el) {
+  if (!el) return;
+  const c = getClip(id), m = c && getMedia(c.mediaId);
+  const mute = previewPlaysAnotherTrack(m);
+  if (el.muted !== mute) el.muted = mute;
+}
+/** The elements already made keep their own muted state (#425): after a pick (or an undo of one) they are brought in line. */
+function syncPreviewTrackMute() { for (const [id, el] of runtime.clipEls) applyPreviewTrackMute(id, el); }
+/** The line beside the track picker, always visible while another track is picked (Deja's C; wording from JJ's fallback). */
+function trackPreviewNotice(m) {
+  const el = document.createElement("p");
+  el.className = "bin-track-notice";
+  el.dataset.mediaId = m.id;
+  el.hidden = !previewPlaysAnotherTrack(m);
+  el.textContent = el.hidden ? "" : uiText("own.at-preview-muted");
+  return el;
+}
+/** The open pickers of this file take the line's change at once (a pick, an undo of one). */
+function refreshTrackNotice(m) {
+  if (typeof document === "undefined" || !document.querySelectorAll) return;
+  for (const el of document.querySelectorAll(".bin-track-notice")) {
+    if (el.dataset.mediaId !== m.id) continue;
+    const on = previewPlaysAnotherTrack(m);
+    el.hidden = !on;
+    el.textContent = on ? uiText("own.at-preview-muted") : "";
+  }
+}
 /** 「3 条音轨 · 用第 1 条」 on a file with several audio tracks (nothing on one track); while the songs and loudness
  *  are read again for a new track it says so. */
 function trackBadgeHtml(m) {
@@ -3615,6 +3650,7 @@ function audioTrackPicker(m) {
   box.innerHTML = `<div class="bin-pop-label"></div><div class="bin-pop-hint"></div>`;
   box.querySelector(".bin-pop-label").textContent = uiText("own.at-title");
   box.querySelector(".bin-pop-hint").textContent = uiText("own.at-hint");
+  box.appendChild(trackPreviewNotice(m));   // always beside the radios while another track is picked (#425 C)
   const redo = runtime.captionRedo;
   if (redo && redo.mediaId === m.id && redo.track === cur) {
     const b = document.createElement("button");
@@ -3683,6 +3719,8 @@ function setAudioTrack(m, track) {
   // the waveform and the channel count belong to the picked track (#425): read them again, never show the old track's
   delete m.channels;
   ensureWave(m);
+  syncPreviewTrackMute();   // the clips already playing this file follow the pick (#425 C: the preview is muted, not wrong)
+  refreshTrackNotice(m);
   runtime.trackNotice = (runtime.trackNotice || []).filter((id) => id !== m.id);   // picked: the import notice has done its job
   runtime.captionRedo = null;
   if (hadSongs) { delete project.songs[m.id]; if (!Object.keys(project.songs).length) delete project.songs; }
@@ -3731,6 +3769,7 @@ function noteTrackUndo(before) {
   const back = project.media.find((m) => before.has(m.id) && before.get(m.id) !== MediaLib.audioTrackOf(m));
   if (!back) return;
   runtime.captionRedo = null; paintCaptionRedo(); renderBin();
+  syncPreviewTrackMute(); refreshTrackNotice(back);
   toast(uiText("own.at-undone", { n: MediaLib.audioTrackOf(back) + 1 }));
 }
 /** By 〔听写所选〕 in the Transcript tab: JJ's sentence and 〔按这条轨重做字幕〕 while edited captions wait for a redo
@@ -9889,6 +9928,7 @@ function getClipEl(c) {
   // a proxy is smaller than the original: fit "none" (native pixels) scales it back up
   el._fcScale = src !== m.src && m.height > 0 ? (proxyOf(m)?.height || m.height) / m.height : 1;
   runtime.clipEls.set(c.id, el);
+  applyPreviewTrackMute(c.id, el);   // a file whose picked track isn't the first one: muted, never the wrong sound (#425 C)
   hookAudio(c, el);
   return el;
 }
