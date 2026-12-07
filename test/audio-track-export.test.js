@@ -219,3 +219,88 @@ test('导出自检读的是选定轨：0 号静音、1 号有声时，静音的�
   a.deepEqual(at0.lost, [], 'track 0 of that file is silent: 第 1 段 is silent in its own file too, a warning at most');
   a.deepEqual(at0.quiet, [{ n: 1, t: 3 }]);
 });
+
+/* ── Deja 决定 C：选非第 0 轨时预览静音（只翻静音开关），选轨控件旁常显一行 ── */
+
+test('C：规则是“多条轨且选中的不是第 0 条才静音”，一条轨和选回第 0 条都不静音', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app/app.js'), 'utf8');
+  const i = app.indexOf('function previewPlaysAnotherTrack(');
+  a.ok(i > 0, 'previewPlaysAnotherTrack is in app.js');
+  const src = app.slice(i, app.indexOf('\n}\n', i) + 3);
+  const f = new Function('MediaLib', src + '\nreturn previewPlaysAnotherTrack;')({
+    audioTrackOf: (m) => (m && Number.isInteger(m.audioTrack) && m.audioTrack >= 0 ? m.audioTrack : 0),
+  });
+  a.equal(f({ audioTracks: [{ channels: 2 }, { channels: 1 }] }), false, 'two tracks, track 0 picked: the browser plays it');
+  a.equal(f({ audioTracks: [{ channels: 2 }, { channels: 1 }], audioTrack: 1 }), true, 'track 1 picked: muted, never the wrong sound');
+  a.equal(f({ audioTracks: [{ channels: 2 }, { channels: 1 }], audioTrack: 0 }), false, 'back to track 0: sound again');
+  a.equal(f({ audioTracks: [{ channels: 2 }], audioTrack: 1 }), false, 'one stream: nothing to get wrong');
+  a.equal(f({ audioTrack: 1 }), false, 'tracks not known: track 0');
+  a.equal(f(null), false);
+});
+
+test('C：元素按规则置 muted，换轨与撤销都会同步已有元素；消息以外的东西不动', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app/app.js'), 'utf8');
+  const fn = app.slice(app.indexOf('function previewPlaysAnotherTrack('), app.indexOf('function trackPreviewNotice('));
+  a.match(fn, /if \(el\.muted !== mute\) el\.muted = mute;/, 'only the element\'s own muted flag is set');
+  a.doesNotMatch(fn, /hookAudio|createMediaElementSource|\.connect\(|clipGain|gain\.value/, 'the playback path and the Web Audio graph stay as they are');
+  const sync = app.slice(app.indexOf('function syncPreviewTrackMute('), app.indexOf('function trackPreviewNotice('));
+  a.match(sync, /for \(const \[id, el\] of runtime\.clipEls\) applyPreviewTrackMute\(id, el\);/, 'the elements already made are brought in line');
+  const set = app.slice(app.indexOf('function setAudioTrack('), app.indexOf('async function redoTrackAnalysis('));
+  a.match(set, /syncPreviewTrackMute\(\)/, 'a pick mutes the clips playing that file');
+  a.match(set, /refreshTrackNotice\(m\)/, 'and the open picker\'s line changes with it');
+  a.match(app, /syncPreviewTrackMute\(\); refreshTrackNotice\(back\);/, 'undoing a pick does both too');
+  a.match(app, /runtime\.clipEls\.set\(c\.id, el\);\n  applyPreviewTrackMute\(c\.id, el\);/, 'a new element starts in the right state');
+});
+
+test('C：提示常显在选轨控件旁，选轨后立即更新；中英文是约定的两句', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app/app.js'), 'utf8');
+  const V = require('../ui-preferences');
+  a.equal(V.text['zh-CN']['own.at-preview-muted'], '预览没声，是因为你选了另一条音轨；导出一小段可以确认声音。');
+  a.equal(V.text.en['own.at-preview-muted'], 'The preview is silent because you picked another audio track; export a short piece to check the sound.');
+  const picker = app.slice(app.indexOf('function audioTrackPicker(m)'), app.indexOf('/* A few seconds of one stream'));
+  a.match(picker, /box\.appendChild\(trackPreviewNotice\(m\)\);/, 'the line sits with the radios, not behind a hover or a help page');
+  const notice = app.slice(app.indexOf('function trackPreviewNotice(m)'), app.indexOf('function refreshTrackNotice(m)'));
+  a.match(notice, /el\.hidden = !previewPlaysAnotherTrack\(m\);/, 'hidden while the first track is the one read');
+  a.match(notice, /textContent = el\.hidden \? "" : uiText\("own\.at-preview-muted"\);/);
+  const refresh = app.slice(app.indexOf('function refreshTrackNotice(m)'), app.indexOf('/** 「3 条音轨'));
+  a.match(refresh, /for \(const el of document\.querySelectorAll\("\.bin-track-notice"\)\)/, 'every open picker of that file updates at once');
+});
+
+/* ── 导出自检的三条（QQ 终审 / Deja）：轨号进 -map、越界回退、同点不同轨不去重 ── */
+
+test('导出自检：计划里的 audioTrack 进 -map，缺失或越界回退 0:a:0，且不报错', async () => {
+  const EC = require('../server/export-check');
+  const calls = [];
+  const runner = async (ff, args) => {
+    calls.push(args[args.indexOf('-map') + 1]);
+    return { ok: true, stdout: '', stderr: '[Parsed_volumedetect_0 @ 0x1] max_volume: -3.0 dB', timedOut: false };
+  };
+  const read = (track) => EC.soundRead('ffmpeg', '/m/a.mp4', 0, 2, 1000, runner, track);
+  a.equal((await read(1)).db, -3);
+  a.equal(calls.pop(), '0:a:1', 'track 1 picked: -map 0:a:1, never 0:a:0');
+  await read(0); a.equal(calls.pop(), '0:a:0');
+  await read(undefined); a.equal(calls.pop(), '0:a:0', 'no track named: the first stream');
+  await read('1'); a.equal(calls.pop(), '0:a:0', 'a string is not a stream number');
+  await read(-1); a.equal(calls.pop(), '0:a:0', 'a negative number falls back, it does not throw');
+  // the plan itself clamps 0–63, so a wild number never reaches ffmpeg as 0:a:64
+  const plan = EC.cleanPlan({ audio: [{ src: '/m/a.mp4', at: 0, dur: 2, audioTrack: 64 }, { src: '/m/a.mp4', at: 0, dur: 2, audioTrack: -3 }] });
+  a.deepEqual(plan.audio.map((p) => p.audioTrack), [0, 0], 'out of range falls back to track 0 (the cap is 63)');
+});
+
+test('导出自检：同一个文件的同一时刻、两条不同的轨，不能被去重成一条', { skip }, async (t) => {
+  const dir = tmp(t);
+  const file = path.join(dir, 'two-tracks.mp4');
+  const r = spawnSync(ffmpeg(), ['-v', 'error', '-y',
+    '-f', 'lavfi', '-i', 'color=c=gray:s=64x36:r=5:d=4',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=4',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4',
+    '-map', '0:v', '-map', '1:a', '-map', '2:a', '-c:v', 'mpeg4', '-c:a', 'aac', file]);
+  a.equal(r.status, 0, String(r.stderr));
+  const EC = require('../server/export-check');
+  // track 1 first: a reader that keys only on file + second keeps track 0 (the silent one) and says "the source is silent too"
+  const plan = EC.cleanPlan({ audio: [{ src: '/media/two-tracks.mp4', at: 0, dur: 2, audioTrack: 1 },
+    { src: '/media/two-tracks.mp4', at: 0, dur: 2, audioTrack: 0 }] });
+  const got = await EC.check({ ffmpeg: ffmpeg(), file, plan, resolve: () => file, silent: true, mix: null });
+  a.equal(got.sound, true, 'track 1 has a tone: the silent export lost it — both entries must be read');
+  a.equal(got.ok, false);
+});
