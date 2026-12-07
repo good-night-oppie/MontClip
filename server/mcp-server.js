@@ -22,6 +22,7 @@ const { loadEncodeProfiles, listProfilesPublic, resolveProfile, profileSummary }
 
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
+  hashFileSync, resolveSafeUnderRoot,
 } = require("./paths");
 const { downloadImportUrl, kindFromName, maybeFaststart } = require("./import-url");
 const UrlImportPolicy = require("./url-import-policy");
@@ -342,12 +343,12 @@ const DEFAULT_TRACKS = [
 ];
 const NORM_SR = 48000;
 function mediaFile(src) {
-  const p = decodeURIComponent(String(src || "").split("?")[0]);
-  const [root, rel] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7)]
-    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9)] : [null, null];
-  if (!root) return null;
-  const file = path.normalize(path.join(root, rel));
-  return file.startsWith(path.normalize(root + path.sep)) && fs.existsSync(file) ? file : null;
+  let p;
+  try { p = decodeURIComponent(String(src || "").split("?")[0]); } catch { return null; }
+  const [root, rel, checkData] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7), DATA_DIR]
+    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9), null] : [null, null, null];
+  if (!root || !rel) return null;
+  return resolveSafeUnderRoot(root, rel, { dataDir: checkData });
 }
 /** Source seconds a clip consumes: duration × speed, integrating speed keyframes. */
 function clipSourceLen(c) {
@@ -1886,13 +1887,28 @@ async function runTool(name, args, attempt = 0) {
           currentRevision: current.revision || 0, failedOpIndex: null, snapshot: [] }));
       const updates = Array.isArray(args.ops) && args.ops.some(op => ["insert", "overwrite"].includes(op?.op))
         ? await probeMissingMedia(current) : [];
+      const relinkProbes = new Map();
+      if (Array.isArray(args.ops)) {
+        for (const op of args.ops) {
+          if ((op?.op === "relinkMedia" || op?.op === "replaceMedia") && typeof op.src === "string" && !relinkProbes.has(op.src)) {
+            const f = mediaFile(op.src);
+            if (!f) relinkProbes.set(op.src, null);
+            else {
+              const pInfo = await probeFile(f);
+              let sha256;
+              try { sha256 = hashFileSync(f); } catch {}
+              relinkProbes.set(op.src, { ...(pInfo || {}), ...(sha256 ? { sha256 } : {}) });
+            }
+          }
+        }
+      }
       const result = require("./patch-transaction").evaluatePatch(current, args, {
         prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
         savedItems,
         audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },   // stems carry the exported sound: track 0
         checkProfile: resolveProfile,
         deliveryPresets: savedDeliveryPresets(),
-        mediaInfo: (src) => { const f = mediaFile(src); return f ? probeFile(f) : null; },
+        mediaInfo: (src) => (relinkProbes.has(src) ? relinkProbes.get(src) : (mediaFile(src) ? {} : null)),
       });
       if (!result.ok) throw new Error(JSON.stringify(result));
       const { document: proj, notes, toSave, currentRevision: readRev } = result;
@@ -2185,6 +2201,7 @@ async function runTool(name, args, attempt = 0) {
       if (gaps.length) entry.gaps = gaps;
       const probed = await probeFile(target);
       Object.assign(entry, infoForEntry(probed, entry));
+      try { entry.sha256 = hashFileSync(target); } catch {}
       const proj = readProject();
       // import only appends a media entry (never touches clips), so it merges
       // into the live document; keep revisionState.value in step only if it
