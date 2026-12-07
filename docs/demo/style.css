@@ -5286,6 +5286,13 @@ dialog.lt-card h3 { margin: 0 0 6px; font-size: 14px; }
 /* the lines that did not match are grey, as they will be on the timeline */
 .lt-lines { max-height: 40vh; overflow: auto; margin: 8px 0; padding-left: 24px; }
 .lt-lines .lt-grey { color: var(--dim); }
+dialog.runtime-batch-approval { color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 10px; width: min(560px, 92vw); max-height: 85vh; padding: 16px 18px; overflow: auto; margin: auto; box-shadow: 0 16px 40px rgba(0, 0, 0, .42); }
+dialog.runtime-batch-approval::backdrop { background: rgba(0, 0, 0, .48); }
+dialog.runtime-batch-approval h3 { margin: 0 0 8px; font-size: 15px; line-height: 1.4; color: var(--text); }
+dialog.runtime-batch-approval p { margin: 6px 0; font-size: 13px; line-height: 1.55; color: var(--text); }
+dialog.runtime-batch-approval p.rt-ap-foot { font-size: 12px; color: var(--dim); }
+dialog.runtime-batch-approval .rt-ap-status { margin: 8px 0 0; font-size: 12px; color: var(--dim); }
+dialog.runtime-batch-approval .tr-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 14px; }
 /* in a small assistant with the AI settings open, the switch and the pane's Yolo mark step aside (the rule with .cindy-thread above); the top bar's Yolo mark stays */
 /* P4, second half: the plan list in the assistant */
 /* step 3: the plan and the approval card sit in .cindy-thread, after the live log (the thread scrolls; the list is whole in it).

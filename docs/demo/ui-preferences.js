@@ -1072,6 +1072,13 @@
     "ap-done-stale": ["The project changed; this step was not done", "项目改过了，这一步没有做"],
     "ap-done-left": ["You left this chat; this step was not done", "你离开了这个聊天，这一步没有做"],
     "ap-denied": ["Not done. Nothing changed.", "没有做这一步，什么都没改。"],
+    "rt-ap-approved": ["OK recorded for this change. The assistant can apply it once now; if MontClip restarts, you will need to confirm again.", "已记录这次同意（只管这一次；重启 MontClip 后需要再确认一次）。"],
+    "rt-ap-denied": ["Cancelled. Nothing was changed.", "已取消，什么都没改。"],
+    "rt-ap-stale": ["The project changed before you confirmed, so nothing was changed.", "确认前工程已经变动，这次没有改。"],
+    "rt-ap-expired": ["This confirmation timed out after 2 minutes; nothing was changed. Ask the assistant to try again if needed.", "等待超过 2 分钟已过期，什么都没改；还要改的话请让助手再发一次。"],
+    "rt-ap-failed": ["Could not reach MontClip to record your choice; nothing was changed.", "没能连上 MontClip 完成确认，什么都没改。"],
+    "rt-ap-applying": ["Applying…", "正在执行…"],
+    "rt-ap-applying-note": ["Recording your confirmation, please wait…", "正在执行你的确认，请稍候…"],
     // the line for her when ask() is denied inside Cindy (HOST_EMBEDDED; QQ on #219). JJ定稿 (2026-11-07, via Deja; zh and en), word for word
     "ap-embedded-declined": ["This step was not done; nothing was changed. In Cindy, ask the AI in Cindy's own chat instead.", "这一步没有做，什么都没改。在 Cindy 里用 AI，请直接在 Cindy 的对话里说你想做什么。"],
     "ap-listed": ["Plan mode: this step is only listed, not done. Switch to another mode at the top of the assistant to do it.", "计划模式：这一步只列出来，没有做。要做的话，在助手顶部换一种模式。"],
