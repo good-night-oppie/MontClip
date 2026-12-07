@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- In-place overlay duplication (`duplicateToOverlay`), atomic write protection for locked and protected hidden tracks (`lockedTracks` / `hiddenTracks`), content-hashed same-name media disambiguation by `mediaId`, and `POST /api/media/relink` with dual-side `fs.realpath` containment checks and `baseRevision` `409` optimistic concurrency via `server/project-save.js` (#396).
+
 - Timeline patches validate the planned revision and support previewing clip changes and replacing one track.
 
 - Cancelling a static media request no longer stops the internal server. Static file HEAD requests return full resource headers, and GET byte ranges with long decimal offsets are checked against the file size (#390).
