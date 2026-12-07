@@ -80,6 +80,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const publicError = value => require('./tool-error').toolError(value, { dataDir: DATA_DIR });
 const callScope = new AsyncLocalStorage();
 const toolTasks = require('./tool-tasks').createToolTasks({ dir: path.join(ANALYSIS_DIR, 'tool-tasks') });
+const Idempotency = require("./idempotency");
+const idempotency = Idempotency.createIdempotencyLedger({ dataDir: DATA_DIR });
+const sanitizeMcp = (v) => Idempotency.sanitizeReceipt(v, { dataDir: DATA_DIR });
+const inFlightMcpPatches = new Map();
 const LONG_TOOLS = new Set(['montclip_transcribe', 'montclip_captions', 'montclip_songs', 'montclip_highlights']);
 const taskProjects = createProjects({ dataDir: DATA_DIR, projectFile: PROJECT_FILE, libraryDir: LIBRARY_DIR });
 function scopedProjectFile() {
@@ -1154,17 +1158,20 @@ function describeExportJob(j) {
 function describeExportJobText(j) {
   const pct = Math.round((j.progress || 0) * 100);
   if (j.status === "done") {
-    const file = path.join(String(j.src || "").startsWith("/previews/") ? PREVIEWS_DIR : EXPORTS_DIR, path.basename(decodeURIComponent(j.src || "")));
+    const isPreview = String(j.src || "").startsWith("/previews/");
+    const baseName = path.basename(decodeURIComponent(j.src || ""));
+    const diskFile = path.join(String(j.src || "").startsWith("/previews/") ? PREVIEWS_DIR : EXPORTS_DIR, baseName);
+    const relFile = (isPreview ? "previews/" : "exports/") + baseName;
     let size = "";
-    try { size = ` (${(fs.statSync(file).size / 1048576).toFixed(1)} MB)`; } catch {}
+    try { size = ` (${(fs.statSync(diskFile).size / 1048576).toFixed(1)} MB)`; } catch {}
     const outs = j.result && Array.isArray(j.result.outputs) ? j.result.outputs : null;
     if (outs && outs.length > 1) {
       return `Export ${j.id} done — ${outs.filter((o) => o.ok).length} of ${outs.length} files:\n` + outs.map((o) => o.ok
-        ? `✓ ${path.join(EXPORTS_DIR, o.file)}${o.summary ? ` — ${o.summary}` : ""}${o.report ? `\n    ${o.report.ok ? "checks passed" : "CHECK"}: ${publicError(o.report.line)}` : ""}`
-        : `✗ ${o.file}: ${publicError(o.error)}`).join("\n");
+        ? `✓ exports/${path.basename(String(o.file || ""))}${o.summary ? ` — ${o.summary}` : ""}${o.report ? `\n    ${o.report.ok ? "checks passed" : "CHECK"}: ${publicError(o.report.line)}` : ""}`
+        : `✗ ${path.basename(String(o.file || ""))}: ${publicError(o.error)}`).join("\n");
     }
     const rep = outs && outs[0] && outs[0].report;
-    return `Export ${j.id} done → ${file}${size}${j.result && j.result.summary ? `\n${j.result.summary}` : ""}` +
+    return `Export ${j.id} done → ${relFile}${size}${j.result && j.result.summary ? `\n${j.result.summary}` : ""}` +
       `${rep ? `\n${rep.ok ? "Checks passed" : "CHECK"}: ${publicError(rep.line)}` : ""}\nServed at ${BASE}${j.src}`;
   }
   // montclip_export {cancel} also frees the queue of a scope reading, frame, tracking or transcription job
@@ -1363,6 +1370,9 @@ async function proxyTool(args) {
   return list.map(line).join("\n") + (busy() ? "\nStill working — call montclip_proxy again (without create) to check." : "");
 }
 async function exportTool(args) {
+  Idempotency.assertNoForbiddenFields(args);
+  const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
+  if (hasKey) Idempotency.validateIdempotencyKey(args.idempotencyKey);
   if (!(await ensureUIServer())) throw new Error(`the editor server is not running and could not be started on port ${PORT}`);
   let startNote = "";
   if (args.cancel) {
@@ -1371,6 +1381,7 @@ async function exportTool(args) {
     return describeExportJob(r.body);
   }
   let job;
+  let initialReplayed = false;
   if (args.job) {
     const r = await apiJSON("GET", "/api/export/job?id=" + encodeURIComponent(args.job));
     if (r.status !== 200) throw new Error(r.body?.error || "no such export job");
@@ -1378,36 +1389,90 @@ async function exportTool(args) {
   } else {
     if ((args.start != null) !== (args.end != null)) throw new Error("pass start and end together (seconds on the timeline)");
     if (args.start != null && args.range) throw new Error("pass start and end, or range — not both");
+    if (args.segments != null && (args.start != null || args.range != null)) throw new Error("pass segments, or range / start+end — not both");
     const span = args.start != null ? { start: args.start, end: args.end } : args.range;
-    /* the 60 s gate (PG, #321): an agent's full export of more than a minute needs a video check that passed over the whole stretch, or the owner's
-       bypass with a reason. A preview, a short export and the editor's own Export button are not touched. */
     if (args.preview !== true) {
       const proj = readProject(), len = timelineLength(proj), has = (v) => Number.isFinite(v);
+      let stretchLen = 0;
       let a = 0, b = len;
-      if (args.start != null) { a = +args.start; b = +args.end; }
-      else if (args.range !== "entire" && (has(proj.inPoint) || has(proj.outPoint))) { a = has(proj.inPoint) ? Math.max(0, proj.inPoint) : 0; b = has(proj.outPoint) ? Math.min(len, proj.outPoint) : len; }
-      if (b - a > 60) {
+      if (Array.isArray(args.segments) && args.segments.length) {
+        a = Math.min(...args.segments.map((s) => +s.start || 0));
+        b = Math.max(...args.segments.map((s) => +s.end || 0));
+        stretchLen = args.segments.reduce((sum, s) => sum + Math.max(0, (+s.end || 0) - (+s.start || 0)), 0);
+      } else {
+        if (args.start != null) { a = +args.start; b = +args.end; }
+        else if (args.range !== "entire" && (has(proj.inPoint) || has(proj.outPoint))) { a = has(proj.inPoint) ? Math.max(0, proj.inPoint) : 0; b = has(proj.outPoint) ? Math.min(len, proj.outPoint) : len; }
+        stretchLen = b - a;
+      }
+      if (stretchLen > 60) {
         const g = await apiJSON("GET", `/api/review/gate?start=${a}&end=${b}`);
         if (!(g.status === 200 && g.body && g.body.passed)) {
           const why = typeof args.bypassReason === "string" ? args.bypassReason.trim() : "";
-          if (why.length < 5) throw new Error(`this export is ${Math.round(b - a)} s long and has not passed a video check over its whole length (montclip_review {action:"check"}, stretch by stretch, then check again with {action:"gate"}). If the owner told you to export it anyway, pass bypassReason with their instruction in a few words.`);
-          await apiJSON("POST", "/api/review/bypass", { start: a, end: b });   // recorded: when and which stretch, not the words
-          startNote += `Gate bypassed for ${Math.round(b - a)} s (recorded; the reason is not stored).
-`;
+          if (why.length < 5) throw new Error(`this export is ${Math.round(stretchLen)} s long and has not passed a video check over its whole length (montclip_review {action:"check"}, stretch by stretch, then check again with {action:"gate"}). If the owner told you to export it anyway, pass bypassReason with their instruction in a few words.`);
+          await apiJSON("POST", "/api/review/bypass", { start: a, end: b });
+          startNote += `Gate bypassed for ${Math.round(stretchLen)} s (recorded; the reason is not stored).\n`;
         }
       }
     }
-    const r = await apiJSON("POST", "/api/export/request", { range: span, preview: args.preview === true, profile: args.profile, preset: args.preset, delivery: args.delivery, outputs: args.outputs, where: args.where || "auto" });
-    if (r.status !== 200) throw new Error((r.body?.code ? r.body.code + ": " : "") + (r.body?.error || `export request failed (${r.status})`));
+    const payload = {
+      ...(span !== undefined ? { range: span } : {}),
+      preview: args.preview === true,
+      ...(args.profile !== undefined ? { profile: args.profile } : {}),
+      ...(args.preset !== undefined ? { preset: args.preset } : {}),
+      ...(args.delivery !== undefined ? { delivery: args.delivery } : {}),
+      ...(args.outputs !== undefined ? { outputs: args.outputs } : {}),
+      ...(args.segments !== undefined ? { segments: args.segments } : {}),
+      ...(args.concat !== undefined ? { concat: args.concat } : {}),
+      ...(hasKey ? { idempotencyKey: args.idempotencyKey } : {}),
+      where: args.where || "auto",
+    };
+    const r = await apiJSON("POST", "/api/export/request", payload);
+    if (r.status !== 200) {
+      if (hasKey && r.body && r.body.code) {
+        throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: r.body.code, message: r.body.error || `export request failed (${r.status})` })));
+      }
+      throw new Error((r.body?.code ? r.body.code + ": " : "") + (r.body?.error || `export request failed (${r.status})`));
+    }
     job = r.body;
+    initialReplayed = Boolean(job.replayed);
     if (job.notes && job.notes.length) startNote = `Settings adjusted: ${job.notes.join("; ")}\n`;
-    if (args.wait === false) return (job.delivery ? `Output: ${job.delivery}\n` : "") + startNote + describeExportJob(job);
+    if (args.wait === false) {
+      const msg = (job.delivery ? `Output: ${job.delivery}\n` : "") + startNote + describeExportJob(job);
+      return hasKey ? JSON.stringify(sanitizeMcp({
+        ok: true, id: job.id, status: job.status, replayed: initialReplayed,
+        src: job.src || null, result: job.result || null, message: msg,
+      })) : msg;
+    }
   }
-  // a status check answers right away; past the deadline the export goes on (its id is in the reply)
-  if (!(args.job && args.wait !== true))
-    job = await waitJob(job, { every: 1000, timeout: Number.isFinite(args.timeout) && args.timeout > 0 ? args.timeout : 900,
-      what: "export job", keepOnTimeout: true, cancelOnExit: !args.job });
-  return startNote + describeExportJob(job);
+  if (!(args.job && args.wait !== true)) {
+    job = await waitJob(job, {
+      every: 250,
+      timeout: Number.isFinite(args.timeout) && args.timeout > 0 ? args.timeout : 900,
+      what: "export job",
+      keepOnTimeout: true,
+      cancelOnExit: !args.job && !initialReplayed,
+    });
+  }
+  const textOut = startNote + describeExportJob(job);
+  if (hasKey) {
+    if (job.status === "failed" || job.status === "cancelled") {
+      throw new Error(JSON.stringify(sanitizeMcp({
+        ok: false, code: job.code || "EXPORT_FAILED", id: job.id, status: job.status,
+        message: job.error || `export ${job.status}`,
+      })));
+    }
+    return JSON.stringify(sanitizeMcp({
+      ok: true,
+      id: job.id,
+      status: job.status,
+      replayed: initialReplayed,
+      src: job.src || null,
+      file: job.src ? path.basename(decodeURIComponent(job.src)) : null,
+      result: job.result || null,
+      message: textOut,
+    }));
+  }
+  return textOut;
 }
 
 /* ── Frames (montclip_frame) ──
@@ -1879,39 +1944,133 @@ async function runTool(name, args, attempt = 0) {
       });
     }
     case "montclip_patch_project": {
+      const { evaluatePatch, needsBaseRevision, failure } = require("./patch-transaction");
+      Idempotency.assertNoForbiddenFields(args);
+      const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
+      if (hasKey) {
+        try { Idempotency.validateIdempotencyKey(args.idempotencyKey); }
+        catch (err) {
+          let curRev = 0;
+          try { curRev = readProject().revision || 0; } catch {}
+          throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: err.code || "INVALID_IDEMPOTENCY_KEY", currentRevision: curRev, failedOpIndex: null, message: err.message, snapshot: [] })));
+        }
+      }
       const current = readProject();
       const projectId = callScope.getStore()?.projectId || taskProjects.peekActive();
       if (Object.hasOwn(args, "projectId") && args.projectId !== projectId)
-        throw new Error(JSON.stringify({ ok: false, code: "PROJECT_CHANGED", message: "Read the active project before retrying",
-          currentRevision: current.revision || 0, failedOpIndex: null, snapshot: [] }));
-      const updates = Array.isArray(args.ops) && args.ops.some(op => ["insert", "overwrite"].includes(op?.op))
-        ? await probeMissingMedia(current) : [];
-      const result = require("./patch-transaction").evaluatePatch(current, args, {
-        prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
-        savedItems,
-        audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },   // stems carry the exported sound: track 0
-        checkProfile: resolveProfile,
-        deliveryPresets: savedDeliveryPresets(),
-        mediaInfo: (src) => { const f = mediaFile(src); return f ? probeFile(f) : null; },
-      });
-      if (!result.ok) throw new Error(JSON.stringify(result));
-      const { document: proj, notes, toSave, currentRevision: readRev } = result;
-      if (args.dryRun || !result.changed && !toSave.length)
-        return JSON.stringify({ ok: true, dryRun: !!args.dryRun, currentRevision: readRev, changes: result.changes, notes });
-      const disk = readProject();
-      if ((disk.revision || 0) !== readRev)
-        throw new Error(JSON.stringify({ ok: false, code: "CONFLICT", currentRevision: disk.revision,
-          failedOpIndex: null, message: "Re-read the timeline before retrying", snapshot: [] }));
-      proj.revision = readRev + 1;
-      let verWarn = "";
-      writeProject(proj, { guard() {
-        if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== projectId))
-          throw new Error("CONFLICT: re-read the project and retry with the current revision");
-        verWarn = versionBeforeAgent(false);
-      } });
-      revisionState.value = proj.revision;
-      for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
-      return `Patched (revision ${proj.revision}): ${notes.join(" ")}. Now ${proj.clips.length} clip(s), ${proj.media.length} media. UI hot-reloaded.${verWarn}`;
+        throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: "PROJECT_CHANGED", message: "Read the active project before retrying",
+          currentRevision: current.revision || 0, failedOpIndex: null, snapshot: [] })));
+      if (Object.hasOwn(args, "dryRun") && typeof args.dryRun !== "boolean")
+        throw new Error(JSON.stringify(sanitizeMcp(failure(current, "INVALID_PATCH", "dryRun must be boolean"))));
+
+      const sequenceId = SeqLib.activeId(current) || "default";
+      const scope = hasKey && !args.dryRun
+        ? { projectId: projectId || "default", sequenceId, surface: "mcp:montclip_patch_project", idempotencyKey: args.idempotencyKey }
+        : null;
+      let digestInfo = null;
+      if (scope) {
+        const existing = idempotency.get(scope);
+        const required = existing ? existing.hasBaseRevision : needsBaseRevision(current);
+        try { digestInfo = Idempotency.patchRequestDigest(args, { required }); }
+        catch (err) {
+          const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
+          throw new Error(JSON.stringify(sanitizeMcp(failure(current, c, err.message))));
+        }
+        const sKey = Idempotency.scopeKeyOf(scope);
+        const inflight = inFlightMcpPatches.get(sKey);
+        if (inflight) {
+          if (inflight.digest !== digestInfo.digest)
+            throw new Error(JSON.stringify(sanitizeMcp(failure(current, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters"))));
+          const shared = await inflight.promise;
+          return JSON.stringify(sanitizeMcp({ ...shared, replayed: true }));
+        }
+        if (existing) {
+          if (existing.digest !== digestInfo.digest)
+            throw new Error(JSON.stringify(sanitizeMcp(failure(current, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters"))));
+          if ((current.revision ?? 0) !== existing.committedRevision)
+            throw new Error(JSON.stringify(sanitizeMcp(failure(current, "CONFLICT", "Project revision advanced past the committed receipt; re-read the timeline before retrying"))));
+          return JSON.stringify(sanitizeMcp({ ...existing.receipt, replayed: true }));
+        }
+      }
+
+      const executePatch = async () => {
+        const updates = Array.isArray(args.ops) && args.ops.some(op => ["insert", "overwrite"].includes(op?.op))
+          ? await probeMissingMedia(current) : [];
+        const result = evaluatePatch(current, args, {
+          prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
+          savedItems,
+          audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },
+          checkProfile: resolveProfile,
+          deliveryPresets: savedDeliveryPresets(),
+          mediaInfo: (src) => { const f = mediaFile(src); return f ? probeFile(f) : null; },
+        });
+        if (!result.ok) throw new Error(JSON.stringify(sanitizeMcp(result)));
+        const { document: proj, notes, toSave, currentRevision: readRev } = result;
+        if (args.dryRun || (!result.changed && !toSave.length)) {
+          const noOpOut = sanitizeMcp({
+            ok: true,
+            dryRun: !!args.dryRun,
+            revision: readRev,
+            currentRevision: readRev,
+            ...(scope ? { replayed: false } : {}),
+            changes: result.changes,
+            notes,
+          });
+          if (scope) {
+            idempotency.savePatch({
+              ...scope, digest: digestInfo.digest, hasBaseRevision: digestInfo.hasBaseRevision,
+              committedRevision: readRev, receipt: noOpOut,
+            });
+          }
+          return JSON.stringify(noOpOut);
+        }
+        const disk = readProject();
+        if ((disk.revision || 0) !== readRev)
+          throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: "CONFLICT", currentRevision: disk.revision,
+            failedOpIndex: null, message: "Re-read the timeline before retrying", snapshot: [] })));
+        proj.revision = readRev + 1;
+        let verWarn = "";
+        writeProject(proj, { guard() {
+          if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== projectId))
+            throw new Error("CONFLICT: re-read the project and retry with the current revision");
+          verWarn = versionBeforeAgent(false);
+        } });
+        revisionState.value = proj.revision;
+        for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
+        const msg = `Patched (revision ${proj.revision}): ${notes.join(" ")}. Now ${proj.clips.length} clip(s), ${proj.media.length} media. UI hot-reloaded.${verWarn}`;
+        if (scope) {
+          const receipt = sanitizeMcp({
+            ok: true,
+            replayed: false,
+            revision: proj.revision,
+            dryRun: false,
+            changes: result.changes,
+            notes,
+            message: msg,
+          });
+          idempotency.savePatch({
+            ...scope, digest: digestInfo.digest, hasBaseRevision: digestInfo.hasBaseRevision,
+            committedRevision: proj.revision, receipt,
+          });
+          return JSON.stringify(receipt);
+        }
+        return msg;
+      };
+
+      if (scope) {
+        const sKey = Idempotency.scopeKeyOf(scope);
+        let settle;
+        const pShare = new Promise((r) => { settle = r; });
+        inFlightMcpPatches.set(sKey, { digest: digestInfo.digest, promise: pShare });
+        try {
+          const outStr = await executePatch();
+          settle(JSON.parse(outStr));
+          return outStr;
+        } finally {
+          inFlightMcpPatches.delete(sKey);
+        }
+      }
+      return executePatch();
     }
     case "montclip_set_project": {
       const doc = args.project;
@@ -2269,11 +2428,13 @@ async function handle(msg) {
         send({ jsonrpc: "2.0", id, result: { content } });
       } catch (e) {
         let receipt;
-        if (params.name === "montclip_patch_project") {
+        if (params.name === "montclip_patch_project" || params.name === "montclip_export") {
           try { receipt = JSON.parse(e.message); } catch { /* ordinary invocation error */ }
         }
-        const detail = receipt?.ok === false ? publicError(receipt) : null;
-        const text = detail ? detail.code + " at revision " + detail.currentRevision + ": " + detail.message : publicError(e.message);
+        const detail = receipt?.ok === false ? sanitizeMcp(publicError(receipt)) : null;
+        const text = detail
+          ? detail.code + (detail.currentRevision !== undefined ? " at revision " + detail.currentRevision : "") + ": " + detail.message
+          : sanitizeMcp(publicError(e.message));
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Error: " + text }],
           ...(detail ? { structuredContent: detail } : {}), isError: true } });
       } finally {
