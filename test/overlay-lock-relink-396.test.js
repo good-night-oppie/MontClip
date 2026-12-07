@@ -465,3 +465,121 @@ test("V2/V3 serialization & root-junction defense: UI projectJSON preserves sha2
   try { fs.unlinkSync(mediaDir); } catch {}
   fs.mkdirSync(mediaDir, { recursive: true });
 });
+
+test("POST_PATCH_OPS and PUT_PATCH_OPS export identical explicit action sets including duplicateToOverlay", () => {
+  const { POST_PATCH_OPS, PUT_PATCH_OPS } = require("../server/server");
+  assert.equal(Array.isArray(POST_PATCH_OPS), true);
+  assert.equal(Array.isArray(PUT_PATCH_OPS), true);
+  assert.notEqual(POST_PATCH_OPS, PUT_PATCH_OPS, "defined independently so editing only one side fails parity");
+  const postSet = new Set(POST_PATCH_OPS);
+  const putSet = new Set(PUT_PATCH_OPS);
+  assert.equal(POST_PATCH_OPS.length, postSet.size, "POST_PATCH_OPS has no duplicate entries");
+  assert.equal(PUT_PATCH_OPS.length, putSet.size, "PUT_PATCH_OPS has no duplicate entries");
+  assert.equal(postSet.size, putSet.size, "POST_PATCH_OPS and PUT_PATCH_OPS have identical element counts");
+  assert.deepEqual([...postSet].sort(), [...putSet].sort(), "POST_PATCH_OPS and PUT_PATCH_OPS sorted sets match exactly");
+  assert.equal(postSet.has("duplicateToOverlay"), true);
+  assert.equal(putSet.has("duplicateToOverlay"), true);
+  assert.equal(postSet.has("savePreset"), false);
+  assert.equal(postSet.has("saveTemplate"), false);
+  assert.equal(putSet.has("savePreset"), false);
+  assert.equal(putSet.has("saveTemplate"), false);
+});
+
+test("PUT /api/project {ops} supports duplicateToOverlay without lengthening duration and enforces lockedTracks/hiddenTracks LOCKED", async (t) => {
+  const initial = seedProject({
+    revision: 5,
+    tracks: [
+      { id: "V3", type: "video", name: "V3" },
+      { id: "V2", type: "video", name: "V2" },
+      { id: "V1", type: "video", name: "V1" },
+      { id: "A1", type: "audio", name: "A1" },
+    ],
+    media: [{ id: "m_v", name: "clip.mp4", kind: "video", src: "/media/clip.mp4", duration: 20 }],
+    clips: [
+      { id: "c_open", mediaId: "m_v", kind: "video", track: "V1", start: 0, in: 0, duration: 4 },
+      { id: "c_mid", mediaId: "m_v", kind: "video", track: "V1", start: 4, in: 2, duration: 4 },
+      { id: "c_tail", mediaId: "m_v", kind: "video", track: "V1", start: 8, in: 6, duration: 4 },
+    ],
+  });
+  const dir = makeDataDir(t, initial);
+  fs.mkdirSync(path.join(dir, "media"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "media", "clip.mp4"), "fake-mp4-bytes");
+  const projectFile = path.join(dir, "project.json");
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+  await fetch(base + "/api/projects");
+  const projectId = (await fetch(base + "/api/project")).headers.get("x-fablecut-project");
+  const projDurOf = (doc) => doc.clips.reduce((mx, c) => Math.max(mx, (c.start || 0) + (c.duration || 0)), 0);
+
+  // Positive case: PUT /api/project { projectId, baseRevision, ops: [{ op: "duplicateToOverlay" }] }
+  const putOk = await fetch(base + "/api/project", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-FableCut-Project": projectId },
+    body: JSON.stringify({
+      projectId,
+      baseRevision: 5,
+      ops: [{ op: "duplicateToOverlay", id: "c_mid" }],
+    }),
+  });
+  assert.equal(putOk.status, 200);
+  const putOkBody = await putOk.json();
+  assert.equal(putOkBody.ok, true);
+  assert.equal(putOkBody.revision, 6);
+  const afterDup = readProject(dir);
+  assert.equal(projDurOf(afterDup), 12, "project total duration stays 12s");
+  const v2Copies = afterDup.clips.filter((c) => c.track === "V2");
+  assert.equal(v2Copies.length, 1);
+  assert.notEqual(v2Copies[0].id, "c_mid");
+  assert.equal(v2Copies[0].start, 4);
+  assert.equal(v2Copies[0].in, 2);
+  assert.equal(v2Copies[0].duration, 4);
+  assert.equal(v2Copies[0].unlinked, true);
+
+  // Also verify POST /api/project/patch now accepts full set ops (e.g. setProject setting lockedTracks & hiddenTracks)
+  const lockSetup = await fetch(base + "/api/project/patch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      projectId,
+      baseRevision: 6,
+      ops: [
+        { op: "addClip", clip: { id: "c_v3_seed", kind: "text", track: "V3", start: 0, duration: 2, props: { text: "seed" } } },
+        { op: "setProject", set: { lockedTracks: ["V2"], hiddenTracks: ["V3"] } },
+      ],
+    }),
+  });
+  assert.equal(lockSetup.status, 200);
+  const lockedBytes = fs.readFileSync(projectFile);
+  assert.equal(readProject(dir).revision, 7);
+
+  // Negative 1: target track in lockedTracks -> 409 LOCKED, zero bytes/revision mutated
+  const putLocked = await fetch(base + "/api/project", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-FableCut-Project": projectId },
+    body: JSON.stringify({
+      projectId,
+      baseRevision: 7,
+      ops: [{ op: "duplicateToOverlay", id: "c_open", track: "V2" }],
+    }),
+  });
+  assert.equal(putLocked.status, 409);
+  const putLockedBody = await putLocked.json();
+  assert.equal(putLockedBody.code, "LOCKED");
+  assert.equal(Buffer.compare(fs.readFileSync(projectFile), lockedBytes), 0, "lockedTracks refusal leaves project.json bytes untouched");
+  assert.equal(readProject(dir).revision, 7);
+
+  // Negative 2: target track in hiddenTracks -> 409 LOCKED, zero bytes/revision mutated
+  const putHidden = await fetch(base + "/api/project", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-FableCut-Project": projectId },
+    body: JSON.stringify({
+      projectId,
+      baseRevision: 7,
+      ops: [{ op: "duplicateToOverlay", id: "c_tail", track: "V3" }],
+    }),
+  });
+  assert.equal(putHidden.status, 409);
+  const putHiddenBody = await putHidden.json();
+  assert.equal(putHiddenBody.code, "LOCKED");
+  assert.equal(Buffer.compare(fs.readFileSync(projectFile), lockedBytes), 0, "hiddenTracks refusal leaves project.json bytes untouched");
+  assert.equal(readProject(dir).revision, 7);
+});
