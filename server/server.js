@@ -1503,6 +1503,13 @@ async function handleRequest(req, res) {
     const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
     try {
       const args = JSON.parse((await readBody(req)).toString("utf8"));
+      Idempotency.assertNoForbiddenFields(args);
+      const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
+      if (hasKey) Idempotency.validateIdempotencyKey(args.idempotencyKey);
+      if (Object.hasOwn(args || {}, "dryRun") && typeof args.dryRun !== "boolean") {
+        sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", message: "dryRun must be boolean" });
+        return;
+      }
       const project = projects.peekActive();
       const current = readCurrent();
       if (!project || args.projectId !== project) {
