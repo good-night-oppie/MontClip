@@ -1571,6 +1571,7 @@ async function handleRequest(req, res) {
           ok: true,
           revision,
           dryRun: !!args.dryRun,
+          ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
           ...(scope ? { replayed: false } : {}),
           changes: result.changes,
           notes: result.notes,
@@ -1602,6 +1603,11 @@ async function handleRequest(req, res) {
           if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
             errStatus = err.status || 400;
             errBody = sanitizeHttp({ ok: false, code: err.code, message: err.message });
+          } else if (err && (err.code === "WRITER_BUSY" || err.message === "CONFLICT: another writer is saving this project")) {
+            let cur = { revision: 0, clips: [] };
+            try { cur = readCurrent(); } catch {}
+            errStatus = 409;
+            errBody = sanitizeHttp(failure(cur, "WRITER_BUSY", err.message));
           } else if (err && typeof err.message === "string" && err.message.startsWith("CONFLICT:")) {
             let cur = { revision: 0, clips: [] };
             try { cur = readCurrent(); } catch {}
@@ -1620,6 +1626,10 @@ async function handleRequest(req, res) {
     } catch (err) {
       if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
         sendJSON(res, err.status || 400, sanitizeHttp({ ok: false, code: err.code, message: err.message }));
+      } else if (err && (err.code === "WRITER_BUSY" || err.message === "CONFLICT: another writer is saving this project")) {
+        let cur = { revision: 0, clips: [] };
+        try { cur = readCurrent(); } catch {}
+        sendJSON(res, 409, sanitizeHttp(failure(cur, "WRITER_BUSY", err.message)));
       } else if (err && typeof err.message === "string" && err.message.startsWith("CONFLICT:")) {
         let cur = { revision: 0, clips: [] };
         try { cur = readCurrent(); } catch {}
@@ -1631,6 +1641,24 @@ async function handleRequest(req, res) {
     return;
   }
   if (p === "/api/project" && req.method === "PUT") {
+    const mapPutException = (e) => {
+      if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY")) {
+        return { status: e.status || 400, body: sanitizeHttp({ ok: false, code: e.code, error: e.message }) };
+      }
+      if (e && e.code === "STALE_PLAN") {
+        return { status: 409, body: sanitizeHttp({ ok: false, status: 409, code: "STALE_PLAN", error: e.userMessage, message: e.userMessage, userMessage: e.userMessage, messages: e.messages }) };
+      }
+      if (e && (e.code === "PROJECT_CHANGED" || e.code === "PROJECT_MISMATCH")) {
+        return { status: 409, body: sanitizeHttp({ code: "PROJECT_CHANGED", error: e.message, revision: e.revision || 0, project: e.project }) };
+      }
+      if (e && (e.code === "STALE_REVISION" || e.code === "REVISION_CONFLICT")) {
+        return { status: 409, body: sanitizeHttp({ code: "STALE_REVISION", error: e.message, revision: e.revision || 0 }) };
+      }
+      if (e && e.code === "WRITER_BUSY") {
+        return { status: 409, body: sanitizeHttp({ code: "WRITER_BUSY", error: e.message }) };
+      }
+      return { status: (e && e.status) || 400, body: sanitizeHttp({ error: e && e.message ? e.message : String(e) }) };
+    };
     try {
       const body = await readBody(req);
       const rawData = JSON.parse(body.toString("utf8")); // validate JSON
@@ -1652,6 +1680,10 @@ async function handleRequest(req, res) {
       }
       // Patch payload ({ops, baseRevision?, batchId?}) routed through shared evaluatePatch transaction gate
       if (Array.isArray(data.ops) && !Array.isArray(data.clips)) {
+        if (Object.hasOwn(data, "dryRun") && typeof data.dryRun !== "boolean") {
+          sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", error: "dryRun must be boolean", message: "dryRun must be boolean" });
+          return;
+        }
         if (data.batchId != null && (typeof data.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(data.batchId))) {
           sendJSON(res, 400, { error: "batchId must be 1–128 letters, digits, _, ., : or -" });
           return;
@@ -1669,30 +1701,133 @@ async function handleRequest(req, res) {
           language: lang,
           ...(rawBase !== undefined ? { baseRevision: baseRevision !== null ? baseRevision : rawBase } : {}),
         };
-        const result = await evaluateServerPatch(cur, patchArgs, PUT_PATCH_OPS);
-        if (!result.ok) {
-          if (result.code === "CONFLICT") {
-            sendJSON(res, 409, { ...result, status: 409, code: "STALE_PLAN", error: result.userMessage, message: result.userMessage });
+        const { needsBaseRevision, failure } = require("./patch-transaction");
+        const sequenceId = require("../sequences").activeId(cur) || "default";
+        const putOpsScope = hasPutKey && !patchArgs.dryRun
+          ? { projectId: open || "default", sequenceId, surface: "http:PUT:/api/project/ops", idempotencyKey: rawData.idempotencyKey }
+          : null;
+        let digestInfo = null;
+        if (putOpsScope) {
+          const existing = idempotency.get(putOpsScope);
+          const required = existing ? existing.hasBaseRevision : needsBaseRevision(cur);
+          try { digestInfo = Idempotency.patchRequestDigest(patchArgs, { required }); }
+          catch (err) {
+            const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
+            const fail = failure(cur, c, err.message, null, lang);
+            sendJSON(res, 400, sanitizeHttp({ ...fail, error: fail.message }));
             return;
           }
-          const status = result.code === "INVALID_PATCH" || result.code === "INVALID_BASE_REVISION" ? 400 : 409;
-          sendJSON(res, status, { ...result, error: result.message });
-          return;
+          const sKey = Idempotency.scopeKeyOf(putOpsScope);
+          const inflight = inFlightPatches.get(sKey);
+          if (inflight) {
+            if (inflight.digest !== digestInfo.digest) {
+              const fail = failure(cur, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters", null, lang);
+              sendJSON(res, 409, sanitizeHttp({ ...fail, error: fail.message }));
+              return;
+            }
+            const shared = await inflight.promise;
+            if (!shared.ok) {
+              sendJSON(res, shared.status, sanitizeHttp(shared.body));
+              return;
+            }
+            sendJSON(res, 200, sanitizeHttp({ ...shared.body, replayed: true }));
+            return;
+          }
+          if (existing) {
+            if (existing.digest !== digestInfo.digest) {
+              const fail = failure(cur, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters", null, lang);
+              sendJSON(res, 409, sanitizeHttp({ ...fail, error: fail.message }));
+              return;
+            }
+            if ((cur.revision ?? 0) !== existing.committedRevision) {
+              const fail = failure(cur, "CONFLICT", "Project revision advanced past the committed receipt; re-read the timeline before retrying", null, lang);
+              sendJSON(res, 409, sanitizeHttp({ ...fail, error: fail.message }));
+              return;
+            }
+            sendJSON(res, 200, sanitizeHttp({ ...existing.receipt, replayed: true }));
+            return;
+          }
         }
-        if (patchArgs.dryRun || !result.changed) {
-          sendJSON(res, 200, { ok: true, revision: result.currentRevision, dryRun: !!patchArgs.dryRun, changes: result.changes, notes: result.notes });
-          return;
+        const batchField = typeof data.batchId === "string" && data.batchId ? { batchId: data.batchId } : {};
+        const executePutOps = async () => {
+          const result = await evaluateServerPatch(cur, patchArgs, PUT_PATCH_OPS);
+          if (!result.ok) {
+            if (result.code === "CONFLICT") {
+              return { status: 409, body: sanitizeHttp({ ...result, status: 409, code: "STALE_PLAN", error: result.userMessage, message: result.userMessage }) };
+            }
+            const status = result.code === "INVALID_PATCH" || result.code === "INVALID_BASE_REVISION" ? 400 : 409;
+            return { status, body: sanitizeHttp({ ...result, error: result.message }) };
+          }
+          if (patchArgs.dryRun || !result.changed) {
+            const noOpReceipt = sanitizeHttp({
+              ok: true,
+              revision: result.currentRevision,
+              dryRun: !!patchArgs.dryRun,
+              ...batchField,
+              ...(putOpsScope ? { replayed: false } : {}),
+              changes: result.changes,
+              notes: result.notes,
+            });
+            if (putOpsScope) {
+              idempotency.savePatch({
+                ...putOpsScope,
+                digest: digestInfo.digest,
+                hasBaseRevision: digestInfo.hasBaseRevision,
+                committedRevision: result.currentRevision,
+                receipt: noOpReceipt,
+              });
+            }
+            return { status: 200, body: noOpReceipt };
+          }
+          result.document.revision = result.currentRevision + 1;
+          projects.saveOpen(result.document, {
+            projectId: meant,
+            expectedRevision: result.currentRevision,
+            baseRevision,
+            language: lang,
+            batchId: data.batchId || null,
+          });
+          onFsChange();
+          const receipt = sanitizeHttp({
+            ok: true,
+            revision: result.document.revision,
+            ...batchField,
+            ...(putOpsScope ? { replayed: false } : {}),
+            changes: result.changes,
+            notes: result.notes,
+          });
+          if (putOpsScope) {
+            idempotency.savePatch({
+              ...putOpsScope,
+              digest: digestInfo.digest,
+              hasBaseRevision: digestInfo.hasBaseRevision,
+              committedRevision: result.document.revision,
+              receipt,
+            });
+          }
+          return { status: 200, body: receipt };
+        };
+        if (putOpsScope) {
+          const sKey = Idempotency.scopeKeyOf(putOpsScope);
+          let settle;
+          const pShare = new Promise((r) => { settle = r; });
+          inFlightPatches.set(sKey, { digest: digestInfo.digest, promise: pShare });
+          try {
+            const out = await executePutOps();
+            const outBody = sanitizeHttp(out.body);
+            settle({ ok: out.status === 200, status: out.status, body: outBody });
+            sendJSON(res, out.status, outBody);
+          } catch (e) {
+            const mapped = mapPutException(e);
+            settle({ ok: false, status: mapped.status, body: mapped.body });
+            sendJSON(res, mapped.status, mapped.body);
+          } finally {
+            inFlightPatches.delete(sKey);
+          }
+        } else {
+          const out = await executePutOps();
+          sendJSON(res, out.status, out.body);
         }
-        result.document.revision = result.currentRevision + 1;
-        projects.saveOpen(result.document, {
-          projectId: meant,
-          expectedRevision: result.currentRevision,
-          baseRevision,
-          language: lang,
-          batchId: data.batchId || null,
-        });
-        onFsChange();
-        sendJSON(res, 200, { ok: true, revision: result.document.revision, changes: result.changes, notes: result.notes });
         return;
       }
       if (data.batchId != null && (typeof data.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(data.batchId))) {
@@ -1707,10 +1842,14 @@ async function handleRequest(req, res) {
       let curDoc = {};
       try { curDoc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
       const openProj = projects.peekActive();
+      const forcePut = url.searchParams.get("force") === "1";
+      const putBatchField = typeof data.batchId === "string" && data.batchId ? { batchId: data.batchId } : {};
       const putScope = hasPutKey && !data.dryRun
         ? { projectId: openProj || "default", sequenceId: require("../sequences").activeId(curDoc) || "default", surface: "http:/api/project", idempotencyKey: rawData.idempotencyKey }
         : null;
-      const putDigest = putScope ? Idempotency.sha256Hex(Idempotency.canonicalJSON(doc)) : null;
+      const putDigest = putScope
+        ? Idempotency.sha256Hex(Idempotency.canonicalJSON({ doc, baseRevision, batchId: data.batchId || null, force: forcePut }))
+        : null;
       if (putScope) {
         if (meant && openProj && meant !== openProj) {
           sendJSON(res, 409, { code: "PROJECT_CHANGED", error: "another project is open now", revision: curDoc.revision || 0, project: openProj });
@@ -1733,11 +1872,16 @@ async function handleRequest(req, res) {
       projects.saveOpen(doc, {
         projectId: meant,
         baseRevision,
-        force: url.searchParams.get("force") === "1",
+        force: forcePut,
         language: lang,
         batchId: data.batchId || null,
       });
-      const putReceipt = { ok: true, revision: doc.revision, ...(putScope ? { replayed: false } : {}) };
+      const putReceipt = sanitizeHttp({
+        ok: true,
+        revision: doc.revision,
+        ...putBatchField,
+        ...(putScope ? { replayed: false } : {}),
+      });
       if (putScope) {
         idempotency.savePatch({
           ...putScope, digest: putDigest, hasBaseRevision: true, committedRevision: doc.revision || 0, receipt: putReceipt,
@@ -1745,19 +1889,8 @@ async function handleRequest(req, res) {
       }
       sendJSON(res, 200, putReceipt);
     } catch (e) {
-      if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY")) {
-        sendJSON(res, e.status || 400, sanitizeHttp({ ok: false, code: e.code, error: e.message }));
-      } else if (e && e.code === "STALE_PLAN") {
-        sendJSON(res, 409, { ok: false, status: 409, code: "STALE_PLAN", error: e.userMessage, message: e.userMessage, userMessage: e.userMessage, messages: e.messages });
-      } else if (e && (e.code === "PROJECT_CHANGED" || e.code === "PROJECT_MISMATCH")) {
-        sendJSON(res, 409, { code: "PROJECT_CHANGED", error: e.message, revision: e.revision || 0, project: e.project });
-      } else if (e && (e.code === "STALE_REVISION" || e.code === "REVISION_CONFLICT")) {
-        sendJSON(res, 409, { code: "STALE_REVISION", error: e.message, revision: e.revision || 0 });
-      } else if (e && e.code === "WRITER_BUSY") {
-        sendJSON(res, 409, { code: "WRITER_BUSY", error: e.message });
-      } else {
-        sendJSON(res, (e && e.status) || 400, sanitizeHttp({ error: e && e.message ? e.message : String(e) }));
-      }
+      const mapped = mapPutException(e);
+      sendJSON(res, mapped.status, mapped.body);
     }
     return;
   }
