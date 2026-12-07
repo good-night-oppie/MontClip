@@ -58,6 +58,7 @@ const { denoiseFile, AMOUNT_IDS: DENOISE_AMOUNTS } = require("./denoise");
 
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR,
+  hashFileSync, resolveSafeUnderRoot, resolveControlledMediaPath,
   PROJECT_FILE, LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
 } = require("./paths");
 /** Uploads arrive here first (same volume as media/; a dot folder, so never served). At start only .part files older than
@@ -467,13 +468,12 @@ function run(cmd, args) {
  *  Every src-accepting endpoint resolves through here: basename alone is not
  *  enough (library has subfolders) and a bare join is a traversal hole. */
 function resolveSrc(src) {
-  const p = decodeURIComponent(String(src || "").split("?")[0]);
-  const [root, rel] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7)]
-    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9)] : [null, null];
+  let p;
+  try { p = decodeURIComponent(String(src || "").split("?")[0]); } catch { return null; }
+  const [root, rel, checkData] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7), DATA_DIR]
+    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9), null] : [null, null, null];
   if (!root || !rel) return null;
-  const file = path.normalize(path.join(root, rel));
-  if (!file.startsWith(path.normalize(root + path.sep))) return null;
-  try { return fs.statSync(file).isFile() ? file : null; } catch { return null; }
+  return resolveSafeUnderRoot(root, rel, { dataDir: checkData });
 }
 
 /** An explicit absolute/relative path argument → an existing file, or null.
@@ -1426,7 +1426,9 @@ async function handleRequest(req, res) {
         sendJSON(res, 409, failure(current, "PROJECT_CHANGED", "Read the active project before retrying"));
         return;
       }
-      const actions = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
+      const actions = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions",
+        "duplicateToOverlay", "split", "rippleDelete", "closeGap", "lift", "extract",
+        "rippleTrim", "roll", "slip", "slide", "insert", "overwrite", "crossfade"];
       const result = evaluatePatch(current, args, { allowedOps: actions });
       if (!result.ok) { sendJSON(res, 409, result); return; }
       if (result.toSave.length) throw new Error("Project patches cannot save library items");
@@ -1578,6 +1580,100 @@ async function handleRequest(req, res) {
   /* API: where might a missing file be now? Body {media:[{id, name, size?}]} →
      {candidates:{id:[{src, name, size, score, why}]}} — files under media/ and
      library/ ranked by name and size (MediaLib.relinkScore), best first, at most 5 each. */
+  /* API: one-step controlled media relink (MontClip #396).
+     Strictly validates target under MEDIA_DIR via dual-side fs.realpath (blocks .., external paths,
+     drive escapes, symlinks and Windows junctions without leaking host paths), and saves atomically
+     through server/project-save.js with projectId & baseRevision 409 optimistic concurrency checks. */
+  if (p === "/api/media/relink" && req.method === "POST") {
+    const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+    let body;
+    try { body = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
+    catch {
+      sendJSON(res, 400, { ok: false, code: "INVALID_REQUEST", message: "Request body must be valid JSON" });
+      return;
+    }
+    const mediaId = typeof (body?.mediaId ?? body?.id) === "string" ? String(body.mediaId ?? body.id).trim() : "";
+    if (!mediaId) {
+      sendJSON(res, 400, { ok: false, code: "INVALID_MEDIA_ID", message: "mediaId is required" });
+      return;
+    }
+    const rawTarget = body?.src ?? body?.targetPath ?? body?.newSrc ?? body?.path;
+    const resolved = await resolveControlledMediaPath(MEDIA_DIR, rawTarget, { dataDir: DATA_DIR });
+    if (!resolved.ok) {
+      sendJSON(res, resolved.status, { ok: false, code: resolved.code, message: resolved.message });
+      return;
+    }
+    let current;
+    try { current = readCurrent(); }
+    catch {
+      sendJSON(res, 500, { ok: false, code: "PROJECT_READ_FAILED", message: "Unable to read active project" });
+      return;
+    }
+    const currentRevision = current.revision ?? 0;
+    const open = projects.peekActive();
+    const reqProjectId = Object.hasOwn(body, "projectId") && body.projectId != null
+      ? body.projectId
+      : (req.headers["x-fablecut-project"] || undefined);
+    if (reqProjectId !== undefined && (typeof reqProjectId !== "string" || reqProjectId !== open)) {
+      sendJSON(res, 409, { ok: false, code: "PROJECT_CHANGED", message: "Read the active project before retrying", currentRevision });
+      return;
+    }
+    if (!Object.hasOwn(body, "baseRevision") || !Number.isSafeInteger(body.baseRevision) || body.baseRevision < 0) {
+      sendJSON(res, 400, { ok: false, code: "INVALID_BASE_REVISION", message: "baseRevision must be a non-negative safe integer", currentRevision });
+      return;
+    }
+    if (body.baseRevision !== currentRevision) {
+      sendJSON(res, 409, { ok: false, code: "CONFLICT", message: "Stale baseRevision — project changed since it was read", currentRevision });
+      return;
+    }
+    try {
+      const existingEntry = (current.media || []).find((m) => m && m.id === mediaId);
+      if (!existingEntry) {
+        sendJSON(res, 404, { ok: false, code: "MEDIA_NOT_FOUND", message: "Media entry not found in project", currentRevision });
+        return;
+      }
+      const probed = await probeFile(resolved.file);
+      const info = {
+        ...(probed ? infoForEntry(probed, {}) : { size: resolved.size }),
+        ...(probed && probed.duration > 0 ? { duration: probed.duration } : {}),
+        ...(probed && probed.width > 0 ? { width: probed.width, height: probed.height } : {}),
+        size: resolved.size,
+        sha256: hashFileSync(resolved.file),
+      };
+      const nextDoc = structuredClone(current);
+      const { notes } = require("./project-ops").applyPatch(
+        nextDoc,
+        [{ op: "relinkMedia", id: mediaId, src: resolved.src, ...(typeof body.name === "string" && body.name.trim() ? { name: body.name } : {}) }],
+        { mediaInfo: () => info }
+      );
+      nextDoc.revision = currentRevision + 1;
+      require("./project-save").saveProject(PROJECT_FILE, nextDoc, {
+        guard() {
+          const latest = readCurrent();
+          if (projects.peekActive() !== open) {
+            throw Object.assign(new Error("CONFLICT: active project changed before save"), { code: "PROJECT_CHANGED" });
+          }
+          if ((latest.revision ?? 0) !== currentRevision) {
+            throw Object.assign(new Error("CONFLICT: project revision changed before save"), { code: "CONFLICT" });
+          }
+          history.beforeAgent("Before media relink");
+        },
+      });
+      broadcast("change");
+      const updated = nextDoc.media.find((m) => m && m.id === mediaId);
+      sendJSON(res, 200, { ok: true, revision: nextDoc.revision, media: updated, notes });
+    } catch (err) {
+      if (err && (err.code === "CONFLICT" || err.code === "PROJECT_CHANGED" || /^CONFLICT:/.test(String(err.message || "")))) {
+        const latestRev = (() => { try { return readCurrent().revision ?? 0; } catch { return currentRevision; } })();
+        const code = err.code === "PROJECT_CHANGED" ? "PROJECT_CHANGED" : "CONFLICT";
+        sendJSON(res, 409, { ok: false, code, message: "Project changed before relink could be saved", currentRevision: latestRev });
+      } else {
+        sendJSON(res, 400, { ok: false, code: "INVALID_RELINK", message: "Unable to relink media entry to target file" });
+      }
+    }
+    return;
+  }
+
   if (p === "/api/relink/candidates" && req.method === "POST") {
     try {
       const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
@@ -1587,7 +1683,7 @@ async function handleRequest(req, res) {
         let list = [];
         try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
         for (const e of list) {
-          if (e.name.startsWith(".")) continue;
+          if (e.name.startsWith(".") || e.isSymbolicLink()) continue;
           const full = path.join(d, e.name);
           if (e.isDirectory()) { if (depth < 6 && !(root === LIBRARY_DIR && /^(presets|templates|fonts)$/.test(e.name) && depth === 0)) walk(root, prefix, full, depth + 1); continue; }
           let size = 0;
@@ -1805,7 +1901,13 @@ async function handleRequest(req, res) {
       // the page's 「正在导入… n%」 for this file (?ticket= from importFiles): how far the faststart tidy is, over SSE
       const ticket = url.searchParams.get("ticket");
       await faststart(target, /^[A-Za-z0-9_-]{1,40}$/.test(ticket || "") ? { onProgress: (frac) => broadcast("upload", JSON.stringify({ ticket, frac })) } : undefined);
-      sendJSON(res, 200, { ok: true, ...await prepareMedia(target) });
+      const prepared = await prepareMedia(target);
+      let sha256;
+      try {
+        const finalFile = (typeof resolveSrc === "function" ? resolveSrc(prepared.src) : null) || target;
+        if (typeof hashFileSync === "function") sha256 = hashFileSync(finalFile);
+      } catch {}
+      sendJSON(res, 200, { ok: true, ...prepared, ...(sha256 ? { sha256 } : {}) });
     } catch (e) { sendJSON(res, ["FLV_TRANSCODE_REQUIRED","FLV_READABLE_CONSENT_REQUIRED","FLV_TIMELINE_GAP"].includes(e.code) ? 409 : 500, publicPreparationError(e)); }
     return;
   }
@@ -2732,10 +2834,26 @@ async function handleRequest(req, res) {
     return;
   }
 
-  /* Media files (subfolders too — relinked footage can sit in one) */
+  /* Media files (subfolders too — relinked footage can sit in one; symlinks/junctions blocked) */
   if (p.startsWith("/media/")) {
-    const file = path.normalize(path.join(MEDIA_DIR, p.slice("/media/".length)));
-    if (!file.startsWith(MEDIA_DIR + path.sep)) { res.writeHead(403); res.end(); return; }
+    const rel = p.slice("/media/".length);
+    if (!rel || rel.replace(/\\/g, "/").split("/").some((s) => !s || s === "." || s === "..")) {
+      res.writeHead(403); res.end(); return;
+    }
+    const candidate = path.resolve(MEDIA_DIR, ...rel.replace(/\\/g, "/").split("/"));
+    let escaped = false;
+    try {
+      let cur = path.resolve(MEDIA_DIR);
+      if (fs.lstatSync(cur).isSymbolicLink()) escaped = true;
+      for (const seg of rel.replace(/\\/g, "/").split("/")) {
+        if (escaped) break;
+        cur = path.join(cur, seg);
+        if (fs.existsSync(cur) && fs.lstatSync(cur).isSymbolicLink()) escaped = true;
+      }
+    } catch {}
+    if (escaped) { res.writeHead(403); res.end(); return; }
+    const file = resolveSafeUnderRoot(MEDIA_DIR, rel, { dataDir: DATA_DIR });
+    if (!file) { res.writeHead(fs.existsSync(candidate) ? 403 : 404); res.end(); return; }
     serveFile(req, res, file, { data: true });
     return;
   }
