@@ -1,4 +1,4 @@
-/* ═══════════════════════════════════════════════════════════════════════════
+/* ══════════════════════════════════════════════════════════════════════════
    Where things live.
 
    Two roots, because they have different lifetimes:
@@ -147,8 +147,35 @@ function writeSaved(kind, id, data) {
   return file;
 }
 
-module.exports = {
-  APP_DIR, DATA_DIR, SPLIT,
-  MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE,
-  LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
-};
+/** Stream-hash a file in 64 KB chunks so multi-GB recordings take constant memory. */
+function hashFileSync(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const hash = crypto.createHash("sha256");
+    const buf = Buffer.allocUnsafe(65536);
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (!n) break;
+      hash.update(n === buf.length ? buf : buf.subarray(0, n));
+    }
+    return hash.digest("hex");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function normCase(p) {
+  return process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+}
+
+function isStrictlyInside(rootDir, targetPath) {
+  const rel = path.relative(normCase(rootDir), normCase(targetPath));
+  return Boolean(rel) && rel !== "." && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+/** Synchronous lexical + lstat + realpath check that `relPath` stays strictly inside `rootDir`
+ *  with no symlink or Windows directory junction anywhere along `rootDir` or its descendants. */
+function resolveSafeUnderRoot(rootDir, relPath, { dataDir } = {}) {
+  if (typeof relPath !== "string" || !relPath || relPath.includes("\0")) return null;
+  const normRel = relPath.replace(/\\/g, "/");
+  if (normRel.startsWith("/")) { return null; }

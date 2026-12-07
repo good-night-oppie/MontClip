@@ -27,12 +27,12 @@ Bounded ProRes preserves filters selected by the output stream index, including
 muted audio after explicit stream reordering. Unsupported mappings or filter
 selectors are refused instead of silently replacing an existing audio filter.
 
-A busy visible editor keeps its queued job. Silent hidden or disconnected editors release the queue after 20 seconds; the busy response includes cancellation instructions.
+A busy visible editor keeps its queued job. Silent hidden or disconnected editors release the queue after 20 seconds; the busy response includes cancellations instructions.
 
 Agent speech/song/highlight tools support bounded waits and saved task results; retries with an idempotency key do not duplicate edits. Completed transcript paragraphs remain on disk after cancellation. See the [agent manual](../CLAUDE.md) for the same-tool retrieval contract.
 
 Incomplete transcription replies identify saved paragraphs with data-root-relative
-paths such as `analysis/transcripts/name.json`. Direct and bounded tool calls use
+paths such as `analysis/transcripts/name.json`. Direct and bounded tool cals use
 the same incomplete-work notice; local absolute paths stay out of that notice and
 the `saved` field. Local clients resolve these paths against their own data root.
 Tool error text, including warnings inside normal replies, uses one redaction
@@ -45,3 +45,14 @@ cut, or refuse atomically when source handles or continuity cannot be preserved.
 Explicitly unlinked audio stays independent; mixed-source links already lost in
 older files are not guessed from overlap. See the [timeline edit contract](../CLAUDE.md#timeline-edit-ops-montclip_patch_project)
 and [#285 validation evidence](validation/issue285/README.md).
+
+In-place overlay duplication (`duplicateToOverlay` in `edit-ops.js` and
+`montclip_patch_project`, plus the timeline toolbar and clip menu) copies visual
+clips to an upper available `V*` track at the exact same `start`, `in` and
+`duration` without lengthening project duration, as one undoable step. Writes
+targeting `lockedTracks` or protected `hiddenTracks` fail atomically with
+`LOCKED` and leave `project.json` and `revision` untouched. Same-named
+heterogeneous imports store distinct `mediaId`, non-colliding `/media/` paths
+and `sha256` digests (never resolved by bare name), and `POST /api/media/relink`
+validates containment with dual-side `fs.realpath` before saving atomically via
+`server/project-save.js` with `baseRevision` `409` conflict protection (#396).
