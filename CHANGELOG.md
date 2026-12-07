@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Local transcription of a long recording no longer cuts a stretch of speech at a fixed 20 seconds, often mid-word. A stretch longer than 20.3 s is cut at a pause of about 0.2 s or more, 12 to 20 s into each piece; only speech with no pause there is cut at 20 s, both sides reading 0.3 s past the cut, and the seam keeps each word once without dropping any. Speech with no pause for 55 s is still cut there, with no overlap. Words stay on the file's clock. A recording transcribed before keeps its old transcript: transcribe it again (`again:true`) to use the new cuts. No new model, dependency or download (#388).
 - Timeline patches validate the planned revision and support previewing clip changes and replacing one track.
 
 - Cancelling a static media request no longer stops the internal server. Static file HEAD requests return full resource headers, and GET byte ranges with long decimal offsets are checked against the file size (#390).
