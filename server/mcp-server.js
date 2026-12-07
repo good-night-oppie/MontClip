@@ -1891,6 +1891,21 @@ async function runTool(name, args, attempt = 0) {
         `or omit baseRevision to apply on top of the latest anyway.`),
         { status: 409, code: "STALE_PLAN", userMessage: plainMsg, messages: ProjectOps.STALE_PLAN_MESSAGES });
       if (base != null && readRev !== base) throw conflict(readRev);
+      const toProbe = new Set();
+      const walkOps = (list) => {
+        if (!Array.isArray(list)) return;
+        for (const o of list) {
+          if (!o || typeof o !== "object") continue;
+          if ((o.op === "relinkMedia" || o.op === "replaceMedia") && /^\/(media|library)\//.test(String(o.src || ""))) toProbe.add(String(o.src));
+          if (Array.isArray(o.ops)) walkOps(o.ops);
+        }
+      };
+      walkOps(ops);
+      const probedBySrc = new Map();
+      await Promise.all([...toProbe].map(async (src) => {
+        const f = mediaFile(src);
+        probedBySrc.set(src, f ? await probeFile(f) : null);
+      }));
       const { notes, toSave } = ProjectOps.applyPatch(proj, ops, {
         baseRevision: base ?? null,
         language: args.language || args.lang,
@@ -1898,7 +1913,17 @@ async function runTool(name, args, attempt = 0) {
         audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },   // stems carry the exported sound: track 0
         checkProfile: resolveProfile,
         deliveryPresets: savedDeliveryPresets(),
-        mediaInfo: (src) => { const f = mediaFile(src); return f ? probeFile(f) : null; },
+        mediaInfo: (src) => {
+          if (probedBySrc.has(src)) {
+            const p = probedBySrc.get(src);
+            if (p === null) return null;
+            if (p && p.duration > 0) return p;
+            const known = (proj.media || []).find((x) => x && x.src === src);
+            if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
+            return p;
+          }
+          return mediaFile(src) ? undefined : null;
+        },
       });
       // a version of the project as it was, kept before the last check so the write follows that check at once
       const verWarn = versionBeforeAgent(false);
@@ -1910,10 +1935,8 @@ async function runTool(name, args, attempt = 0) {
         throw conflict(diskRev);
       }
       proj.revision = readRev + 1;
-      if (args.batchId) proj.lastBatchId = args.batchId;
-      else delete proj.lastBatchId;
       try {
-        writeProject(proj, { expectedRevision: readRev, baseRevision: base ?? null, language: args.language || args.lang });
+        writeProject(proj, { expectedRevision: readRev, baseRevision: base ?? null, language: args.language || args.lang, batchId: args.batchId || null });
       } catch (e) {
         if (e && (e.code === "STALE_PLAN" || e.code === "REVISION_CONFLICT")) {
           if (base == null && attempt < 3) return runTool(name, args, attempt + 1);
