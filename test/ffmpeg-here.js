@@ -49,4 +49,16 @@ function encoders() {
   return parseEncoders(out);
 }
 
-module.exports = { bin, has, parseEncoders, encoders };
+/** True when this machine can actually encode with `codec`. The list is necessary but not sufficient: a build can
+ *  list `h264_nvenc` and still fail because there is no NVIDIA GPU ("Error while opening encoder … Operation not
+ *  permitted"). So a capability probe runs it once on a 64×64 test pattern; a listed-but-unusable encoder is not
+ *  available. This is a probe of the encoder, not a catch around a real encode: real failures still reach the runner. */
+function canEncode(codec) {
+  if (!encoders().has(codec)) return false;
+  const { spawnSync } = require("node:child_process");
+  const r = spawnSync(bin("ffmpeg"), ["-hide_banner", "-v", "error", "-f", "lavfi",
+    "-i", "testsrc2=s=64x64:r=5:d=0.2", "-c:v", codec, "-f", "null", "-"], { stdio: "ignore" });
+  return r.status === 0;
+}
+
+module.exports = { bin, has, parseEncoders, encoders, canEncode };
