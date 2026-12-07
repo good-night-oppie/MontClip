@@ -1558,7 +1558,76 @@ async function handleRequest(req, res) {
           return;
         }
       }
-      sendJSON(res, 200, { ok: true, revision, dryRun: !!args.dryRun, changes: result.changes, notes: result.notes });
+      const execute = async () => {
+        const result = await evaluateServerPatch(current, args, POST_PATCH_OPS);
+        if (!result.ok) return { status: 409, body: sanitizeHttp(result) };
+        let revision = result.currentRevision;
+        if (result.changed && !args.dryRun) {
+          result.document.revision = ++revision;
+          require("./project-save").saveProject(PROJECT_FILE, result.document, { batchId: args.batchId || null, guard() {
+            const latest = readCurrent();
+            if (project !== projects.peekActive() || (latest.revision || 0) !== result.currentRevision)
+              throw new Error("CONFLICT: project changed before save");
+            history.beforeAgent("Before agent edits");
+          } });
+          onFsChange();
+        }
+        const receipt = sanitizeHttp({
+          ok: true,
+          revision,
+          dryRun: !!args.dryRun,
+          ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
+          ...(scope ? { replayed: false } : {}),
+          changes: result.changes,
+          notes: result.notes,
+        });
+        if (scope) {
+          idempotency.savePatch({
+            ...scope,
+            digest: digestInfo.digest,
+            hasBaseRevision: digestInfo.hasBaseRevision,
+            committedRevision: revision,
+            receipt,
+          });
+        }
+        return { status: 200, body: receipt };
+      };
+      if (scope) {
+        const sKey = Idempotency.scopeKeyOf(scope);
+        let settle;
+        const pShare = new Promise((r) => { settle = r; });
+        inFlightPatches.set(sKey, { digest: digestInfo.digest, promise: pShare });
+        try {
+          const out = await execute();
+          const body = sanitizeHttp(out.body);
+          settle({ ok: out.status === 200, status: out.status, body });
+          sendJSON(res, out.status, body);
+        } catch (err) {
+          let errStatus = 400;
+          let errBody = { ok: false, code: "INVALID_PATCH", message: "Unable to apply project patch" };
+          if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
+            errStatus = err.status || 400;
+            errBody = sanitizeHttp({ ok: false, code: err.code, message: err.message });
+          } else if (err && (err.code === "WRITER_BUSY" || err.message === "CONFLICT: another writer is saving this project")) {
+            let cur = { revision: 0, clips: [] };
+            try { cur = readCurrent(); } catch {}
+            errStatus = 409;
+            errBody = sanitizeHttp(failure(cur, "WRITER_BUSY", err.message));
+          } else if (err && typeof err.message === "string" && err.message.startsWith("CONFLICT:")) {
+            let cur = { revision: 0, clips: [] };
+            try { cur = readCurrent(); } catch {}
+            errStatus = 409;
+            errBody = sanitizeHttp(failure(cur, "CONFLICT", err.message));
+          }
+          settle({ ok: false, status: errStatus, body: errBody });
+          sendJSON(res, errStatus, errBody);
+        } finally {
+          inFlightPatches.delete(sKey);
+        }
+      } else {
+        const out = await execute();
+        sendJSON(res, out.status, out.body);
+      }
     } catch (err) {
       if (err.message.startsWith("CONFLICT:"))
         sendJSON(res, 409, failure(readCurrent(), "CONFLICT", err.message));
