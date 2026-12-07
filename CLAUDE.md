@@ -146,6 +146,7 @@ as with the keyboard shortcuts. Times are seconds.
 
 | op | does |
 |---|---|
+| `{op:"duplicateToOverlay", id \| ids, track?}` | copy visual clip(s) in-place onto an upper available video overlay track (creating sequential `V*` when full) with identical `start`, `in`, `duration` — never appended to timeline end or lengthening project duration |
 | `{op:"split", at, ids?}` | cut at `at` — the named clips (and their stems), or every targeted track |
 | `{op:"rippleDelete", ids}` | remove clips; later clips on those tracks close the hole |
 | `{op:"closeGap", at}` | close the gap under `at` on every targeted track |
@@ -433,6 +434,8 @@ Examples in `library/svg/`: `sparkles.svg` (loop), `lower-third.svg`,
   // ^ optional — track ids (e.g. V4 V3 V2 V1 A1 A2 A3) omitted from preview/export when listed
   "lockedTracks": [ "A3" ],
   // ^ optional — locked lanes: nothing on them may be edited or moved (see Semantics)
+  "hiddenTracks": [ "V3" ],
+  // ^ optional — protected hidden lanes: hidden from output and write-protected like lockedTracks
   "untargetedTracks": [ "V2" ],
   // ^ optional — lanes edits skip (split, insert, ripple, close gap…); default: all targeted
   "encodeProfile": "hq",  // optional — fast-export profile id (see encoding-profiles.json)
@@ -2025,10 +2028,14 @@ proxy only changes how smoothly the preview runs, never the result.
   makes them (waits until done unless `wait:false`); `{delete:true, mediaIds?}`
   removes them. Proxies never change what you measure or export, so an agent
   only needs them when the user asks for smoother playback.
-- `{op:"relinkMedia", id, src:"/media/…", name?}` — the same footage found
-  elsewhere: put the file in `media/` (copy it, or `montclip_import_media` and
-  `removeMedia` the extra entry it registers), then relink. The note warns when
-  the new file's length differs.
+- `{op:"relinkMedia", id, src:"/media/…", name?}` (and `POST /api/media/relink`
+  `{projectId?, baseRevision, mediaId, src}`) — the same footage moved inside
+  `media/`: updates `src` and probed metadata (including `sha256`) while keeping
+  `mediaId` and every sequence/composition clip's cuts, keyframes and effects
+  intact. Targets are verified inside `media/` via dual-side `fs.realpath`
+  (blocking `..`, symlinks and junctions without leaking host paths), and
+  `POST /api/media/relink` writes through `server/project-save.js` with
+  `baseRevision` `409` conflict protection.
 - `{op:"replaceMedia", id, src, name?}` — a different file behind the entry;
   clips keep their timing, trimmed to fit (the note says how many). `src` must
   be an existing file under `/media/` or `/library/` of the same kind (an
@@ -2327,10 +2334,11 @@ user drops favourite takes on, cut into the edit from the Source monitor.
     the picture lands on V1 if it is targeted, else the lowest targeted video
     lane (none → the edit lands audio-only); stems land on the first two
     targeted audio lanes. A **selection** is always edited wherever it sits.
-  - **Lock (padlock)** → `lockedTracks`. Nothing on a locked lane can be
-    moved, trimmed, split, deleted or edited in the inspector, and ripples leave
-    it where it is while the other lanes shift. A locked lane is never an edit
-    target. Typical use: lock the music bed, then ripple the picture freely.
+  - **Lock (padlock)** → `lockedTracks` (and right-click track header **Hide & protect track** → `hiddenTracks`).
+    Nothing on a locked or protected hidden lane can be moved, trimmed, split,
+    deleted, replaced or targeted by `duplicateToOverlay`; patch batches touching
+    them are rejected atomically (`code: "LOCKED"`) with `project.json` bytes and
+    `revision` unchanged.
 - **Clip lock / enable** — right-click a clip, or use the toggles at the top of
   the inspector. `locked: true` pins one clip the same way a locked lane does.
   `disabled: true` (⇧E) keeps the clip on the timeline but drops it from
