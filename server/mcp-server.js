@@ -556,7 +556,9 @@ async function beatsTool(args) {
     let grid = given;
     if (!grid) {
       const listened = await listenForBeats(doc, args);
-      grid = Bt.toTimeline(Bt.grid(listened.a.beats, listened.a.bpm, listened.src0, listened.src1), listened.clip);
+      // a.beats are seconds from the clip's own in point: the grid's from/to are file seconds, so they get src0 too
+      // (the same map the report path does at `const abs`, #425)
+      grid = Bt.toTimeline(Bt.grid(listened.a.beats.map((t) => t + listened.src0), listened.a.bpm, listened.src0, listened.src1), listened.clip);
     }
     if (!grid.length) throw new Error("no steady beat to lay pictures out on — listen to music with a clear rhythm, or pass a `beats` list");
     const p = Bt.imagePlan(doc, grid, im.mediaIds, { track: im.track, every: im.every, from: im.from, minDur: im.minDur, maxDur: im.maxDur });
@@ -1933,7 +1935,7 @@ async function runTool(name, args, attempt = 0) {
       const result = require("./patch-transaction").evaluatePatch(current, args, {
         prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
         savedItems,
-        audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },   // stems carry the entry's track
+        audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f, MediaLib.audioTrackOf(m)) || 0 : null; },   // stems carry the entry's track (#397, #425)
         checkProfile: resolveProfile,
         deliveryPresets: savedDeliveryPresets(),
         mediaInfo: (src) => { const f = mediaFile(src); return f ? probeFile(f) : null; },
