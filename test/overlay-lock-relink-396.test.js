@@ -188,15 +188,27 @@ test("V2: lockedTracks and protected hiddenTracks atomically reject add/modify/d
     assert.equal(evalRes.ok, false, `evaluatePatch should reject ${JSON.stringify(ops)}`);
     assert.equal(evalRes.code, "LOCKED", `expected LOCKED for ${JSON.stringify(ops)}, got ${evalRes.code}: ${evalRes.message}`);
 
-    const restRes = await fetch(base + "/api/project/patch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+    const putRes = await fetch(base + "/api/project", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-FableCut-Project": projectId },
       body: JSON.stringify({ projectId, baseRevision: 3, ops }),
     });
-    assert.equal(restRes.status, 409);
-    const restBody = await restRes.json();
-    assert.equal(restBody.code, "LOCKED");
-    assert.equal(restBody.currentRevision, 3);
+    assert.equal(putRes.status, 409);
+    const putBody = await putRes.json();
+    assert.equal(putBody.code, "LOCKED");
+    assert.equal(putBody.currentRevision, 3);
+
+    if (ops.every((item) => item.op !== "split")) {
+      const restRes = await fetch(base + "/api/project/patch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, baseRevision: 3, ops }),
+      });
+      assert.equal(restRes.status, 409);
+      const restBody = await restRes.json();
+      assert.equal(restBody.code, "LOCKED");
+      assert.equal(restBody.currentRevision, 3);
+    }
 
     const mcpRes = await mcp.request("tools/call", {
       name: "montclip_patch_project",
@@ -466,7 +478,7 @@ test("V2/V3 serialization & root-junction defense: UI projectJSON preserves sha2
   fs.mkdirSync(mediaDir, { recursive: true });
 });
 
-test("POST_PATCH_OPS and PUT_PATCH_OPS export identical explicit action sets including duplicateToOverlay", () => {
+test("POST_PATCH_OPS stays scoped to 6 clip ops (5 baseline + duplicateToOverlay) as an exact subset of 58-op PUT_PATCH_OPS", () => {
   const serverPath = require.resolve("../server/server");
   process.env.MONTCLIP_EXPORTS_ONLY = "1";
   let POST_PATCH_OPS, PUT_PATCH_OPS;
@@ -479,17 +491,25 @@ test("POST_PATCH_OPS and PUT_PATCH_OPS export identical explicit action sets inc
   }
   assert.equal(Array.isArray(POST_PATCH_OPS), true);
   assert.equal(Array.isArray(PUT_PATCH_OPS), true);
-  assert.notEqual(POST_PATCH_OPS, PUT_PATCH_OPS, "defined independently so editing only one side fails parity");
+  assert.equal(Object.isFrozen(POST_PATCH_OPS), true);
+  assert.equal(Object.isFrozen(PUT_PATCH_OPS), true);
+  assert.notEqual(POST_PATCH_OPS, PUT_PATCH_OPS);
   const postSet = new Set(POST_PATCH_OPS);
   const putSet = new Set(PUT_PATCH_OPS);
   assert.equal(POST_PATCH_OPS.length, postSet.size, "POST_PATCH_OPS has no duplicate entries");
   assert.equal(PUT_PATCH_OPS.length, putSet.size, "PUT_PATCH_OPS has no duplicate entries");
-  assert.equal(postSet.size, putSet.size, "POST_PATCH_OPS and PUT_PATCH_OPS have identical element counts");
-  assert.deepEqual([...postSet].sort(), [...putSet].sort(), "POST_PATCH_OPS and PUT_PATCH_OPS sorted sets match exactly");
+  assert.equal(POST_PATCH_OPS.length, 6, "POST_PATCH_OPS stays narrowed to 5 baseline clip ops + duplicateToOverlay");
+  assert.equal(PUT_PATCH_OPS.length, 58, "PUT_PATCH_OPS has 57 baseline ops + duplicateToOverlay");
+  assert.deepEqual(
+    [...POST_PATCH_OPS],
+    ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions", "duplicateToOverlay"],
+  );
+  const intersection = [...putSet].filter((op) => postSet.has(op)).sort();
+  assert.deepEqual(intersection, [...postSet].sort(), "POST_PATCH_OPS is a strict subset of PUT_PATCH_OPS with identical shared ops");
   assert.equal(postSet.has("duplicateToOverlay"), true);
   assert.equal(putSet.has("duplicateToOverlay"), true);
-  assert.equal(postSet.has("savePreset"), false);
-  assert.equal(postSet.has("saveTemplate"), false);
+  assert.equal(postSet.has("setProject"), false);
+  assert.equal(postSet.has("split"), false);
   assert.equal(putSet.has("savePreset"), false);
   assert.equal(putSet.has("saveTemplate"), false);
 });
@@ -543,10 +563,23 @@ test("PUT /api/project {ops} supports duplicateToOverlay without lengthening dur
   assert.equal(v2Copies[0].duration, 4);
   assert.equal(v2Copies[0].unlinked, true);
 
-  // Also verify POST /api/project/patch now accepts full set ops (e.g. setProject setting lockedTracks & hiddenTracks)
-  const lockSetup = await fetch(base + "/api/project/patch", {
+  // Verify POST /api/project/patch stays narrowed and rejects project-level setProject with 409 INVALID_PATCH
+  const postOutOfScope = await fetch(base + "/api/project/patch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      projectId,
+      baseRevision: 6,
+      ops: [{ op: "setProject", set: { lockedTracks: ["V2"], hiddenTracks: ["V3"] } }],
+    }),
+  });
+  assert.equal(postOutOfScope.status, 409);
+  assert.equal((await postOutOfScope.json()).code, "INVALID_PATCH");
+
+  // Configure lockedTracks & hiddenTracks through PUT /api/project {ops}
+  const lockSetup = await fetch(base + "/api/project", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-FableCut-Project": projectId },
     body: JSON.stringify({
       projectId,
       baseRevision: 6,
