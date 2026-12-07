@@ -14,7 +14,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const M = require("../app/motion");
+const M = require("../motion-schema");
 
 const TICKS = 120000;   // the project's tick rate (#395); used to build fixtures, not to convert
 
@@ -116,7 +116,7 @@ test("integers stay integers: no fractional pixel ever reaches the canvas", () =
   const spec = blocks({ stagger: TICKS / 3 });   // deliberately not a whole tick
   for (let t = 0; t < spec.params.duration; t += 997) {
     const { ctx, calls } = recorder();
-    M.draw(ctx, spec: { ticks: t, W: 1920, H: 1080 });
+    M.draw(ctx, spec, { ticks: t, W: 1920, H: 1080 });
     for (const c of calls) for (const v of c.slice(1)) {
       assert.equal(typeof v !== "number" || Number.isInteger(v), true, `${spec.component} at ${t}: ${JSON.stringify(c)}`);
     }
@@ -157,7 +157,7 @@ test("startTicks shifts the layer, and does not change what is drawn relative to
 /* ── 5. no second time base ──────────────────────────────────────────────── */
 
 test("this file holds no seconds conversion of its own", () => {
-  const src = fs.readFileSync(path.join(__dirname, "..", "app", "motion.js"), "utf8");
+  const src = fs.readFileSync(path.join(__dirname, "..", "motion-schema.js"), "utf8");
   const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   assert.doesNotMatch(code, /120000/, "the tick rate belongs to #395, not here");
   assert.doesNotMatch(code, /\btoTicks\b|\bfromTicks\b/, "conversion is the caller's job");
