@@ -15689,6 +15689,9 @@ function visibleClipsAt(t) {
   }
   return out;
 }
+/* The one place a motion layer will mount (#400). Layer time is integer ticks, and the only seconds-to-ticks
+   conversion belongs to #395's scenes.js (toTicks), so this function keeps taking seconds until #443 is in main.
+   TODO(#443): convert once here, then hand the layer ticks. Do not add a second tick constant. */
 function drawFrame(t = state.time) {
   const W = els.preview.width, H = els.preview.height;
   ctx2d.setTransform(1, 0, 0, 1, 0, 0);
