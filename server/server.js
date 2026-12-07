@@ -3742,6 +3742,8 @@ async function handleRequest(req, res) {
           skippedSegments: 0, words: had.words.length, duration: had.duration, speech: 0, punctuated: null, spans: had.spans || null, already: true });
         return;
       }
+      // #388: the seam counts describe one finished run; an older run's counts must not outlive a new one that fails
+      transcripts.removeSeams(src, track);
       const r = await A.transcribe(file, { signal: ac.signal, duration: dur, ranges: plan ? plan.read : null, track,
         onCheckpoint: (part) => {
           let add = TR.validate({ ...part, src, model: TR.DEFAULT_MODEL, created: new Date().toISOString(), gaps: part.gaps.map(g => [g.start, g.end, g.reason]) });
@@ -3754,6 +3756,8 @@ async function handleRequest(req, res) {
       if (r.spans && plan) add = TR.keepIn(add, plan.core);
       // what was listened to before (other clips' windows of this file) stays; a new part replaces its own stretch
       const doc = transcripts.put(src, r.spans ? TR.mergeDocs(transcripts.get(src, track) || null, add) : add, track);
+      // #388: seam counts beside the transcript (<transcript>.seams.json), only once it is saved: no file = not known, never 0
+      try { transcripts.putSeams(src, { v: 1, src, model: r.model, created: new Date().toISOString(), spans: plan ? plan.read : null, seams: r.seams }, track); } catch { }
       broadcast("transcript", JSON.stringify({ src }));
       const gapSeconds = Math.round(doc.gaps.reduce((t, g) => t + g[1] - g[0], 0) * 10) / 10;
       sendJSON(res, 200, { src, status: TR.status(doc), gaps: doc.gaps.length, gapSeconds, skippedSegments: r.skippedSegments, words: doc.words.length, duration: doc.duration, speech: Math.round(r.speech * 10) / 10, punctuated: r.punctuated, spans: doc.spans || null });
