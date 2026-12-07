@@ -75,6 +75,7 @@ const { denoiseFile, AMOUNT_IDS: DENOISE_AMOUNTS } = require("./denoise");
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR,
   hashFile, resolveSafeUnderRoot, resolveControlledMediaPath,
+  resolveSafeExportTarget, writeSafeExportFiles,
   PROJECT_FILE, LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
 } = require("./paths");
 /** Uploads arrive here first (same volume as media/; a dot folder, so never served). At start only .part files older than
@@ -96,6 +97,7 @@ const MediaLib = require("../media-lib");
 const { createProxies, PROXY_H264 } = require("./proxy");
 const { createTranscripts } = require("./transcripts");
 const Delivery = require("../delivery");
+const NleExport = require("../nle-export");
 const ExportCleanup = require("./export-cleanup");
 const { createPreviewStore } = require("./preview-store");
 const ExportCheck = require("./export-check");
@@ -3122,6 +3124,71 @@ async function handleRequest(req, res) {
       broadcast("delivery-presets");
       sendJSON(res, 200, { ok: true, id, label, notes });
     } catch (e) { sendJSON(res, 400, { error: String(e.message || e) }); }
+    return;
+  }
+  if (p === "/api/export/interchange" && req.method === "POST") {
+    let body;
+    try {
+      body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    } catch {
+      sendJSON(res, 400, { ok: false, code: "INVALID_JSON", error: "Request body must be valid JSON" });
+      return;
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJSON(res, 400, { ok: false, code: "INVALID_JSON", error: "Request body must be a JSON object" });
+      return;
+    }
+    const allowedFields = new Set(["format", "filename", "sequenceId", "range", "keepRanges", "dropFrame", "reelMode", "overwrite"]);
+    for (const key of Object.keys(body)) {
+      if (!allowedFields.has(key)) {
+        sendJSON(res, 400, { ok: false, code: "UNKNOWN_FIELD", error: `Unknown field "${key}"` });
+        return;
+      }
+    }
+    try {
+      // Pre-check exports/ realpath containment and explicit filename before touching project/timebase
+      const probeName = body.filename !== undefined && body.filename !== null && body.filename !== ""
+        ? body.filename
+        : "__interchange_probe__.tmp";
+      const pre = resolveSafeExportTarget(EXPORTS_DIR, probeName, { dataDir: DATA_DIR, overwrite: true });
+      if (!pre.ok) {
+        sendJSON(res, pre.status || 403, { ok: false, code: pre.code || "EXPORT_PATH_OUTSIDE_ROOT", error: X.maskUserPath(pre.message) });
+        return;
+      }
+      const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+      const rendered = NleExport.serializeInterchange(doc, {
+        format: body.format,
+        filename: body.filename,
+        sequenceId: body.sequenceId,
+        range: body.range,
+        keepRanges: body.keepRanges,
+        dropFrame: body.dropFrame,
+        reelMode: body.reelMode,
+      });
+      const receipts = writeSafeExportFiles(EXPORTS_DIR, rendered.files, {
+        dataDir: DATA_DIR,
+        overwrite: body.overwrite === true,
+      });
+      for (const r of receipts) exportedThisRun.add(r.filename);
+      sendJSON(res, 200, {
+        ok: true,
+        format: rendered.format,
+        sequenceId: rendered.sequenceId,
+        sequenceName: rendered.sequenceName,
+        revision: rendered.revision,
+        fps: rendered.fps,
+        durationTicks: rendered.durationTicks,
+        durationRational: rendered.durationRational,
+        segmentCount: rendered.segmentCount,
+        primarySegmentCount: rendered.primarySegmentCount,
+        captionCount: rendered.captionCount,
+        files: receipts,
+      });
+    } catch (e) {
+      const status = Number.isInteger(e && e.status) ? e.status : 400;
+      const code = (e && e.code) || "EXPORT_INTERCHANGE_FAILED";
+      sendJSON(res, status, { ok: false, code, error: X.maskUserPath(String((e && e.message) || "Interchange export failed")) });
+    }
     return;
   }
   // the desktop close prompt (desktop/export-close.js) asks this: is an export session open (begun, not ended)?
