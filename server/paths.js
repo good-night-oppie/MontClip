@@ -148,21 +148,78 @@ function writeSaved(kind, id, data) {
   return file;
 }
 
-/** Stream-hash a file in 64 KB chunks so multi-GB recordings take constant memory. */
-function hashFileSync(file) {
-  const fd = fs.openSync(file, "r");
-  try {
-    const hash = crypto.createHash("sha256");
-    const buf = Buffer.allocUnsafe(65536);
-    for (;;) {
-      const n = fs.readSync(fd, buf, 0, buf.length, null);
-      if (!n) break;
-      hash.update(n === buf.length ? buf : buf.subarray(0, n));
-    }
-    return hash.digest("hex");
-  } finally {
-    fs.closeSync(fd);
+/* Async streaming SHA-256 for media import/relink tool surfaces (never called inside patch gates).
+ * Bounded 256-entry LRU cache keyed by:
+ *   (fs.realpath, st.size, st.mtimeNs, st.ctimeNs, sha256(first 4 KiB + last 4 KiB))
+ * Boundary behavior:
+ *   - Uses BigInt nanosecond timestamps (mtimeNs + ctimeNs) plus 4 KiB head/tail content sampling so even
+ *     coarse-mtime filesystems or same-second, same-byte-length in-place overwrites invalidate stale entries
+ *     whenever header/trailer bytes or metadata timestamps change.
+ *   - Files <= 8 KiB are hashed directly from the single sample read with zero extra stream open.
+ *   - Files > 8 KiB stream in 64 KiB chunks via fs.createReadStream so multi-GB recordings keep O(1) heap
+ *     and never block the Node event loop. */
+const HASH_CACHE_MAX = 256;
+const HASH_SAMPLE_BYTES = 4096;
+const hashFileCache = new Map();
+
+async function readExactRange(fh, buf, offset, length, position) {
+  let done = 0;
+  while (done < length) {
+    const { bytesRead } = await fh.read(buf, offset + done, length - done, position + done);
+    if (!bytesRead) break;
+    done += bytesRead;
   }
+  return done;
+}
+
+async function hashFile(file) {
+  const real = await fs.promises.realpath(file);
+  const st = await fs.promises.stat(real, { bigint: true });
+  if (!st.isFile()) throw new Error("hashFile requires a regular file");
+  const sizeNum = Number(st.size);
+  let sampleHex = "";
+  let directDigest = null;
+  const fh = await fs.promises.open(real, "r");
+  try {
+    if (sizeNum <= HASH_SAMPLE_BYTES * 2) {
+      const all = Buffer.allocUnsafe(sizeNum);
+      const n = sizeNum > 0 ? await readExactRange(fh, all, 0, sizeNum, 0) : 0;
+      const slice = n === sizeNum ? all : all.subarray(0, n);
+      directDigest = crypto.createHash("sha256").update(slice).digest("hex");
+      sampleHex = directDigest.slice(0, 32);
+    } else {
+      const sampleBuf = Buffer.allocUnsafe(HASH_SAMPLE_BYTES * 2);
+      const nHead = await readExactRange(fh, sampleBuf, 0, HASH_SAMPLE_BYTES, 0);
+      const nTail = await readExactRange(fh, sampleBuf, HASH_SAMPLE_BYTES, HASH_SAMPLE_BYTES, sizeNum - HASH_SAMPLE_BYTES);
+      sampleHex = crypto.createHash("sha256")
+        .update(sampleBuf.subarray(0, nHead))
+        .update(sampleBuf.subarray(HASH_SAMPLE_BYTES, HASH_SAMPLE_BYTES + nTail))
+        .digest("hex")
+        .slice(0, 32);
+    }
+  } finally {
+    await fh.close();
+  }
+  const cacheKey = `${real}\0${st.size.toString()}\0${st.mtimeNs.toString()}\0${st.ctimeNs.toString()}\0${sampleHex}`;
+  if (hashFileCache.has(cacheKey)) {
+    const cached = hashFileCache.get(cacheKey);
+    hashFileCache.delete(cacheKey);
+    hashFileCache.set(cacheKey, cached);
+    return cached;
+  }
+  const digest = directDigest !== null ? directDigest : await new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const rs = fs.createReadStream(real, { highWaterMark: 65536 });
+    rs.on("data", (chunk) => hash.update(chunk));
+    rs.on("error", reject);
+    rs.on("end", () => resolve(hash.digest("hex")));
+  });
+  if (hashFileCache.size >= HASH_CACHE_MAX) {
+    const oldest = hashFileCache.keys().next().value;
+    if (oldest !== undefined) hashFileCache.delete(oldest);
+  }
+  hashFileCache.set(cacheKey, digest);
+  return digest;
 }
 
 function normCase(p) {
@@ -302,5 +359,5 @@ module.exports = {
   APP_DIR, DATA_DIR, SPLIT,
   MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE,
   LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, IDEMPOTENCY_FILE, ensureDirs, readSaved, writeSaved,
-  hashFileSync, isStrictlyInside, resolveSafeUnderRoot, resolveControlledMediaPath,
+  hashFile, isStrictlyInside, resolveSafeUnderRoot, resolveControlledMediaPath,
 };
