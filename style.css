@@ -4997,7 +4997,7 @@ body[data-mc-mode] .upper > .inspector { grid-column:3; grid-row:1; }
 .highlight-dialog .hl-card label { display: flex; align-items: center; gap: 8px; }
 .highlight-dialog .hl-card ul { margin: 4px 0 6px 18px; padding: 0; font-size: 12px; }
 .highlight-dialog .hl-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.highlight-dialog [data-hl-loudest].on, .auto-slices [data-as-act="loudest"].on { border-color: var(--accent); background: var(--accent); color: #fff; }
+.highlight-dialog [data-hl-loudest].on, .auto-slices [data-as-act="loudest"].on { border-color: #5b4be0; background: #5b4be0; color: #fff; }
 .highlight-dialog .hl-text { margin: 2px 0; font-size: 12px; opacity: .85; }
 .highlight-dialog .tr-row { flex-wrap: wrap; }
 /* the list folded after Go to: a button over the timeline corner, never over the picture */
