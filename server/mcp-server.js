@@ -807,7 +807,7 @@ async function highlightsTool(args) {
     catch (e) { skip.push({ id: s.id, why: e.message }); continue; }
     if (pic.motion.length < 2) { skip.push({ id: s.id, why: "too short to look at" }); continue; }
     let aud = H.sound(NORM_SR);
-    try { if (!(await streamClipAudio(doc, s.clip, () => true, (chs) => aud.push(Bt.mono(chs)), { analysis: true }))) aud = null; }
+    try { if (!(await streamClipAudio(doc, s.clip, () => true, (chs) => aud.push(Bt.mono(chs))))) aud = null; }
     catch { aud = null; }   // no sound to read: the picture alone decides
     sources.push({ id: s.id, len, pic, aud, speed: Math.min(8, Math.max(0.1, +s.clip.props?.speed || 1)) });
   }
@@ -2061,7 +2061,7 @@ async function runTool(name, args, attempt = 0) {
         const result = evaluatePatch(current, args, {
           prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
           savedItems,
-          audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f) || 0 : null; },
+          audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f, MediaLib.audioTrackOf(m)) || 0 : null; },   // stems carry the entry's track (#397, #425)
           checkProfile: resolveProfile,
           deliveryPresets: savedDeliveryPresets(),
           mediaInfo: (src) => {
