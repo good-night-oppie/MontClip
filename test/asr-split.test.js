@@ -237,20 +237,20 @@ test('seam counts (for S3): a cut in a quiet keeping 「好 好」 counts one re
     { from: 0, to: 20, words: [['今', 19.2, 19.6], ['好', 19.6, 19.9]], gaps: [] },
     { from: 20, to: 40, overlap: 0, words: [['好', 20.1, 20.3], ['吗', 20.3, 20.6]], gaps: [] }]);
   a.equal(texts(m), '今 好 好 吗', 'both 「好」 kept');
-  a.deepEqual(m.seams.quiet, { cuts: 1, repeats: 1, words: 2, chars: 2 });
-  a.deepEqual(m.seams.forced, { cuts: 0, repeats: 0, words: 0, chars: 0 });
+  a.deepEqual(m.seams.quiet, { cuts: 1, repeats: 1, words: 2, chars: 2, merges: 0 });
+  a.deepEqual(m.seams.forced, { cuts: 0, repeats: 0, words: 0, chars: 0, merges: 0 });
   // a forced cut where both pieces heard the same 「好」: it is one sound, so no repeat is left to count
   const f = mergePieces([
     { from: 0, to: 20, words: [['好', 19.8, 20.1]], gaps: [] },
     { from: 20, to: 40, overlap: 0.3, words: [['好', 19.95, 20.3], ['吗', 20.3, 20.5]], gaps: [] }]);
   a.equal(texts(f), '好 吗');
-  a.deepEqual(f.seams.forced, { cuts: 1, repeats: 0, words: 1, chars: 1 });
+  a.deepEqual(f.seams.forced, { cuts: 1, repeats: 0, words: 1, chars: 1, merges: 1 });
   a.deepEqual(mergePieces([{ from: 0, to: 9, words: [['嗯', 1, 1.2]], gaps: [] }]).seams,
-    { quiet: { cuts: 0, repeats: 0, words: 0, chars: 0 }, forced: { cuts: 0, repeats: 0, words: 0, chars: 0 } }, 'one piece: no cut');
+    { quiet: { cuts: 0, repeats: 0, words: 0, chars: 0, merges: 0 }, forced: { cuts: 0, repeats: 0, words: 0, chars: 0, merges: 0 } }, 'one piece: no cut');
   // chars: the characters the later piece added; a merge that takes the longer text counts the difference
   const g = seam2([['我', 19.5, 19.9], ['的', 19.9, 20.05]], [['真的', 19.95, 20.3], ['吗', 20.3, 20.5]]);
   a.equal(texts(g), '我 真的 吗');
-  a.deepEqual(g.seams.forced, { cuts: 1, repeats: 0, words: 1, chars: 2 }, '的 → 真的 (+1), 吗 (+1)');
+  a.deepEqual(g.seams.forced, { cuts: 1, repeats: 0, words: 1, chars: 2, merges: 1 }, '的 → 真的 (+1), 吗 (+1)');
 });
 
 test('seam, forced cut: one sound kept once starts where it was first heard, not later (Rea on PR #405)', () => {
@@ -275,6 +275,57 @@ test('seam, forced cut: the word after a merged word never overlaps it (Cindy on
     { from: 19.7, to: 30, overlap: 0.3, words: [['的', 19.92, 20.6], ['好', 20.5, 20.8]], gaps: [] }]);
   a.deepEqual(m.words, [['的', 19.6, 20.5], ['好', 20.5, 20.8]], 'the merged word ends where 「好」 starts');
   ordered(m);
+});
+
+test('seam, forced cut: the word after a merge keeps its own times when it starts after the merged word ends', () => {
+  // the other side of Cindy's case: 「好」 starts at 20.65, after the merged word's end (20.60), so nothing is trimmed
+  const m = mergePieces([
+    { from: 0, to: 20, overlap: 0, words: [['真的', 19.6, 19.9]], gaps: [] },
+    { from: 19.7, to: 30, overlap: 0.3, words: [['的', 19.92, 20.6], ['好', 20.65, 20.8]], gaps: [] }]);
+  a.deepEqual(m.words, [['的', 19.6, 20.6], ['好', 20.65, 20.8]], 'both as they were merged and heard');
+  ordered(m);
+});
+
+test('seam, forced cut: a merge that keeps the earlier text leaves the seam open, and the next word still does not overlap', () => {
+  // 「的」 is shorter than 「真的」, so the merge keeps 「真的」 (no take) and spans 19.60-20.10; 「好」 then comes in
+  // while still at the seam and ends the merged word where it starts (Rea on PR #405)
+  const m = mergePieces([
+    { from: 0, to: 20, overlap: 0, words: [['真的', 19.6, 20.0]], gaps: [] },
+    { from: 19.7, to: 30, overlap: 0.3, words: [['的', 19.85, 20.1], ['好', 20.05, 20.3]], gaps: [] }]);
+  a.deepEqual(m.words, [['真的', 19.6, 20.05], ['好', 20.05, 20.3]]);
+  a.equal(m.seams.forced.merges, 1);
+  ordered(m);
+});
+
+test('seam counts: `merges` counts two words becoming one, which `repeats` and `chars` do not show (Rea on PR #405)', () => {
+  // the earlier piece heard 「哈」 19.60-20.10; the later piece heard it as two: one overlapping it, one 0.02 s after it
+  // (kept off the 0.03 s eps itself). Both become the one 「哈」: two merges, no repeat, no character added
+  const m = mergePieces([
+    { from: 0, to: 20, overlap: 0, words: [['哈', 19.6, 20.1]], gaps: [] },
+    { from: 19.7, to: 30, overlap: 0.3, words: [['哈', 19.86, 20.12], ['哈', 20.12, 20.3]], gaps: [] }]);
+  a.deepEqual(m.words, [['哈', 19.6, 20.3]]);
+  a.deepEqual(m.seams.forced, { cuts: 1, repeats: 0, words: 0, chars: 0, merges: 2 });
+  a.deepEqual(m.seams.quiet, { cuts: 0, repeats: 0, words: 0, chars: 0, merges: 0 });
+  // after a cut in a quiet nothing is ever merged
+  const q = mergePieces([
+    { from: 0, to: 20, words: [['哈', 19.6, 19.9]], gaps: [] },
+    { from: 20, to: 30, overlap: 0, words: [['哈', 20.1, 20.3]], gaps: [] }]);
+  a.equal(q.seams.quiet.merges, 0);
+  a.equal(texts(q), '哈 哈');
+});
+
+test('seams: on a built input with several seams, starts strictly increase and no word ends after the next one starts', () => {
+  // three cuts: forced, in a quiet, forced; merges that take the later text and merges that keep the earlier one
+  const m = mergePieces([
+    { from: 0, to: 20, overlap: 0, words: [['我', 19.2, 19.5], ['真的', 19.6, 19.9]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['的', 19.92, 20.6], ['好', 20.5, 20.8], ['哈', 39.6, 40.1]], gaps: [] },
+    { from: 40, to: 60, overlap: 0, words: [['哈', 40.05, 40.4], ['吗', 40.4, 40.7], ['真的', 59.6, 60.0]], gaps: [] },
+    { from: 60, to: 80, overlap: 0.3, words: [['的', 59.85, 60.1], ['好', 60.05, 60.3], ['嗯', 61, 61.2]], gaps: [] }]);
+  a.equal(texts(m), '我 的 好 哈 哈 吗 真的 好 嗯');
+  ordered(m);
+  // chars: 的 好 哈 after 真的 (+1), 真的 好 嗯 after 真的 (+2); in the quiet: 哈 哈 吗 真的 after 哈 (+4)
+  a.deepEqual(m.seams.forced, { cuts: 2, repeats: 0, words: 4, chars: 3, merges: 2 });
+  a.deepEqual(m.seams.quiet, { cuts: 1, repeats: 1, words: 3, chars: 4, merges: 0 });
 });
 
 test('seams: whatever the pieces, the words come out in order and never overlap', () => {
