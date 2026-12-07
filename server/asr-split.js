@@ -158,4 +158,12 @@ function mergePieces(parts, opts = {}) {
   return { words, gaps, seams };
 }
 
-module.exports = { SPLIT, planPieces, mergePieces };
+/** Seam counts summed over a transcription (#388): `emptySeams()` is all zeros; `addSeams(total, one)` adds a segment's
+ *  `seams` (a segment decoded whole has none, and adds nothing). → total. */
+const emptySeams = () => ({ quiet: { cuts: 0, repeats: 0, words: 0 }, forced: { cuts: 0, repeats: 0, words: 0 } });
+function addSeams(total, one) {
+  if (one) for (const k of ["quiet", "forced"]) for (const f of ["cuts", "repeats", "words"]) total[k][f] += (one[k] && one[k][f]) || 0;
+  return total;
+}
+
+module.exports = { SPLIT, planPieces, mergePieces, emptySeams, addSeams };
