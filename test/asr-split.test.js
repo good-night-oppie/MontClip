@@ -96,8 +96,8 @@ test('the same sound always gives the same pieces, and the samples are not chang
 });
 
 test('S2: pieces put back on the file clock: each word once, in order, never overlapping; gaps clipped to their piece', () => {
-  // a forced cut at 20 s of a segment that starts at 100 s: piece one read to 120.3, piece two from 119.7; 「好」
-  // straddles the cut and each side hears it starting a little differently (119.85, 120.02): kept once
+  // a forced cut at 20 s of a segment that starts at 100 s: piece one read to 120.3, piece two from 119.7; the two
+  // 「好」 overlap in time (119.85-120.1, 120.02-120.2), so they are one sound: kept once
   const one = { from: 100, to: 120, words: [['今', 118.9, 119.3], ['天', 119.3, 119.8], ['好', 119.85, 120.1], ['尾', 120.15, 120.3]],
     gaps: [{ start: 119.9, end: 120.3, reason: 'x' }] };
   const two = { from: 120, to: Infinity, overlap: 0.3, words: [['天', 119.75, 119.9], ['好', 120.02, 120.2], ['尾', 120.15, 120.4], ['吧', 120.4, 120.8]],
@@ -154,12 +154,13 @@ test('seam, forced cut: one sound heard as two different words, the times overla
   a.equal(texts(m), '今 好 吗', 'the longer of 好 (0.2 s) and 号 (0.18 s)');
   a.deepEqual(m.words[1], ['好', 19.9, 20.1], 'and not cut short to 20.02');
   ordered(m);
-  // Rea's B2: 「真的」 on one side, 「的」 on the other, would read 「真的的」
-  for (const overlap of [0.3, 0]) {
-    m = mergePieces([{ words: [['真的', 19.6, 20.2]], gaps: [], from: 0, to: 20 },
-      { words: [['的', 20.05, 20.3]], gaps: [], from: 20, to: 40, overlap }]);
-    a.equal(texts(m), '真的', `overlap ${overlap}`);
-  }
+  // Rea's B2: 「真的」 on one side, 「的」 on the other, would read 「真的的」. Only on a forced cut, where
+  // 0.3 s of sound was decoded by both pieces. This used to be asserted for a cut in a quiet (overlap 0) too; it
+  // is not any more (Deja, option A): there the two pieces heard different sound, and merging dropped the later
+  // piece's real word. The quiet case is in 'seam, cut in a quiet' below.
+  m = mergePieces([{ words: [['真的', 19.6, 20.2]], gaps: [], from: 0, to: 20 },
+    { words: [['的', 20.05, 20.3]], gaps: [], from: 20, to: 40, overlap: 0.3 }]);
+  a.equal(texts(m), '真的');
 });
 
 test('seam, forced cut: different neighbouring words on the two sides are all kept', () => {
@@ -218,11 +219,34 @@ test('seam rule 5: the same word, times overlapping: once, the longer', () => {
   a.deepEqual(m.words, [['好', 19.8, 20.12]], 'the earlier one is longer (0.32 s against 0.25 s)');
 });
 
-test('seam, cut in a quiet: the same word only touching is two words, nothing was decoded twice', () => {
+test('seam, cut in a quiet: nothing was decoded twice, so no word is merged, touching or overlapping', () => {
+  const quiet = (left, right) => mergePieces([{ from: 0, to: 20, words: left, gaps: [] },
+    { from: 20, to: 40, overlap: 0, words: right, gaps: [] }]);
+  a.equal(texts(quiet([['好', 19.8, 20.0]], [['好', 20.0, 20.2]])), '好 好', 'the same word only touching');
+  let m = quiet([['我', 19.8, 20.1]], [['们', 19.9, 20.2]]);
+  a.deepEqual(m.words, [['我', 19.8, 20.0], ['们', 20.0, 20.2]], 'different words overlapping: both kept, on the cut');
+  m = quiet([['我', 19.8, 20.1]], [['们', 20.05, 20.2]]);
+  a.equal(texts(m), '我 们');
+  ordered(m);
+  a.equal(texts(quiet([['真的', 19.6, 20.2]], [['的', 20.05, 20.3]])), '真的 的', 'one word inside the other, overlapping (Rea B2 is a forced cut only)');
+  a.equal(texts(quiet([['好', 19.8, 20.1]], [['好', 20.05, 20.2]])), '好 好', 'the same word overlapping');
+});
+
+test('seam counts (for S3): a cut in a quiet keeping 「好 好」 counts one repeat and drops nothing', () => {
   const m = mergePieces([
-    { from: 0, to: 20, words: [['好', 19.8, 20.0]], gaps: [] },
-    { from: 20, to: 40, overlap: 0, words: [['好', 20.0, 20.2]], gaps: [] }]);
-  a.equal(texts(m), '好 好');
+    { from: 0, to: 20, words: [['今', 19.2, 19.6], ['好', 19.6, 19.9]], gaps: [] },
+    { from: 20, to: 40, overlap: 0, words: [['好', 20.1, 20.3], ['吗', 20.3, 20.6]], gaps: [] }]);
+  a.equal(texts(m), '今 好 好 吗', 'both 「好」 kept');
+  a.deepEqual(m.seams.quiet, { cuts: 1, repeats: 1, words: 2 });
+  a.deepEqual(m.seams.forced, { cuts: 0, repeats: 0, words: 0 });
+  // a forced cut where both pieces heard the same 「好」: it is one sound, so no repeat is left to count
+  const f = mergePieces([
+    { from: 0, to: 20, words: [['好', 19.8, 20.1]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['好', 19.95, 20.3], ['吗', 20.3, 20.5]], gaps: [] }]);
+  a.equal(texts(f), '好 吗');
+  a.deepEqual(f.seams.forced, { cuts: 1, repeats: 0, words: 1 });
+  a.deepEqual(mergePieces([{ from: 0, to: 9, words: [['嗯', 1, 1.2]], gaps: [] }]).seams,
+    { quiet: { cuts: 0, repeats: 0, words: 0 }, forced: { cuts: 0, repeats: 0, words: 0 } }, 'one piece: no cut');
 });
 
 test('pieces: no tail shorter than the overlap; a segment up to 20.3 s is one piece (QQ 3, Rea N3)', () => {

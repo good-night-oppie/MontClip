@@ -2,7 +2,7 @@
    Spec: Deja's light spec v1 (issue #388, comment 7385125451), PG's decision (7388563627), Deja's limits (7389451735).
 
    Before, the silero VAD itself cut any stretch of speech longer than its 20 s maximum wherever the 20 s ran out,
-   often in the middle of a word, and the two halves were decoded apart. Now the VAD's maximum is only a safety cap
+   whatever was being said there, and the two halves were decoded apart. Now the VAD's maximum is only a safety cap
    (asr-local.js VAD.maxSpeechDuration) and a VAD segment longer than SPLIT.target is cut here:
 
      planPieces   where to cut one segment (sample indices). Each cut is looked for in [target - search, target]
@@ -35,8 +35,9 @@
                      earlier piece heard the rest whole). It does not decide whether two words are one.
      eps     0.03 s  the largest gap between two words with the same text (or one inside the other) that still
                      makes them one: 3 steps of the 10 ms feature frame shift (frame_shift: 10 in the Paraformer
-                     model's config.yaml). Not measured on speech: no recording with speech is in reach.
-                     TODO(#388 S3): calibrate on real word lengths once the authorized replays, JJ's checked text
+                     model's config.yaml). With LFR (lfr_m 7, lfr_n 6) an encoder frame is about 60 ms, so the real
+                     step of the word times is not verified; if it is 60 ms, eps has to be set again.
+                     TODO(#388 S3): calibrate on the real transcripts once the authorized replays, JJ's checked text
                      and a machine with the engine and model are available.
    Plain arithmetic over the samples already in memory: no model, no new dependency, nothing downloaded or sent.
    The same samples always give the same pieces. */
@@ -97,24 +98,30 @@ const r3 = (x) => Math.round(x * 1000) / 1000 || 0;
  *                   its own (one starting before the cut is put on the cut); after a forced cut it also gives the
  *                   words starting up to `seam` s before the cut. The earlier piece keeps the words starting before
  *                   the cut.
- *    nothing twice  the later piece's first words are checked against the earlier piece's last word. They are one
- *                   sound when their times overlap (whatever the text), or, after a forced cut (where 0.3 s of sound
- *                   was decoded by both pieces), when they do not overlap but the gap between them is at most `eps` s
- *                   and the text is the same or one contains the other. After a cut in a quiet nothing was decoded
- *                   twice, so two words that only touch there are two words, even with the same text. Of the two,
- *                   the longer is kept. Everything else is kept: two words that do not overlap are never merged for
- *                   starting close together, and two different words that only touch (「我」 19.85-20.0, 「们」
- *                   20.0-20.15) are two words. A later word starting no later than the earlier one, and not the
- *                   same sound, lies in what the earlier piece heard whole, and is dropped.
+ *    nothing twice  only after a forced cut (where 0.3 s of sound was decoded by both pieces) are the later piece's
+ *                   first words checked against the earlier piece's last word. They are one sound when their times
+ *                   overlap (whatever the text), or when they do not overlap but the gap between them is at most
+ *                   `eps` s and the text is the same or one contains the other. After a cut in a quiet nothing was
+ *                   decoded twice, so no word there is merged with another, even with the same text or overlapping
+ *                   times. Of the two, the longer is kept. Everything else is kept: two words that do not overlap
+ *                   are never merged for starting close together, and two different words that only touch
+ *                   (「我」 19.85-20.0, 「们」 20.0-20.15) are two words. A later word starting no later
+ *                   than the earlier one, and not the same sound, lies in what the earlier piece heard whole, and
+ *                   is dropped.
  *  Then no word ends after the next one starts. A gap {start, end, reason} is clipped to its piece's kept range.
- *  → {words, gaps}. */
+ *  Counted, never acted on: `seams` says, for the cuts made in a quiet and the forced cuts apart, how many cuts there
+ *  were, at how many of them the word before the cut and the word after it have the same text (`repeats`: after a
+ *  cut in a quiet both are kept, so a word said once may read twice there), and how many words the pieces after
+ *  those cuts added (`words`; a word that took the place of the same sound before the cut is not counted again).
+ *  → {words, gaps, seams: {quiet: {cuts, repeats, words}, forced: {cuts, repeats, words}}}. */
 function mergePieces(parts, opts = {}) {
   const o = { ...SPLIT, ...opts };
   const words = [], gaps = [];
+  const seams = { quiet: { cuts: 0, repeats: 0, words: 0 }, forced: { cuts: 0, repeats: 0, words: 0 } };
   const len = (w) => w[2] - w[1];
   const same = (p, w, shared) => {
+    if (!shared) return false;   // after a cut in a quiet no sound was decoded twice: every word is its own
     if (Math.min(p[2], w[2]) - Math.max(p[1], w[1]) > 0) return true;   // their times overlap
-    if (!shared) return false;   // after a cut in a quiet no sound was decoded twice: touching words are two
     const a = String(p[0]), b = String(w[0]);
     return w[1] - p[2] <= o.eps && a !== "" && b !== "" && (a.includes(b) || b.includes(a));
   };
@@ -125,6 +132,7 @@ function mergePieces(parts, opts = {}) {
     const own = (p.words || []).filter((w) => w[1] >= lo && w[1] < hi).map((w) => w.slice());
     if (!first && !forced) for (const w of own) if (w[1] < p.from) { w[1] = p.from; w[2] = Math.max(w[2], p.from); }
     let seam = !first;   // still at the seam: the last word is the earlier piece's
+    const before = words.length;
     for (const w of own) {
       const prev = words[words.length - 1];
       if (!seam || !prev) { words.push(w); seam = false; continue; }
@@ -137,12 +145,17 @@ function mergePieces(parts, opts = {}) {
       if (w[1] <= prev[1]) continue;
       words.push(w); fit(words.length - 1); seam = false;
     }
+    if (!first) {
+      const c = seams[forced ? "forced" : "quiet"];
+      c.cuts++; c.words += words.length - before;
+      if (before > 0 && words.length > before && String(words[before - 1][0]) === String(words[before][0])) c.repeats++;
+    }
     for (const g of p.gaps || []) {
       const s = Math.max(g.start, first ? -Infinity : p.from), e = Math.min(g.end, hi);
       if (e > s) gaps.push({ ...g, start: r3(s), end: r3(e) });
     }
   });
-  return { words, gaps };
+  return { words, gaps, seams };
 }
 
 module.exports = { SPLIT, planPieces, mergePieces };
