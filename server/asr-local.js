@@ -27,7 +27,7 @@ const { spawn } = require("node:child_process");
 const { manifest, createStore } = require("./asr-models");
 const W = require("./asr-words");
 const { hidePaths } = require("./asr-status");
-const { planPieces, mergePieces, emptySeams, addSeams } = require("./asr-split");
+const { planPieces, mergePieces, emptySeams, addSeams, wordChars, needsWholeFallback } = require("./asr-split");
 /* The media's own clock for every read (Rea on #165): #149's filter, imported (Deja, 2026-11-05: one clock filter for
    the export's audio window and for transcription, with #149's tests behind it) — a late sound track is padded with
    silence so sample 0 is media time 0. */
@@ -110,7 +110,7 @@ const r3 = (x) => Math.round(x * 1000) / 1000;
  *  cuts (in a quiet, or at 20 s with a 0.3 s overlap), each piece through segmentWords on its own file time (the
  *  segment's start plus the piece's first sample), and merged back. → {words, gaps, read, seams} (seams: mergePieces' counts;
  *  none for a segment decoded whole). */
-async function speechWords(r, audio, start, p) {
+async function speechWords(r, audio, start, p, { tailSilence } = {}) {
   const pieces = planPieces(audio, RATE);
   if (pieces.length < 2) return segmentWords(r, audio, start, p);
   const parts = [];
@@ -120,7 +120,15 @@ async function speechWords(r, audio, start, p) {
     read = read || one.read;
     parts.push({ words: one.words, gaps: one.gaps, from: start + c.keepFrom / RATE, to: start + c.keepTo / RATE, overlap: (c.keepFrom - c.from) / RATE });
   }
-  return { ...mergePieces(parts), read };
+  const merged = { ...mergePieces(parts), read };
+  if (!needsWholeFallback(audio, pieces, parts, RATE)) return merged;
+  // #445: a segment that ended on a VAD pause (< maxSpeechDuration, not EOF flush) carries minSilenceDuration (0.5 s) of
+  // post-vocal accompaniment tail; stripping that silence-confirmation tail prevents Paraformer CIF collapse on singing
+  const trim = tailSilence == null ? (audio.length < VAD.maxSpeechDuration * RATE ? VAD.minSilenceDuration : 0) : Math.max(0, +tailSilence || 0);
+  const end = Math.max(Math.round(MIN_PART * RATE), audio.length - Math.round(trim * RATE));
+  const whole = await segmentWords(r, end < audio.length ? audio.subarray(0, end) : audio, start, p);
+  if (whole.read && (!whole.gaps.length || merged.gaps.length) && wordChars(whole.words) > wordChars(merged.words)) return whole;
+  return { ...merged, read: read || whole.read };
 }
 
 function createAsr({ asrDir, modelsDir, ffmpeg, threads = 4, store, sherpa: engineModule = null, cacheDir = null } = {}) {
@@ -235,12 +243,13 @@ function createAsr({ asrDir, modelsDir, ffmpeg, threads = 4, store, sherpa: engi
     const stop = () => { try { proc.kill(); } catch { } };
     if (signal) { if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true }); }
     let samples = 0, carry = null, pending = new Float32Array(0);
-    const decodeReady = async () => {
+    const decodeReady = async (flushed = false) => {
       while (!vad.isEmpty()) {
         if (signal?.aborted) throw Object.assign(new Error('cancelled'), { code: 'ASR_CANCELLED' });
         const seg = vad.front(false), start = at + seg.start / RATE, audio = Float32Array.from(seg.samples);
         vad.pop();
-        onSegment(await speechWords(r, audio, start, p), audio.length / RATE, start);
+        const tailSilence = !flushed && audio.length < VAD.maxSpeechDuration * RATE ? VAD.minSilenceDuration : 0;
+        onSegment(await speechWords(r, audio, start, p, { tailSilence }), audio.length / RATE, start);
       }
     };
     try {
@@ -264,7 +273,7 @@ function createAsr({ asrDir, modelsDir, ffmpeg, threads = 4, store, sherpa: engi
       if (code !== 0) throw Object.assign(new Error("ffmpeg could not read the sound: " + stderr.trim().split(/\r?\n/).slice(-2).join(" ").slice(0, 300)), { code: "ASR_READ_FAILED" });
       if (pending.length) vad.acceptWaveform(pending);
       vad.flush();
-      await decodeReady();
+      await decodeReady(true);
     } finally { stop(); if (signal) signal.removeEventListener("abort", stop); }
     return { samples, at };
   }

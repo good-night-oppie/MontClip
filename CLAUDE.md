@@ -907,7 +907,11 @@ left and 「好的」 on the right become 「好的」); it is chosen because th
 to drop a character, and what decides which text is right is the S3 listening
 comparison. At a seam cut in a pause no words are merged, so a word there may appear
 twice. Speech that never pauses for 55 s is also cut there by the VAD itself, with no
-overlap. Every word keeps its time in the file. A transcript made before stays as it
+overlap. When a split segment of up to 60 s has a piece (at least 3 s of active
+voice) that decodes fewer than 1.2 spoken characters per active-voice second (#445),
+the segment is also decoded whole (without the trailing 0.5 s VAD pause tail on
+mid-stream pause-ended segments) and whichever side has more spoken characters is
+kept (`SPLIT.target` stays 20 s). Every word keeps its time in the file. A transcript made before stays as it
 was until the file is transcribed again (`again:true`).
 
 The model hears Mandarin, with English words mixed in. Chinese words are single
@@ -915,7 +919,9 @@ characters and read without spaces (`MontClipTranscribe.join`); English words ke
 their spaces. On the europa benchmark (`~/asr-bench/RESULT.md`, measured there, not
 here): FLEURS character error rate 3.33% on Chinese characters, 4-thread real-time
 factor about 0.05. On the Win11 test machine (i7-11800H) a 10-minute recording took
-about 15 s (decoding RTF 0.028). Singing is transcribed with many wrong characters.
+about 15 s (decoding RTF 0.028). Singing is transcribed with many wrong characters, and long accompanied singing
+passages may still miss individual characters when split into pieces rather than fed
+whole to the speech model.
 
 **Where the model comes from** (`desktop/asr-manifest.json` pins every file's
 SHA-256 and size; a file that does not match is never used):
