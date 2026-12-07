@@ -217,7 +217,17 @@ function draw(ctx, spec, env) {
   if (!v.ok) return { drew: false, reason: describeErrors(v) };
   const elapsed = Math.round(env.ticks - (env.startTicks || 0));
   if (elapsed < 0 || elapsed >= v.resolved.duration) return { drew: false, reason: "outside the layer's life" };
-  COMPONENTS[spec.component].draw(ctx, v.resolved, { elapsed, W: env.W, H: env.H });
+  /* The spec's x/y are canvas pixels from the top-left corner, always. The canvas may arrive here with any
+     transform the caller was using (the editor centres its context on the frame), so the graphic sets its own
+     identity transform: the same spec lands on the same pixels in a test, a preview and an export. Position is the
+     spec's business; opacity, blend and clipping stay the caller's. */
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  try {
+    COMPONENTS[spec.component].draw(ctx, v.resolved, { elapsed, W: env.W, H: env.H });
+  } finally {
+    ctx.restore();
+  }
   return { drew: true };
 }
 
