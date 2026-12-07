@@ -3,7 +3,13 @@
    stco / co64, elst) is checked against numbers worked out by hand without
    any tool; and, when ffmpeg is on PATH, real files (B-frames, HEVC, a MOV,
    moov at the end) checked against ffprobe's packet list. The decoding itself
-   runs in the browser and is checked there by hand. */
+   runs in the browser and is checked there by hand.
+
+   The real-file samples use libx264 and libx265 only. The hardware / system encoders (h264_nvenc, h264_qsv,
+   h264_mf) were dropped on purpose (#436, Deja): CI runs on VMs with no GPU, so those samples measured whether the
+   runner had one, not whether this code was right. Their files are therefore NOT covered here any more; the encoder
+   order and the hardware-to-software fallback are covered without any hardware by
+   test/prepare-media-encoder-order.test.js. Do not add them back as "missing coverage". */
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
