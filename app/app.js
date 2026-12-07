@@ -16789,7 +16789,7 @@ function drawClip(c, W, H, t, asMatte = false) {
   if (c.kind === "null") return;   // a null only carries a transform for its children
   if (+c.props.motionBlur > 0 && c.kind !== "adjust" && drawMotionBlurred(c, W, H, t, asMatte)) return;
   drawClipCut(c, W, H, t, asMatte, false);
-  drawMotionSpec(c, W, H, t);
+  if (!asMatte) drawMotionSpec(c, W, H, t);   // a matte track only cuts; a graphic drawn into it would change the cut
 }
 /* A clip may carry a declarative motion graphic in `props.motionSpec` (#400): data, never code, drawn over the
    clip's own picture on this same canvas. Because it hangs off drawClip, preview and export both get it through
@@ -16840,7 +16840,8 @@ function drawMotionBlurred(c, W, H, t, asMatte) {
       smp.setTransform(1, 0, 0, 1, 0, 0); smp.globalAlpha = 1; smp.globalCompositeOperation = "source-over"; smp.filter = "none";
       smp.clearRect(0, 0, W, H);
       ctx2d = smp;
-      try { drawClipCut(c, W, H, ts, asMatte, true); } finally { ctx2d = main; }
+      // the graphic is part of the clip, so it is blurred with it: drawn into each sample, not once at the end
+      try { drawClipCut(c, W, H, ts, asMatte, true); if (!asMatte) drawMotionSpec(c, W, H, ts); } finally { ctx2d = main; }
       // running average, exact in transparent areas too: acc = acc·(1−a) + sample·a with a = 1/(i+1).
       // (Adding every sample at 1/n instead rounds each 8-bit contribution and bands the result.)
       const a = 1 / (i + 1);
