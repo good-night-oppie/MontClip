@@ -330,6 +330,15 @@ test('merged text, the case found: 「真的」 19.60-19.80 and 「的」 19.82-
   a.deepEqual(m.seams.forced, { cuts: 1, repeats: 0, words: 0, chars: 0, merges: 1 });
 });
 
+test('merged text, the case Cindy ran on d4720aaf: 「真的」 19.80-20.00 and 「的」 19.95-20.50 overlap, and 「真的」 is kept', () => {
+  // the later word lasts longer (0.55 s against 0.20 s) and the text it would bring is shorter: the old rule took
+  // 「的」 here and chars came out -1. Rule 1 keeps 「真的」 over both times
+  const m = seamAt([['真的', 19.8, 20.0]], [['的', 19.95, 20.5]]);
+  a.deepEqual(m.words, [['真的', 19.8, 20.5]]);
+  a.ok(m.seams.forced.chars >= 0);
+  a.deepEqual(m.seams.forced, { cuts: 1, repeats: 0, words: 0, chars: 0, merges: 1 });
+});
+
 test('merged text, rule 1: when one text contains the other, the one that contains it, on either side', () => {
   // the earlier contains the later, and the later lasts longer (0.45 s against 0.30 s)
   let m = seamAt([['你好', 19.6, 19.9]], [['好', 19.85, 20.3]]);
