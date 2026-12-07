@@ -2156,7 +2156,9 @@ function serializeClip({ id, mediaId, kind, compId, track, start, in: inn, durat
 function projectJSON() {
   if (!state.compCtx) return projectJSONHere();
   const root = commitCompCtx();
-  return { ...root, revision: project.revision };
+  const out = { ...root, revision: project.revision };
+  delete out.lastBatchId;
+  return out;
 }
 /** project.danmaku as the editor keeps it: the list as it is — every field of every entry, whichever shape — as a
  *  JSON copy; null when it is not a list, is empty, or is larger than any recording's danmaku (400000 entries). */
@@ -5166,14 +5168,44 @@ function restoreSnapshot(json) {
     project.clips = snap.clips; project.markers = snap.markers; if (snap.comps) project.comps = snap.comps;
     if (snap.rangeState) Object.assign(project, snap.rangeState);
     if (snap.timelineExtra && typeof snap.timelineExtra === "object") {
-      for (const [k, v] of Object.entries(snap.timelineExtra)) {
-        if (k === "tracks") {
-          if (typeof applyTracksFromProject === "function") { applyTracksFromProject(v); if (typeof serializeTracks === "function") project.tracks = serializeTracks(); }
-          else project.tracks = JSON.parse(JSON.stringify(v));
+      if (Object.hasOwn(snap.timelineExtra, "tracks")) {
+        const v = snap.timelineExtra.tracks;
+        if (typeof applyTracksFromProject === "function") {
+          applyTracksFromProject(v);
+          if (typeof ensureTracksCoverClips === "function") ensureTracksCoverClips();
+          if (typeof serializeTracks === "function") project.tracks = serializeTracks();
         } else {
-          project[k] = JSON.parse(JSON.stringify(v));
+          project.tracks = Array.isArray(v) ? JSON.parse(JSON.stringify(v)) : [];
         }
       }
+      for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
+        if (Object.hasOwn(snap.timelineExtra, k) && snap.timelineExtra[k] !== undefined) {
+          project[k] = JSON.parse(JSON.stringify(snap.timelineExtra[k]));
+        } else if (k === "disabledTracks" || k === "lockedTracks" || k === "untargetedTracks" || k === "captionOmissions" || k === "buses") {
+          project[k] = [];
+        } else if (k === "inPoint" || k === "outPoint" || k === "master" || k === "danmaku") {
+          project[k] = null;
+        } else {
+          project[k] = "#000000";
+        }
+      }
+      const normTrackList = (arr) => typeof normalizeDisabledTracks === "function" ? normalizeDisabledTracks(arr)
+        : (Array.isArray(arr) ? [...new Set(arr.filter((x) => typeof x === "string"))].sort() : []);
+      project.disabledTracks = normTrackList(project.disabledTracks);
+      project.lockedTracks = normTrackList(project.lockedTracks);
+      project.untargetedTracks = normTrackList(project.untargetedTracks);
+      if (typeof state !== "undefined" && state) {
+        state.disabledTracks = new Set(project.disabledTracks);
+        state.lockedTracks = new Set(project.lockedTracks);
+        state.untargetedTracks = new Set(project.untargetedTracks);
+        state.soloId = null;
+        state.soloRestore = null;
+        state.dirtyTimeline = true;
+      }
+      if (typeof runtime !== "undefined" && runtime && runtime.audio && typeof syncAudioGraphTracks === "function") syncAudioGraphTracks();
+      if (typeof buildTrackDOM === "function") buildTrackDOM();
+      if (typeof updateWorkArea === "function") updateWorkArea();
+      if (typeof syncAllTrackDisabledUI === "function") syncAllTrackDisabledUI();
     }
     if (snap.media) {
       const before = new Map(project.media.map((m) => [m.id, m.src]));
@@ -5205,10 +5237,9 @@ function counterSnapshot(snap) {
     out.rangeState = { inPoint: project.inPoint ?? null, outPoint: project.outPoint ?? null, captionOmissions: project.captionOmissions || [] };
   }
   if (parsed.timelineExtra && typeof parsed.timelineExtra === "object") {
-    const extra = {};
-    for (const k of Object.keys(parsed.timelineExtra)) {
-      if (k === "tracks") extra.tracks = typeof serializeTracks === "function" ? serializeTracks() : JSON.parse(JSON.stringify(project.tracks || []));
-      else extra[k] = project[k] === undefined ? null : JSON.parse(JSON.stringify(project[k]));
+    const extra = { tracks: typeof serializeTracks === "function" ? serializeTracks() : JSON.parse(JSON.stringify(project.tracks || [])) };
+    for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
+      if (project[k] !== undefined) extra[k] = JSON.parse(JSON.stringify(project[k]));
     }
     out.timelineExtra = extra;
   }
