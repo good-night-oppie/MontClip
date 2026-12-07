@@ -1,0 +1,137 @@
+'use strict';
+// 分轨录像的导出 (#397, spec 7390428698, PG 决定 7390577339): 多音流录像默认用第 0 路音频流，可以显式切到别的音流，
+// 而「预览抽音、波形/响度分析、听写缓存键、导出映射」全链路用同一条选定音轨。
+// #177 留下的缝：分析听的是 audioTrack，导出的声音（/api/audio-window，导出混音的来源）永远读第 0 轨，
+// 主播的声音在第 1 轨时，听到的和导出的是两条不同的声音。这里用现场合成的双音流文件把它钉住：
+// 第 0 轨 440 Hz 一直响，第 1 轨 2.000 s 起才响 1000 Hz（也是音画同步的标尺）。
+const test = require('node:test'), a = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+const { spawnSync } = require('node:child_process');
+const { makeDataDir, seedProject, startServer, writeProject, readProject } = require('./helpers');
+const FF = require('../server/ffmpeg-path'), AW = require('../server/audio-window');
+const skip = !FF.resolveTool('ffmpeg').ok && "MontClip's ffmpeg is not in vendor/ (node desktop/fetch-ffmpeg.cjs)";
+const ffmpeg = () => FF.path('ffmpeg');
+const LEN = 4, MIC_AT = 2.0;   // 第 1 轨（麦克风）从 2.000 s 开始
+const tmp = (t) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'montclip-atex-')); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
+
+/** A 4 s clip with two audio streams: track 0 「游戏」 440 Hz all the way, track 1 「麦克风」 silence until 2.000 s, then 1000 Hz. */
+function synth(file) {
+  const r = spawnSync(ffmpeg(), ['-v', 'error', '-y',
+    '-f', 'lavfi', '-i', `color=c=gray:s=64x36:r=5:d=${LEN}`,
+    '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${LEN}`,
+    '-f', 'lavfi', '-i', `sine=frequency=1000:sample_rate=48000:duration=${LEN - MIC_AT},adelay=${MIC_AT * 1000}:all=1`,
+    '-map', '0:v', '-map', '1:a', '-map', '2:a',
+    '-c:v', 'mpeg4', '-c:a', 'aac',
+    '-metadata:s:a:0', 'title=Game', '-metadata:s:a:1', 'title=Mic', file]);
+  a.equal(r.status, 0, String(r.stderr));
+  return file;
+}
+
+/** Per 0.125 s of a window: level in dB and the tone's frequency from its zero crossings (two a cycle, so 440 Hz → 110 crossings in 0.125 s). */
+function stats(buf) {
+  const h = AW.wavChunks(buf);
+  a.ok(h, 'a WAV came back');
+  const ch = h.fmt.channels, n = h.data.size / 4 / ch, x = new Float32Array(n);
+  for (let i = 0; i < n; i++) x[i] = buf.readFloatLE(h.data.offset + i * ch * 4);
+  return { rate: h.fmt.rate, ch, n, x };
+}
+/** Level (dB) and crossings in the 0.125 s starting at `t`. */
+function at(s, t) {
+  const per = Math.round(s.rate * 0.125), i0 = Math.round(t * s.rate);
+  let sum = 0, z = 0;
+  for (let k = i0; k < i0 + per && k < s.n; k++) { sum += s.x[k] * s.x[k]; if (k > i0 && (s.x[k - 1] < 0) !== (s.x[k] < 0)) z++; }
+  return { db: 10 * Math.log10(sum / per + 1e-12), hz: z / 0.125 / 2 };
+}
+/** The first sample louder than −40 dBFS, in seconds. */
+function firstSound(s) {
+  for (let i = 0; i < s.n; i++) if (Math.abs(s.x[i]) > 0.01) return i / s.rate;
+  return Infinity;
+}
+
+/** The exported sound's source: GET /api/audio-window, exactly what the export mix fetches (no `track` unless named). */
+async function window(base, src, from, to, track) {
+  const q = `src=${encodeURIComponent(src)}&from=${from}&to=${to}` + (track == null ? '' : `&track=${track}`);
+  const r = await fetch(base + '/api/audio-window?' + q);
+  return { status: r.status, body: r.ok ? Buffer.from(await r.arrayBuffer()) : await r.json().catch(() => ({})) };
+}
+/** The project with one recording, and the track the entry picks (0 = the default, not stored). */
+function projectWith(pick, extra = {}) {
+  const m = { id: 'm_r', name: '双音流.mp4', kind: 'video', src: '/media/双音流.mp4', duration: LEN,
+    audioChannels: 1, audioTracks: [{ channels: 1, title: 'Game' }, { channels: 1, title: 'Mic' }] };
+  if (pick) m.audioTrack = pick;
+  return seedProject({ media: [m], clips: [], ...extra });
+}
+
+test('导出默认读第 0 路：440 Hz，没有 1000 Hz 混进来', { skip }, async (t) => {
+  const dir = makeDataDir(t, projectWith(0));
+  fs.mkdirSync(path.join(dir, 'media'), { recursive: true });
+  synth(path.join(dir, 'media', '双音流.mp4'));
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
+  const r = await window(base, '/media/双音流.mp4', 0, LEN);
+  a.equal(r.status, 200);
+  const s = stats(r.body);
+  for (const at0 of [0.25, 1.5, 2.5, 3.5]) {
+    const v = at(s, at0);
+    a.ok(v.db > -30, `sound at ${at0}s: ${v.db.toFixed(1)} dB`);
+    a.ok(Math.abs(v.hz - 440) < 8, `440 Hz at ${at0}s, not the microphone (${v.hz.toFixed(1)} Hz from the zero crossings)`);
+  }
+});
+
+test('切到第 1 路后导出只读第 1 路：2.000 s 前静音，之后 1000 Hz，音画同步 < 40 ms', { skip }, async (t) => {
+  const dir = makeDataDir(t, projectWith(1));
+  fs.mkdirSync(path.join(dir, 'media'), { recursive: true });
+  synth(path.join(dir, 'media', '双音流.mp4'));
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
+  const r = await window(base, '/media/双音流.mp4', 0, LEN);
+  a.equal(r.status, 200);
+  const s = stats(r.body);
+  a.ok(at(s, 0.5).db < -60, `silence before the microphone comes in: ${at(s, 0.5).db.toFixed(1)} dB`);
+  a.ok(at(s, 1.5).db < -60, `still silence at 1.5 s: ${at(s, 1.5).db.toFixed(1)} dB`);
+  a.ok(at(s, 2.5).db > -30, `the microphone at 2.5 s: ${at(s, 2.5).db.toFixed(1)} dB`);
+  a.ok(Math.abs(at(s, 2.5).hz - 1000) < 12, `1000 Hz after the cut-in, not the game (${at(s, 2.5).hz.toFixed(1)} Hz from the zero crossings)`);
+  const lead = firstSound(s) - MIC_AT;
+  a.ok(Math.abs(lead) <= 0.04, `the sound lands at ${MIC_AT} s of container time (± 40 ms), off by ${(lead * 1000).toFixed(1)} ms`);
+});
+
+test('显式 track 仍然优先（试听另一条轨），越界的音轨被拒绝', { skip }, async (t) => {
+  const dir = makeDataDir(t, projectWith(1));
+  fs.mkdirSync(path.join(dir, 'media'), { recursive: true });
+  synth(path.join(dir, 'media', '双音流.mp4'));
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
+  // 试听：显式 track=0 覆盖工程的选定轨
+  const zero = await window(base, '/media/双音流.mp4', 0, LEN, 0);
+  a.equal(zero.status, 200);
+  a.ok(Math.abs(at(stats(zero.body), 1.5).hz - 440) < 8, 'track=0 named: the game, whatever the project picks');
+  // 越界：出口处的工程修改被拒绝，且这条轨不存在时导出不会静默换成第 0 路
+  const Ops = require('../server/project-ops');
+  const doc = readProject(dir);
+  a.throws(() => Ops.applyPatch(doc, [{ op: 'setAudioTrack', id: 'm_r', track: 5 }]), /0…1/, 'audioTrack 5 is refused: the file has two streams');
+  a.throws(() => Ops.applyPatch(doc, [{ op: 'setAudioTrack', id: 'm_r', track: -1 }]), /0…1/);
+  const bad = await window(base, '/media/双音流.mp4', 0, LEN, 5);
+  a.equal(bad.status, 422, 'a stream the file does not have is refused, never mixed down to track 0');
+});
+
+test('一个工程里换选定轨，导出的声音跟着换（同一台服务器，没有重启）', { skip }, async (t) => {
+  const dir = makeDataDir(t, projectWith(0));
+  fs.mkdirSync(path.join(dir, 'media'), { recursive: true });
+  synth(path.join(dir, 'media', '双音流.mp4'));
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1' });
+  const before = stats((await window(base, '/media/双音流.mp4', 0, LEN)).body);
+  a.ok(Math.abs(at(before, 1.5).hz - 440) < 8, 'starts on track 0');
+  const doc = readProject(dir);
+  doc.media[0].audioTrack = 1;
+  writeProject(dir, doc);
+  const after = stats((await window(base, '/media/双音流.mp4', 0, LEN)).body);
+  a.ok(at(after, 1.5).db < -60, `after the pick: silence where the game was (${at(after, 1.5).db.toFixed(1)} dB)`);
+  a.ok(Math.abs(at(after, 2.5).hz - 1000) < 12, 'after the pick: the microphone');
+});
+
+test('导出混音不再写死 track=0，波形/预览抽音与导出读同一条轨', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app/app.js'), 'utf8');
+  const fn = app.slice(app.indexOf('async function exportAudioSource('), app.indexOf('async function renderAudioMix('));
+  a.ok(fn.length > 200, 'exportAudioSource found');
+  a.doesNotMatch(fn, /track=0/, 'the export mix never asks for track 0 by name');
+  a.match(fn, /audioTrackOf\(m\)/, 'the export mix names the entry\'s track');
+  const buf = app.slice(app.indexOf('function getAudioBuffer('), app.indexOf('function shiftAudioBuffer('));
+  a.match(buf, /track = MediaLib\.audioTrackOf\(m\);/, 'the decoded sound is the picked track (waveform, preview extraction, export)');
+  a.doesNotMatch(buf, /analysis \? MediaLib\.audioTrackOf\(m\) : 0/, 'no reader falls back to track 0 for the exported sound');
+});

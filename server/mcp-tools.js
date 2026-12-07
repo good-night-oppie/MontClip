@@ -158,18 +158,26 @@ const TOOLS = [
   },
   {
     name: "montclip_beats",
-    description: "The music's beat on the timeline, and cuts that land on it. Listens to a music clip (an audio clip, or a video's sound) and finds its tempo (BPM), a steady beat grid phased to the hits, and the drop — all in timeline seconds, through the clip's in point and speed. Then, in one revision: markers:true puts a cyan marker on every beat; snap:true rolls each cut on the video tracks (the targeted ones, or snap:{tracks}) to the nearest beat within half a beat (snap:{maxShift} seconds) — nothing else moves, linked stems follow; retime:{track?, every?, from?} lays the clips on a track (default the lowest video track with clips) back to back on the beat, `every` beats each (1, 2, 4, 8 or 16; default 2), from the first beat at or after `from` (default the music's start) — a clip whose footage runs out gets fewer beats, and the order is kept. Locked clips are left alone (snap) or refuse (retime) unless force:true. A version is saved before snap or retime (if that fails the edit still goes ahead and the reply warns). Without markers / snap / retime it only reports. The same as the Inspector's Beats section. Needs ffmpeg on PATH.",
+    description: "The music's beat on the timeline, and cuts that land on it. Listens to a music clip (an audio clip, or a video's sound) and finds its tempo (BPM), a steady beat grid phased to the hits, and the drop — all in timeline seconds, through the clip's in point and speed. Then, in one revision: markers:true puts a cyan marker on every beat; snap:true rolls each cut on the video tracks (the targeted ones, or snap:{tracks}) to the nearest beat within half a beat (snap:{maxShift} seconds) — nothing else moves, linked stems follow; retime:{track?, every?, from?} lays the clips on a track (default the lowest video track with clips) back to back on the beat, `every` beats each (1, 2, 4, 8 or 16; default 2), from the first beat at or after `from` (default the music's start) — a clip whose footage runs out gets fewer beats, and the order is kept. images:{mediaIds:[…], track?, every?, from?, minDur?, maxDur?} instead lays pictures onto the beat: each takes `every` beats (default 1) of the grid, in the order given, starting at the first beat — back to back on one video track (V1 by default), no overlap and no hole, the whole batch one revision; a locked track, more pictures than the grid holds, or a beat longer than maxDur refuses everything and writes nothing, and a beat shorter than minDur (default 0.05 s) merges into the next one. Locked clips are left alone (snap) or refuse (retime) unless force:true. With images, clipId may be left out when `beats` gives the grid as a list of times already found. A version is saved before snap, retime or images (if that fails the edit still goes ahead and the reply warns). Without markers / snap / retime / images it only reports. The same as the Inspector's Beats section. Needs ffmpeg on PATH (not with `beats`).",
     inputSchema: {
       type: "object",
       properties: {
-        clipId: { type: "string", description: "The music clip to listen to" },
+        clipId: { type: "string", description: "The music clip to listen to (leave out when `beats` gives the grid)" },
+        beats: { type: "array", items: { type: "number" }, description: "A beat grid already found: times in timeline seconds (at least two), instead of listening to a clip" },
         markers: { type: "boolean", description: "Put a cyan marker on every beat (other markers stay)" },
         snap: { description: "true, or {tracks?:[…], maxShift?: seconds}: roll each cut on those video tracks to the nearest beat" },
         retime: { description: "true, or {track?: 'V1', every?: 1|2|4|8|16, from?: seconds}: re-cut that track's clips to the beat, `every` beats each" },
+        images: { type: "object", description: "Lay pictures out on the beat: {mediaIds:[…], track?:'V1', every?:1|2|4|8|16, from?: seconds, minDur?: seconds, maxDur?: seconds} — back to back, no overlap and no hole, one revision", properties: {
+          mediaIds: { type: "array", items: { type: "string" }, description: "The pictures (image / svg media), in the order they should appear" },
+          track: { type: "string", description: "The video track (default V1)" },
+          every: { type: "number", description: "Beats per picture (1, 2, 4, 8 or 16; default 1)" },
+          from: { type: "number", description: "The first beat at or after this time (default: the first beat)" },
+          minDur: { type: "number", description: "The shortest a picture may be, seconds (default 0.05): a shorter beat merges into the next one" },
+          maxDur: { type: "number", description: "The longest a picture may be, seconds: a longer beat interval refuses the batch instead of cutting the picture off the beat" },
+        }, required: ["mediaIds"] },
         every: { type: "number", description: "Beats per shot for retime (1, 2, 4, 8 or 16; default 2)" },
         force: { type: "boolean", description: "Also move locked clips (only when the user asked)" },
       },
-      required: ["clipId"],
     },
   },
   {
