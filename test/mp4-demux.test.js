@@ -158,10 +158,9 @@ test("real files match ffprobe's packet list", { skip: !hasFfmpeg() && "bundled 
     "faststart.mp4": ["-c:v", "libx264", "-bf", "2", "-movflags", "+faststart"],
     "clip.mov": ["-c:v", "libx264", "-bf", "2"],
     "hevc.mp4": ["-c:v", "libx265", "-x265-params", "log-level=error", "-tag:v", "hvc1"],
-    // the bundled LGPL build has no x264 / x265: its own H.264 encoders, where this machine has them
-    "mf.mp4": ["-c:v", "h264_mf"],
-    "nvenc-bframes.mp4": ["-c:v", "h264_nvenc", "-bf", "2", "-g", "15"],
-    "qsv-bframes.mp4": ["-c:v", "h264_qsv", "-bf", "2", "-g", "15"],
+    // No hardware-encoder samples here (#436, Deja): CI runs on VMs with no NVENC / QSV / Media Foundation, so those
+    // samples measured "does the runner have a GPU", not this code. The encoder order and fallback are covered by
+    // test/prepare-media-encoder-order.test.js instead, without any hardware.
   };
   /* #436 (QQ): ask ffmpeg what it can encode instead of running it and reading the error afterwards. The list is
      the fact; the message is whatever this build happens to say ("Unknown encoder 'libx264'", or
