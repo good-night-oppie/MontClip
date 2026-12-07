@@ -40,6 +40,10 @@ const TOOLS = [
           maximum: Number.MAX_SAFE_INTEGER,
           description: "Exact revision the edits were planned against. Required on a populated timeline, including revision zero.",
         },
+        batchId: {
+          type: "string",
+          description: "Optional assistant turn/batch identifier (1–128 chars). Consecutive patches sharing the same batchId coalesce into a single Undo/Redo step in the editor.",
+        },
         dryRun: { type: "boolean", description: "Evaluate on a copy and return the expected changes without saving." },
         projectId: { type: "string", description: "Project these edits were planned against." },
         sequenceId: { type: "string", description: "Open sequence these edits were planned against." },
@@ -163,26 +167,18 @@ const TOOLS = [
   },
   {
     name: "montclip_beats",
-    description: "The music's beat on the timeline, and cuts that land on it. Listens to a music clip (an audio clip, or a video's sound) and finds its tempo (BPM), a steady beat grid phased to the hits, and the drop — all in timeline seconds, through the clip's in point and speed. Then, in one revision: markers:true puts a cyan marker on every beat; snap:true rolls each cut on the video tracks (the targeted ones, or snap:{tracks}) to the nearest beat within half a beat (snap:{maxShift} seconds) — nothing else moves, linked stems follow; retime:{track?, every?, from?} lays the clips on a track (default the lowest video track with clips) back to back on the beat, `every` beats each (1, 2, 4, 8 or 16; default 2), from the first beat at or after `from` (default the music's start) — a clip whose footage runs out gets fewer beats, and the order is kept. images:{mediaIds:[…], track?, every?, from?, minDur?, maxDur?} instead lays pictures onto the beat: each takes `every` beats (default 1) of the grid, in the order given, starting at the first beat — back to back on one video track (V1 by default), no overlap and no hole, the whole batch one revision; a locked track, more pictures than the grid holds, or a beat longer than maxDur refuses everything and writes nothing, and a beat shorter than minDur (default 0.05 s) merges into the next one. Locked clips are left alone (snap) or refuse (retime) unless force:true. With images, clipId may be left out when `beats` gives the grid as a list of times already found. A version is saved before snap, retime or images (if that fails the edit still goes ahead and the reply warns). Without markers / snap / retime / images it only reports. The same as the Inspector's Beats section. Needs ffmpeg on PATH (not with `beats`).",
+    description: "The music's beat on the timeline, and cuts that land on it. Listens to a music clip (an audio clip, or a video's sound) and finds its tempo (BPM), a steady beat grid phased to the hits, and the drop — all in timeline seconds, through the clip's in point and speed. Then, in one revision: markers:true puts a cyan marker on every beat; snap:true rolls each cut on the video tracks (the targeted ones, or snap:{tracks}) to the nearest beat within half a beat (snap:{maxShift} seconds) — nothing else moves, linked stems follow; retime:{track?, every?, from?} lays the clips on a track (default the lowest video track with clips) back to back on the beat, `every` beats each (1, 2, 4, 8 or 16; default 2), from the first beat at or after `from` (default the music's start) — a clip whose footage runs out gets fewer beats, and the order is kept. Locked clips are left alone (snap) or refuse (retime) unless force:true. A version is saved before snap or retime (if that fails the edit still goes ahead and the reply warns). Without markers / snap / retime it only reports. The same as the Inspector's Beats section. Needs ffmpeg on PATH.",
     inputSchema: {
       type: "object",
       properties: {
-        clipId: { type: "string", description: "The music clip to listen to (leave out when `beats` gives the grid)" },
-        beats: { type: "array", items: { type: "number" }, description: "A beat grid already found: times in timeline seconds (at least two), instead of listening to a clip" },
+        clipId: { type: "string", description: "The music clip to listen to" },
         markers: { type: "boolean", description: "Put a cyan marker on every beat (other markers stay)" },
         snap: { description: "true, or {tracks?:[…], maxShift?: seconds}: roll each cut on those video tracks to the nearest beat" },
         retime: { description: "true, or {track?: 'V1', every?: 1|2|4|8|16, from?: seconds}: re-cut that track's clips to the beat, `every` beats each" },
-        images: { type: "object", description: "Lay pictures out on the beat: {mediaIds:[…], track?:'V1', every?:1|2|4|8|16, from?: seconds, minDur?: seconds, maxDur?: seconds} — back to back, no overlap and no hole, one revision", properties: {
-          mediaIds: { type: "array", items: { type: "string" }, description: "The pictures (image / svg media), in the order they should appear" },
-          track: { type: "string", description: "The video track (default V1)" },
-          every: { type: "number", description: "Beats per picture (1, 2, 4, 8 or 16; default 1)" },
-          from: { type: "number", description: "The first beat at or after this time (default: the first beat)" },
-          minDur: { type: "number", description: "The shortest a picture may be, seconds (default 0.05): a shorter beat merges into the next one" },
-          maxDur: { type: "number", description: "The longest a picture may be, seconds: a longer beat interval refuses the batch instead of cutting the picture off the beat" },
-        }, required: ["mediaIds"] },
         every: { type: "number", description: "Beats per shot for retime (1, 2, 4, 8 or 16; default 2)" },
         force: { type: "boolean", description: "Also move locked clips (only when the user asked)" },
       },
+      required: ["clipId"],
     },
   },
   {
@@ -386,6 +382,22 @@ const TOOLS = [
         timeout: { type: "number", description: "Seconds to wait before returning the job's status instead (default 900); the export keeps running" },
         job: { type: "string", description: "Report on an export started earlier instead of starting one" },
         cancel: { type: "string", description: "Cancel this export job" },
+        segments: {
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          description: "Multi-segment export ranges [{start, end, label?}]. With idempotencyKey, each finished segment is recorded locally and a retry runs only missing segments.",
+          items: {
+            type: "object",
+            properties: {
+              start: { type: "number", minimum: 0 },
+              end: { type: "number", exclusiveMinimum: 0 },
+              label: { type: "string", maxLength: 80 }
+            },
+            required: ["start", "end"]
+          }
+        },
+        concat: { type: "boolean", description: "When exporting multiple segments, also join finished segments into a single deliverable file." },
         bypassReason: { type: "string", description: "Only when the owner has told you to export a long stretch (over 60 s) that has not passed a video check (montclip_review): say why, in a few words. The reason is not stored; that a bypass happened (when, which stretch) is recorded. Without it, a full export of more than 60 s is refused until montclip_review has passed over its whole length." },
       },
     },
@@ -510,7 +522,16 @@ const TOOLS = [
   },
 ];
 for (const tool of TOOLS) {
-  tool.inputSchema.properties.idempotency_key = { type: 'string', description: 'Reuse this key for a retry of the same modification; the saved result is returned without another revision. Use a new key for a new intended edit.' };
+  if (tool.name === "montclip_patch_project" || tool.name === "montclip_export") {
+    tool.inputSchema.properties.idempotencyKey = {
+      type: "string",
+      minLength: 1,
+      maxLength: 128,
+      description: "Optional bounded idempotency key (1–128 identifier characters) for safe retry without repeating a committed patch or export; conflicting parameters with the same key return IDEMPOTENCY_CONFLICT."
+    };
+  } else {
+    tool.inputSchema.properties.idempotency_key = { type: 'string', description: 'Reuse this key for a retry of the same modification; the saved result is returned without another revision. Use a new key for a new intended edit.' };
+  }
   if (['montclip_transcribe', 'montclip_captions', 'montclip_songs', 'montclip_highlights'].includes(tool.name)) {
     Object.assign(tool.inputSchema.properties, {
       wait_ms: { type: 'number', minimum: 0, maximum: 15000, description: 'Bounded wait (default 6000 when supplied by Cindy). Returns status, taskId and progress; repeat this same tool with taskId to retrieve its saved result. Avoid busy polling.' },
