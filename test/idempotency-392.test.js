@@ -494,7 +494,7 @@ test("HTTP and MCP API surfaces enforce shared checkBaseRevision across dryRun, 
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
 
   const ops = [{ op: "updateClip", id: "c_a", set: { start: 0.25 } }];
-  for (const bad of [null, "", "0", false, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+  for (const bad of ["", "0", false, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
     for (const mode of [
       { dryRun: true, baseRevision: bad },
       { dryRun: false, baseRevision: bad },
@@ -508,6 +508,15 @@ test("HTTP and MCP API surfaces enforce shared checkBaseRevision across dryRun, 
       assert.equal(mcpRes.result.isError, true);
       assert.equal(mcpRes.result.structuredContent.code, "INVALID_BASE_REVISION");
     }
+  }
+  for (const mode of [{ dryRun: true, baseRevision: null }, { dryRun: false, baseRevision: null }]) {
+    const httpRes = await postJSON(base, "/api/project/patch", { projectId, ops, ...mode });
+    assert.equal(httpRes.status, 409);
+    assert.equal(httpRes.body.code, "INVALID_BASE_REVISION");
+
+    const mcpRes = await mcp.request("tools/call", { name: "montclip_patch_project", arguments: { ops, ...mode } });
+    assert.equal(mcpRes.result.isError, true);
+    assert.equal(mcpRes.result.structuredContent.code, "INVALID_BASE_REVISION");
   }
 
   // PUT /api/project optional idempotencyKey strips key from saved document, replays cleanly, and detects conflicts
@@ -900,6 +909,7 @@ test("Deja #1: POST_PATCH_OPS is the exact 6-op subset of PUT_PATCH_OPS (includi
   assert.equal(putSet.has("duplicateToOverlay"), true);
 
   const serverSrc = fs.readFileSync(path.join(__dirname, "..", "server", "server.js"), "utf8").replace(/\r\n/g, "\n");
+  // 这是门禁快照，正当修改门禁时同步更新（而非永久禁止修改门禁）。
   const expectedEvaluateBlock = [
     "  const evaluateServerPatch = async (current, patchArgs, allowedOps) => {",
     "    const { evaluatePatch, failure } = require(\"./patch-transaction\");",
@@ -1198,12 +1208,14 @@ test("Deja #2: PUT /api/project {ops:[...]} wraps idempotencyKey externally and 
 
   const probedAddPromise = putJSON(raceBase, "/api/project", {
     idempotencyKey: "gate-stale-rev-ops-392",
+    baseRevision: 0,
     ops: probeOps,
   });
   // Poll until inFlightPatches confirms probedAdd has read revision 0 and is suspended in async probeFile
   for (let attempt = 0; attempt < 100; attempt++) {
     const checkInFlight = await putJSON(raceBase, "/api/project", {
       idempotencyKey: "gate-stale-rev-ops-392",
+      baseRevision: 0,
       ops: [{ op: "setProject", set: { name: "InFlightProbeCheck" } }],
     });
     if (checkInFlight.status === 409 && checkInFlight.body.code === "IDEMPOTENCY_CONFLICT") {
@@ -1217,23 +1229,24 @@ test("Deja #2: PUT /api/project {ops:[...]} wraps idempotencyKey externally and 
   }
   const probedAdd = await probedAddPromise;
   assert.equal(probedAdd.status, 409);
-  assert.equal(probedAdd.body.code, "STALE_REVISION");
+  assert.equal(probedAdd.body.code, "STALE_PLAN");
 
   const raceLedgerFile = path.join(raceDir, "analysis", "idempotency-ledger.json");
   const raceKeys = fs.existsSync(raceLedgerFile)
     ? JSON.parse(fs.readFileSync(raceLedgerFile, "utf8")).entries.map((e) => e.idempotencyKey)
     : [];
-  assert.equal(raceKeys.includes("gate-stale-rev-ops-392"), false, "failed STALE_REVISION PUT {ops} must not record ledger entry");
+  assert.equal(raceKeys.includes("gate-stale-rev-ops-392"), false, "failed mid-probe race PUT {ops} must not record ledger entry");
 
   const retryProbedAdd = await putJSON(raceBase, "/api/project", {
     idempotencyKey: "gate-stale-rev-ops-392",
+    baseRevision: 1,
     ops: probeOps,
   });
   assert.equal(retryProbedAdd.status, 200);
   assert.equal(retryProbedAdd.body.revision, 2);
   assert.equal(retryProbedAdd.body.replayed, false);
 
-  // Explicitly assert all 6 gate error codes were verified verbatim on PUT /api/project {ops:[...]}
+  // Explicitly assert all 6 gate error codes were verified verbatim under idempotencyKey
   assert.deepStrictEqual(
     [
       errApproval.body.code,
@@ -1241,7 +1254,7 @@ test("Deja #2: PUT /api/project {ops:[...]} wraps idempotencyKey externally and 
       errStalePlan.body.code,
       errProjChanged.body.code,
       errPutBusy.body.code,
-      probedAdd.body.code,
+      errStaleRevDoc.body.code,
     ],
     ["APPROVAL_REQUIRED", "LOCKED", "STALE_PLAN", "PROJECT_CHANGED", "WRITER_BUSY", "STALE_REVISION"]
   );
@@ -1390,4 +1403,220 @@ test("Deja #3: Replays return full identical response body (batchId, revision, c
   assert.equal(mcpNoopFirst.replayed, false);
   assert.equal(mcpNoopReplay.replayed, true);
   assert.deepStrictEqual({ ...mcpNoopReplay, replayed: false }, mcpNoopFirst);
+});
+
+test("Pass 2 (#392): idempotencyKey requires explicit baseRevision (BASE_REVISION_REQUIRED) across empty/populated projects and all 3 patch entries, preserves unkeyed empty-project patches, and prevents double-apply on ledger loss", async (t) => {
+  const Idem = require("../server/idempotency");
+  const TOOLS = require("../server/mcp-tools");
+  assert.equal(typeof Idem.requireIdempotentBaseRevision, "function");
+
+  const patchTool = TOOLS.find((x) => x.name === "montclip_patch_project");
+  assert.ok(patchTool);
+  for (const desc of [
+    patchTool.description,
+    patchTool.inputSchema.properties.baseRevision.description,
+    patchTool.inputSchema.properties.idempotencyKey.description,
+  ]) {
+    assert.doesNotMatch(desc, /Omit it to apply on top of whatever is latest/i);
+    assert.match(desc, /BASE_REVISION_REQUIRED/);
+  }
+
+  const secretMarker = "secret_base_rev_req_392";
+  const sysUser = (() => { try { return os.userInfo().username || ""; } catch { return ""; } })();
+  const absPathRe = /(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\[^\\/\s"][\\/]|\/(?:Users|home|tmp|var|private)\/)/;
+  const assertNoPathLeak = (label, payload) => {
+    const serialized = JSON.stringify(payload);
+    assert.equal(serialized.includes(secretMarker), false, `${label} leaked private dir marker: ${serialized}`);
+    if (sysUser.length >= 3 && !["root", "app", "api"].includes(sysUser.toLowerCase())) {
+      assert.equal(serialized.includes(sysUser), false, `${label} leaked OS username: ${serialized}`);
+    }
+    assert.doesNotMatch(serialized, absPathRe, `${label} leaked host absolute path: ${serialized}`);
+  };
+
+  // 1. Both empty (revision: 0, clips: []) and populated projects reject missing/null baseRevision with BASE_REVISION_REQUIRED
+  for (const [kind, initialDoc] of [
+    ["empty", seedProject({ revision: 0, clips: [] })],
+    ["populated", seedProject({ revision: 0 })],
+  ]) {
+    const root = tmpDir(t, `mc392-brr-${kind}-`);
+    const dir = path.join(root, "Users", secretMarker, `${kind}_data`);
+    fs.mkdirSync(dir, { recursive: true });
+    const projFile = path.join(dir, "project.json");
+    const ledgerFile = path.join(dir, "analysis", "idempotency-ledger.json");
+    fs.writeFileSync(projFile, JSON.stringify(initialDoc, null, 2));
+
+    const { base, port } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
+    await fetch(base + "/api/projects");
+    const projectId = (await fetch(base + "/api/project")).headers.get("x-fablecut-project");
+    const mcp = startMcp(t, dir, { MONTCLIP_PORT: String(port) });
+    await mcp.request("initialize", { protocolVersion: "2025-11-25" });
+
+    const beforeBytes = fs.readFileSync(projFile);
+    const addTextOps = [{ op: "addClip", clip: { id: `c_txt_${kind}`, kind: "text", track: "V2", start: 0, duration: 2, props: { text: "Hello" } } }];
+    const setNameOps = [{ op: "setProject", set: { name: `ShouldNotApply-${kind}` } }];
+
+    for (const [subLabel, extra] of [
+      ["omitted", {}],
+      ["undefined", { baseRevision: undefined }],
+      ["null", { baseRevision: null }],
+      ["dryRun-omitted", { dryRun: true }],
+    ]) {
+      const key = `brr-${kind}-${subLabel}`;
+
+      const postRes = await postJSON(base, "/api/project/patch", {
+        projectId,
+        idempotencyKey: key,
+        ops: addTextOps,
+        ...extra,
+      });
+      assert.equal(postRes.status, 400, `POST ${kind}/${subLabel}: ${JSON.stringify(postRes.body)}`);
+      assert.equal(postRes.body.ok, false);
+      assert.equal(postRes.body.code, "BASE_REVISION_REQUIRED");
+      assertNoPathLeak(`POST-${kind}-${subLabel}`, postRes);
+
+      const putRes = await putJSON(base, "/api/project", {
+        idempotencyKey: key,
+        ops: setNameOps,
+        ...extra,
+      });
+      assert.equal(putRes.status, 400, `PUT ${kind}/${subLabel}: ${JSON.stringify(putRes.body)}`);
+      assert.equal(putRes.body.ok, false);
+      assert.equal(putRes.body.code, "BASE_REVISION_REQUIRED");
+      assertNoPathLeak(`PUT-${kind}-${subLabel}`, putRes);
+
+      const mcpRes = await mcp.request("tools/call", {
+        name: "montclip_patch_project",
+        arguments: { idempotencyKey: key, ops: setNameOps, ...extra },
+      });
+      assert.equal(mcpRes.result.isError, true, `MCP ${kind}/${subLabel}: ${JSON.stringify(mcpRes)}`);
+      assert.equal(mcpRes.result.structuredContent.code, "BASE_REVISION_REQUIRED");
+      assertNoPathLeak(`MCP-${kind}-${subLabel}`, mcpRes);
+    }
+
+    assert.equal(readProject(dir).revision, 0, `${kind}: revision must stay 0`);
+    assert.deepEqual(fs.readFileSync(projFile), beforeBytes, `${kind}: project.json untouched`);
+    assert.equal(fs.existsSync(ledgerFile), false, `${kind}: ledger must have zero dirty entries`);
+  }
+
+  // 2. Empty project WITHOUT idempotencyKey and WITHOUT baseRevision stays 100% unchanged and succeeds on all 3 entries
+  {
+    const postEmptyDir = makeDataDir(t, seedProject({ revision: 0, clips: [] }));
+    const { base } = await startServer(t, postEmptyDir, { MONTCLIP_NO_FS_WATCH: "1" });
+    await fetch(base + "/api/projects");
+    const projectId = (await fetch(base + "/api/project")).headers.get("x-fablecut-project");
+    const rPost = await postJSON(base, "/api/project/patch", {
+      projectId,
+      ops: [{ op: "addClip", clip: { id: "c_unkeyed_post", kind: "text", track: "V2", start: 0, duration: 2, props: { text: "Unkeyed POST" } } }],
+    });
+    assert.equal(rPost.status, 200, JSON.stringify(rPost.body));
+    assert.equal(rPost.body.revision, 1);
+
+    const putEmptyDir = makeDataDir(t, seedProject({ revision: 0, clips: [] }));
+    const { base: putBase } = await startServer(t, putEmptyDir, { MONTCLIP_NO_FS_WATCH: "1" });
+    await fetch(putBase + "/api/projects");
+    const rPut = await putJSON(putBase, "/api/project", {
+      ops: [{ op: "setProject", set: { name: "Unkeyed PUT" } }],
+    });
+    assert.equal(rPut.status, 200, JSON.stringify(rPut.body));
+    assert.equal(rPut.body.revision, 1);
+
+    const mcpEmptyDir = makeDataDir(t, seedProject({ revision: 0, clips: [] }));
+    const mcp = startMcp(t, mcpEmptyDir);
+    await mcp.request("initialize", { protocolVersion: "2025-11-25" });
+    const rMcp = await mcp.callTool("montclip_patch_project", {
+      ops: [{ op: "setProject", set: { name: "Unkeyed MCP" } }],
+    });
+    assert.equal(rMcp.isError, false, rMcp.text);
+    assert.equal(readProject(mcpEmptyDir).revision, 1);
+  }
+
+  // 3. Empty project WITH idempotencyKey + baseRevision: 0 commits 0 -> 1, replays at 1, and rejects with 409 STALE_PLAN / CONFLICT if ledger is lost
+  {
+    // PUT /api/project {ops}: 0 -> 1, replay -> 1 (replayed:true), lost ledger retry -> 409 STALE_PLAN
+    const putDir = makeDataDir(t, seedProject({ revision: 0, clips: [] }));
+    const { base } = await startServer(t, putDir, { MONTCLIP_NO_FS_WATCH: "1" });
+    await fetch(base + "/api/projects");
+    const putProjFile = path.join(putDir, "project.json");
+    const putLedgerFile = path.join(putDir, "analysis", "idempotency-ledger.json");
+    const putPayload = {
+      idempotencyKey: "empty-safe-put-392",
+      baseRevision: 0,
+      ops: [{ op: "addClip", clip: { id: "c_once", kind: "text", track: "V2", start: 0, duration: 2, props: { text: "Once" } } }],
+    };
+
+    const firstPut = await putJSON(base, "/api/project", putPayload);
+    assert.equal(firstPut.status, 200);
+    assert.equal(firstPut.body.revision, 1);
+    assert.equal(firstPut.body.replayed, false);
+    assert.equal(readProject(putDir).clips.length, 1);
+
+    const mtimeAfterCommit = fs.statSync(putProjFile, { bigint: true }).mtimeNs;
+    const replayPut = await putJSON(base, "/api/project", putPayload);
+    assert.equal(replayPut.status, 200);
+    assert.equal(replayPut.body.replayed, true);
+    assert.equal(replayPut.body.revision, 1);
+    assert.equal(fs.statSync(putProjFile, { bigint: true }).mtimeNs, mtimeAfterCommit);
+
+    // Simulate ledger lost after project already committed revision 1
+    fs.rmSync(putLedgerFile);
+    const lostLedgerRetryPut = await putJSON(base, "/api/project", putPayload);
+    assert.equal(lostLedgerRetryPut.status, 409);
+    assert.equal(lostLedgerRetryPut.body.code, "STALE_PLAN");
+    assert.equal(readProject(putDir).revision, 1);
+    assert.equal(readProject(putDir).clips.length, 1);
+
+    // POST /api/project/patch & MCP montclip_patch_project also refuse double-apply on lost ledger
+    const postDir = makeDataDir(t, seedProject({ revision: 0, clips: [] }));
+    const { base: postBase, port: postPort } = await startServer(t, postDir, { MONTCLIP_NO_FS_WATCH: "1" });
+    await fetch(postBase + "/api/projects");
+    const postProjId = (await fetch(postBase + "/api/project")).headers.get("x-fablecut-project");
+    const mcp = startMcp(t, postDir, { MONTCLIP_PORT: String(postPort) });
+    await mcp.request("initialize", { protocolVersion: "2025-11-25" });
+    const postLedger = path.join(postDir, "analysis", "idempotency-ledger.json");
+
+    const postPayload = {
+      projectId: postProjId,
+      idempotencyKey: "empty-safe-post-392",
+      baseRevision: 0,
+      ops: [{ op: "addClip", clip: { id: "c_post_once", kind: "text", track: "V2", start: 0, duration: 2, props: { text: "PostOnce" } } }],
+    };
+    const firstPost = await postJSON(postBase, "/api/project/patch", postPayload);
+    assert.equal(firstPost.status, 200);
+    assert.equal(firstPost.body.revision, 1);
+    const replayPost = await postJSON(postBase, "/api/project/patch", postPayload);
+    assert.equal(replayPost.status, 200);
+    assert.equal(replayPost.body.replayed, true);
+    assert.equal(replayPost.body.revision, 1);
+
+    fs.rmSync(postLedger);
+    const lostLedgerRetryPost = await postJSON(postBase, "/api/project/patch", postPayload);
+    assert.equal(lostLedgerRetryPost.status, 409);
+    assert.equal(lostLedgerRetryPost.body.code, "CONFLICT");
+    assert.equal(readProject(postDir).revision, 1);
+
+    // Also verify MCP on fresh empty project at revision 0 -> 1 -> replay -> lost ledger 409 CONFLICT
+    const mcpDir = makeDataDir(t, seedProject({ revision: 0, clips: [] }));
+    const mcpOnly = startMcp(t, mcpDir);
+    await mcpOnly.request("initialize", { protocolVersion: "2025-11-25" });
+    const mcpArgs = {
+      idempotencyKey: "empty-safe-mcp-392",
+      baseRevision: 0,
+      ops: [{ op: "setProject", set: { name: "McpEmptyCommitted" } }],
+    };
+    const firstMcp = JSON.parse((await mcpOnly.callTool("montclip_patch_project", mcpArgs)).text);
+    assert.equal(firstMcp.revision, 1);
+    assert.equal(firstMcp.replayed, false);
+    const replayMcp = JSON.parse((await mcpOnly.callTool("montclip_patch_project", mcpArgs)).text);
+    assert.equal(replayMcp.revision, 1);
+    assert.equal(replayMcp.replayed, true);
+
+    fs.rmSync(path.join(mcpDir, "analysis", "idempotency-ledger.json"));
+    const lostLedgerMcp = await mcpOnly.request("tools/call", {
+      name: "montclip_patch_project",
+      arguments: mcpArgs,
+    });
+    assert.equal(lostLedgerMcp.result.isError, true);
+    assert.equal(lostLedgerMcp.result.structuredContent.code, "CONFLICT");
+    assert.equal(readProject(mcpDir).revision, 1);
+  }
 });
