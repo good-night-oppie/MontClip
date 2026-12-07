@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Patch and export endpoints accept a single optional `idempotencyKey` with a bounded local ledger (`analysis/idempotency-ledger.json`): retries with identical canonical parameters return the committed patch receipt (`replayed: true`) or reuse the active/completed export job (re-encoding only missing segments in segmented exports), mismatched parameters return `409 IDEMPOTENCY_CONFLICT`, `dryRun: true` leaves the ledger untouched, and receipts never include host absolute paths or OS usernames (#392).
+
 - Timeline patches validate the planned revision and support previewing clip changes and replacing one track.
 
 - Cancelling a static media request no longer stops the internal server. Static file HEAD requests return full resource headers, and GET byte ranges with long decimal offsets are checked against the file size (#390).
