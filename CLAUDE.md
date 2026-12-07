@@ -2390,10 +2390,16 @@ The document:
   "project": { "folders": [], "collections": [], "comps": [] } }
 ```
 
-- Every clip's `start` / `in` / `duration` becomes `startTicks` / `inTicks` / `durationTicks`; `inPoint`
-  / `outPoint` become `inPointTicks` / `outPointTicks`; a marker's `t` becomes `tTicks`; a media entry's
-  `duration` becomes `durationTicks`. A subtitle is an ordinary clip, so its start and length travel the
-  same way. Everything else in a clip is kept verbatim.
+- Every clip's `start` / `in` / `duration` becomes `startTicks` / `inTicks` / `durationTicks`; a
+  sequence's `inPoint` / `outPoint` become `inPointTicks` / `outPointTicks`; a marker's `t` becomes
+  `tTicks`; a media entry's `duration` becomes `durationTicks`. A subtitle is an ordinary clip, so its
+  start and length travel the same way. Everything else in a clip is kept verbatim.
+- **Ticks only, one truth per time.** The package never carries a seconds field next to a tick: export
+  drops `start` / `in` / `duration` / `inPoint` / `outPoint` / `t` / a media `duration`, and import
+  refuses a marker written with `t` instead of `tTicks`. A clip with `startTicks` must also have
+  `durationTicks` (a length without a position starts at 0); a package is never imported with a clip
+  that has lost its length. A project whose time is negative (a hand-edited `in: -0.25`) is **refused
+  at export** with `NEGATIVE_TIME` rather than written as a package the importer would reject.
 - Every sequence carries **`durationTicks`**, its exact length (`max(startTicks + durationTicks)`),
   recomputed on export and on import. `sequences.durations(project)` reports the same length in seconds
   for every sequence in a live project.
@@ -2402,9 +2408,11 @@ The document:
   same-named file. `mediaId` is how a clip names its footage everywhere else in the schema too.
 - A package with no `main` sequence gets an empty `main` added first, and `activeSequenceId` is pointed
   at a sequence that exists.
-- Unknown fields at document, sequence, clip, marker and media level are kept as they are (sequence- and
-  clip-level unknown fields in place, the document's own in `project` / `extensions`), so
-  export → import → export gives back the same document. `__proto__`, `constructor` and `prototype` are
+- Unknown fields at sequence, clip, marker and media level are kept in place. The document's own extras
+  travel in one bag: import puts a package's `extensions` and any unknown top-level key there (as the
+  project's `extensions`), and export writes that bag back under `extensions`, so a package keeps its
+  shape through export → import → export. (The editor's own save keeps the fields it knows, so this bag
+  is for documents exchanged by agents and tools.) `__proto__`, `constructor` and `prototype` are
   refused with `PROTOTYPE_KEY`.
 - Seconds where ticks belong are refused (`INVALID_SCENES`): a package is not a place to round.
 

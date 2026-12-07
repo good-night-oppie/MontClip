@@ -160,13 +160,21 @@
 
   const CLIP_TIMES = [["start", "startTicks"], ["in", "inTicks"], ["duration", "durationTicks"]];
 
+  /** A time that cannot be exported: a package this importer would refuse must not be written
+   *  (#395 review 2). The editor never makes one; a hand-edited project could. */
+  function exportTicks(seconds, path) {
+    const t = toTicks(seconds);
+    if (t < 0) throw Object.assign(new Error(`exportScenes: ${path} is negative (${seconds} s); a package stores no negative time`), { code: "NEGATIVE_TIME" });
+    return t;
+  }
+
   function exportClip(c) {
     const out = {};
     for (const [k, v] of Object.entries(c)) {
       if (k === "start" || k === "in" || k === "duration") continue;
       out[k] = clone(v);
     }
-    for (const [sec, ticks] of CLIP_TIMES) if (c[sec] !== undefined) out[ticks] = toTicks(c[sec]);
+    for (const [sec, ticks] of CLIP_TIMES) if (c[sec] !== undefined) out[ticks] = exportTicks(c[sec], `clip ${c.id || "?"}.${sec}`);
     return out;
   }
   function importClip(c, path) {
@@ -184,6 +192,9 @@
     }
     if (!seen && (c.start !== undefined || c.duration !== undefined))
       throw new Error(`${path}: times must be ticks (startTicks / inTicks / durationTicks), not seconds`);
+    if (c.startTicks !== undefined && c.durationTicks === undefined)
+      throw new Error(`${path}: startTicks needs durationTicks — a clip is never imported without a length`);
+    if (c.startTicks === undefined && c.durationTicks !== undefined) out.start = 0;   // a length without a position starts at 0
     if (out.kind !== "shape" && out.kind !== "text" && out.kind !== "adjustment" && out.kind !== "solid") {
       if (out.mediaId != null && typeof out.mediaId !== "string") throw new Error(`${path}.mediaId must be a media id`);
     }
@@ -191,7 +202,7 @@
   }
   function exportMarker(m) {
     const out = clone(m);
-    if (m && m.t !== undefined) { delete out.t; out.tTicks = toTicks(m.t); }
+    if (m && m.t !== undefined) { delete out.t; out.tTicks = exportTicks(m.t, `marker ${m.label || m.id || "?"}.t`); }
     return out;
   }
 
@@ -222,14 +233,15 @@
       for (const k of seq.KEYS) if (src[k] !== undefined) out[k] = clone(src[k]);
       if (Array.isArray(out.clips)) out.clips = out.clips.map((c) => exportClip(c));
       if (Array.isArray(out.markers)) out.markers = out.markers.map((m) => exportMarker(m));
-      if (src.inPoint !== undefined) out.inPointTicks = toTicks(src.inPoint);
-      if (src.outPoint !== undefined) out.outPointTicks = toTicks(src.outPoint);
+      // the package carries the tick only: a seconds field next to it would be a second truth (review 1)
+      if (src.inPoint !== undefined) { out.inPointTicks = exportTicks(src.inPoint, `${entry.id}.inPoint`); delete out.inPoint; }
+      if (src.outPoint !== undefined) { out.outPointTicks = exportTicks(src.outPoint, `${entry.id}.outPoint`); delete out.outPoint; }
       out.durationTicks = lengthTicks(out.clips);
       return out;
     });
     const media = (Array.isArray(doc.media) ? doc.media : []).map((m) => {
       const out = clone(m);
-      if (m.duration !== undefined) { delete out.duration; out.durationTicks = toTicks(m.duration); }
+      if (m.duration !== undefined) { delete out.duration; out.durationTicks = exportTicks(m.duration, `media ${m.id || "?"}.duration`); }
       return out;
     });
     const project = {};
@@ -239,6 +251,8 @@
     }
     const out = { schema: SCHEMA, version: VERSION, ticksPerSecond: TICKS_PER_SECOND, activeSequenceId: act, media, sequences };
     out.project = project;
+    // the extension bag travels back out exactly as it came in, so a package keeps its shape (review 4)
+    if (isObj(doc.extensions) && Object.keys(doc.extensions).length) out.extensions = clone(doc.extensions);
     return out;
   }
 
@@ -287,8 +301,11 @@
         const mp = `${path}.markers[${j}]`;
         if (!isObj(m)) throw new Error(`${mp} must be an object`);
         const mm = clone(m);
-        if (m.tTicks !== undefined) { delete mm.tTicks; mm.t = fromTicks(requireTicks(m.tTicks, `${mp}.tTicks`)); }
-        else if (m.t === undefined) throw new Error(`${mp} needs tTicks`);
+        if (m.tTicks === undefined) throw new Error(`${mp} needs tTicks (a marker is never placed by a seconds value)`);
+        delete mm.tTicks;
+        delete mm.t;                       // a seconds field next to the tick is refused below, never silently used
+        if (m.t !== undefined) throw new Error(`${mp}.t must not be set — a marker carries tTicks only`);
+        mm.t = fromTicks(requireTicks(m.tTicks, `${mp}.tTicks`));
         return mm;
       });
       if (s.inPointTicks !== undefined) out.inPoint = fromTicks(ticksField(s, "inPointTicks", path));
@@ -318,11 +335,20 @@
     const activeSequenceId = sequences.some((s) => s.id === pkg.activeSequenceId) ? pkg.activeSequenceId : sequences[0].id;
 
     const document = {};
-    const bag = { ...(isObj(pkg.project) ? pkg.project : {}), ...(isObj(pkg.extensions) ? pkg.extensions : {}) };
-    for (const [k, v] of Object.entries(bag)) {
+    // project-level state goes to the top level, as before; the extension bag stays one bag, so
+    // exportScenes writes it back under `extensions` and the package keeps its shape (review 4)
+    for (const [k, v] of Object.entries(isObj(pkg.project) ? pkg.project : {})) {
       if (NOT_CARRIED.includes(k) || seq.KEYS.includes(k) || DOC_KEYS.includes(k)) continue;
       document[k] = clone(v);
     }
+    const bag = { ...(isObj(pkg.extensions) ? clone(pkg.extensions) : {}) };
+    // unknown top-level keys of the document are extensions too, never dropped
+    for (const [k, v] of Object.entries(pkg)) {
+      if (DOC_KEYS.includes(k) || k === "baseRevision" || k === "summary") continue;
+      if (DANGEROUS.has(k)) continue;
+      bag[k] = clone(v);
+    }
+    if (Object.keys(bag).length) document.extensions = bag;
     document.media = media;
     document.sequences = sequences;
     document.sequence = activeSequenceId;

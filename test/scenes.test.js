@@ -122,6 +122,75 @@ test('V2: unknown extension fields survive import → edit → export at every l
   a.equal(S.exportScenes(back.document).sequences[0].clips[0].myClipExt.note, 'keep me');
 });
 
+test('V2 (review 1): a sequence carries its in/out points as ticks only, never both', () => {
+  const doc = { fps: 30, width: 1280, height: 720, media: [], clips: [], inPoint: 1.5, outPoint: 4.25 };
+  const pkg = S.exportScenes(doc);
+  const seq = pkg.sequences[0];
+  a.equal(seq.inPointTicks, 180000);
+  a.equal(seq.outPointTicks, 510000);
+  a.equal('inPoint' in seq, false, 'no seconds next to the tick');
+  a.equal('outPoint' in seq, false);
+  a.deepEqual(S.exportScenes(S.importScenes(clone(pkg)).document).sequences, pkg.sequences);
+});
+
+test('V2 (review 2): startTicks without durationTicks is refused, never imported as a zero-length clip', () => {
+  const pkg = () => ({ schema: 'montclip.scenes', version: 1, ticksPerSecond: 120000, activeSequenceId: 'main', media: [],
+    sequences: [{ id: 'main', name: 'Main', clips: [{ id: 'c1', kind: 'text', text: 't', startTicks: 600000 }] }] });
+  a.throws(() => S.importScenes(pkg()), /durationTicks/, 'a clip is never imported without a length');
+  const ok = pkg();
+  ok.sequences[0].clips[0].durationTicks = 240000;
+  a.doesNotThrow(() => S.importScenes(ok));
+  // durationTicks alone is still fine: the clip starts at 0
+  const onlyDuration = pkg();
+  delete onlyDuration.sequences[0].clips[0].startTicks;
+  onlyDuration.sequences[0].clips[0].durationTicks = 240000;
+  a.deepEqual(S.importScenes(onlyDuration).document.clips[0].start, 0);
+});
+
+test('V2 (review 3): a project with a negative time is refused at export, not written as a package its own importer rejects', () => {
+  const doc = (clip) => ({ fps: 30, media: [{ id: 'm1', name: 'a.mp4', kind: 'video', duration: 4 }], clips: [clip], sequence: 'main', sequences: [{ id: 'main', name: 'Main' }] });
+  const bad = doc({ id: 'c1', kind: 'video', mediaId: 'm1', start: 0, in: -0.25, duration: 2 });
+  a.throws(() => S.exportScenes(bad), (e) => e.code === 'NEGATIVE_TIME' && /negative/.test(e.message));
+  // every place a time is written refuses one too
+  a.throws(() => S.exportScenes(doc({ id: 'c1', kind: 'video', mediaId: 'm1', start: -1, duration: 2 })), /negative/);
+  a.throws(() => S.exportScenes(doc({ id: 'c1', kind: 'video', mediaId: 'm1', start: 0, duration: -2 })), /negative/);
+  a.throws(() => S.exportScenes({ ...doc({ id: 'c1', kind: 'text', start: 0, duration: 1 }), inPoint: -0.5 }), /negative/);
+  a.throws(() => S.exportScenes({ ...doc({ id: 'c1', kind: 'text', start: 0, duration: 1 }), markers: [{ t: -1 }] }), /negative/);
+  // and what exports is importable again
+  const good = doc({ id: 'c1', kind: 'video', mediaId: 'm1', start: 0, in: 0, duration: 2 });
+  a.doesNotThrow(() => S.importScenes(clone(S.exportScenes(good))));
+});
+
+test('V2 (review 4): a package keeps its `extensions` bag through export → import → export', () => {
+  const pkg = {
+    schema: 'montclip.scenes', version: 1, ticksPerSecond: 120000, activeSequenceId: 'main', media: [],
+    sequences: [{ id: 'main', name: 'Main', clips: [] }],
+    project: { name: 'ext' },
+    extensions: { clipPlugin: { version: 3 }, vendorNote: 'ours' },
+    someTopLevelExtra: { kept: true },
+  };
+  const back = S.importScenes(clone(pkg));
+  const again = S.exportScenes(back.document);
+  a.deepEqual(again.extensions.clipPlugin, { version: 3 }, 'the bag is written back');
+  a.deepEqual(again.extensions.vendorNote, 'ours');
+  a.deepEqual(again.extensions.someTopLevelExtra, { kept: true }, 'an unknown top-level key becomes an extension, never lost');
+  a.equal(back.document.someTopLevelExtra, undefined, 'and is not spliced into the project as a second copy');
+  a.deepEqual(S.exportScenes(S.importScenes(clone(again)).document).extensions, again.extensions);
+  // a project without a bag writes none
+  a.equal('extensions' in S.exportScenes({ fps: 30, clips: [], sequences: [{ id: 'main', name: 'Main' }] }), false);
+});
+
+test('V2 (review 5): a marker is placed by tTicks only — a seconds value is refused on import', () => {
+  const base = (marker) => ({ schema: 'montclip.scenes', version: 1, ticksPerSecond: 120000, activeSequenceId: 'main', media: [],
+    sequences: [{ id: 'main', name: 'Main', clips: [], markers: [marker] }] });
+  a.throws(() => S.importScenes(base({ t: 1.5, label: 'x' })), /tTicks/, 'seconds alone are refused');
+  a.throws(() => S.importScenes(base({ tTicks: 180000, t: 1.5, label: 'x' })), /tTicks only/, 'both is a second truth, refused');
+  const ok = S.importScenes(base({ tTicks: 180000, label: 'x' }));
+  a.equal(ok.document.markers[0].t, 1.5);
+  a.equal('tTicks' in ok.document.markers[0], false);
+  a.deepEqual(S.exportScenes(ok.document).sequences[0].markers, [{ label: 'x', tTicks: 180000 }]);
+});
+
 test('V2: __proto__ / constructor / prototype are refused, not merged into an object', () => {
   const base = { schema: 'montclip.scenes', version: 1, ticksPerSecond: 120000, activeSequenceId: 'main', media: [], sequences: [{ id: 'main', name: 'Main', clips: [] }] };
   for (const key of ['__proto__', 'constructor', 'prototype']) {
