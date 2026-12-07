@@ -269,11 +269,12 @@ test('seam, forced cut: one sound kept once starts where it was first heard, not
 });
 
 test('seam, forced cut: the word after a merged word never overlaps it (Cindy on PR #405, 5dbb264a)', () => {
-  // the merge takes the later, longer 「的」 (19.92-20.60) and spans 19.60-20.60; 「好」 starts at 20.50, inside it
+  // the merge spans 19.60-20.60 and keeps 「真的」, which contains 「的」 (it took the later, longer 「的」 until QQ's
+  // rule on PR #405: a character lost); 「好」 starts at 20.50, inside it
   const m = mergePieces([
     { from: 0, to: 20, overlap: 0, words: [['真的', 19.6, 19.9]], gaps: [] },
     { from: 19.7, to: 30, overlap: 0.3, words: [['的', 19.92, 20.6], ['好', 20.5, 20.8]], gaps: [] }]);
-  a.deepEqual(m.words, [['的', 19.6, 20.5], ['好', 20.5, 20.8]], 'the merged word ends where 「好」 starts');
+  a.deepEqual(m.words, [['真的', 19.6, 20.5], ['好', 20.5, 20.8]], 'the merged word ends where 「好」 starts');
   ordered(m);
 });
 
@@ -282,7 +283,7 @@ test('seam, forced cut: the word after a merge keeps its own times when it start
   const m = mergePieces([
     { from: 0, to: 20, overlap: 0, words: [['真的', 19.6, 19.9]], gaps: [] },
     { from: 19.7, to: 30, overlap: 0.3, words: [['的', 19.92, 20.6], ['好', 20.65, 20.8]], gaps: [] }]);
-  a.deepEqual(m.words, [['的', 19.6, 20.6], ['好', 20.65, 20.8]], 'both as they were merged and heard');
+  a.deepEqual(m.words, [['真的', 19.6, 20.6], ['好', 20.65, 20.8]], 'both as they were merged and heard');
   ordered(m);
 });
 
@@ -314,17 +315,68 @@ test('seam counts: `merges` counts two words becoming one, which `repeats` and `
   a.equal(texts(q), '哈 哈');
 });
 
+// Which text a merged word keeps (QQ and Cindy on PR #405, after b353ab98): the one containing the other's, else the
+// one with more characters, else the longer, else the earlier. One case for each, both ways where there are two.
+// The later piece keeps from 19.7 s, so it reads back to 19.55 s: every later word here is well inside that.
+const seamAt = (left, right) => mergePieces([
+  { from: 0, to: 20, overlap: 0, words: left, gaps: [] }, { from: 19.7, to: 30, overlap: 0.3, words: right, gaps: [] }]);
+
+test('merged text, the case found: 「真的」 19.60-19.80 and 「的」 19.82-20.37 give 「真的」, not 「的」; `chars` not below 0', () => {
+  // taking the longer one gave 「的」 and chars -1: a character lost at the seam
+  const m = seamAt([['真的', 19.6, 19.8]], [['的', 19.82, 20.37]]);
+  a.deepEqual(m.words, [['真的', 19.6, 20.37]]);
+  a.ok(m.seams.forced.chars >= 0);
+  // nothing added and no repeat, but the merge still shows: the cut does not read as all zeros
+  a.deepEqual(m.seams.forced, { cuts: 1, repeats: 0, words: 0, chars: 0, merges: 1 });
+});
+
+test('merged text, rule 1: when one text contains the other, the one that contains it, on either side', () => {
+  // the earlier contains the later, and the later lasts longer (0.45 s against 0.30 s)
+  let m = seamAt([['你好', 19.6, 19.9]], [['好', 19.85, 20.3]]);
+  a.deepEqual(m.words, [['你好', 19.6, 20.3]]);
+  // the later contains the earlier, and the later is shorter (0.2 s against 0.5 s)
+  m = seamAt([['好', 19.6, 20.1]], [['你好', 19.9, 20.1]]);
+  a.deepEqual(m.words, [['你好', 19.6, 20.1]]);
+  a.deepEqual(m.seams.forced, { cuts: 1, repeats: 0, words: 0, chars: 1, merges: 1 });
+});
+
+test('merged text, rule 2: when neither contains the other, the one with more characters, even the shorter one', () => {
+  // 「是」 0.5 s and 「我们」 0.2 s, their times overlapping
+  let m = seamAt([['是', 19.6, 20.1]], [['我们', 19.95, 20.15]]);
+  a.deepEqual(m.words, [['我们', 19.6, 20.15]]);
+  // the other way round: the earlier has more characters and is the shorter (0.2 s against 0.5 s)
+  m = seamAt([['我们', 19.8, 20.0]], [['是', 19.9, 20.4]]);
+  a.deepEqual(m.words, [['我们', 19.8, 20.4]]);
+});
+
+test('merged text, rule 3: as many characters, the one that lasts longer', () => {
+  let m = seamAt([['对', 19.6, 19.8]], [['是', 19.75, 20.2]]);   // 0.2 s against 0.45 s
+  a.deepEqual(m.words, [['是', 19.6, 20.2]]);
+  m = seamAt([['对', 19.6, 20.0]], [['是', 19.9, 20.1]]);   // 0.4 s against 0.2 s
+  a.deepEqual(m.words, [['对', 19.6, 20.1]]);
+});
+
+test('merged text, rule 4: the same text, characters and length: the earlier one, the same answer every time', () => {
+  // 0.30 s each. Keeping the earlier one leaves the seam open, so the third 「哈」 (0.02 s after the earlier one ends)
+  // joins it too; had the later one been kept, the seam would have closed and the third would stand apart.
+  // Different text, as many characters, as long: 「好」 and 「号」 in the test of Rea's case above
+  const m = seamAt([['哈', 19.6, 19.9]], [['哈', 19.8, 20.1], ['哈', 19.92, 20.2]]);
+  a.deepEqual(m.words, [['哈', 19.6, 20.2]]);
+  a.equal(m.seams.forced.merges, 2);
+});
+
 test('seams: on a built input with several seams, starts strictly increase and no word ends after the next one starts', () => {
-  // three cuts: forced, in a quiet, forced; merges that take the later text and merges that keep the earlier one
+  // three cuts: forced, in a quiet, forced; at both forced cuts the merge keeps 「真的」, which contains 「的」
   const m = mergePieces([
     { from: 0, to: 20, overlap: 0, words: [['我', 19.2, 19.5], ['真的', 19.6, 19.9]], gaps: [] },
     { from: 20, to: 40, overlap: 0.3, words: [['的', 19.92, 20.6], ['好', 20.5, 20.8], ['哈', 39.6, 40.1]], gaps: [] },
     { from: 40, to: 60, overlap: 0, words: [['哈', 40.05, 40.4], ['吗', 40.4, 40.7], ['真的', 59.6, 60.0]], gaps: [] },
-    { from: 60, to: 80, overlap: 0.3, words: [['的', 59.85, 60.1], ['好', 60.05, 60.3], ['嗯', 61, 61.2]], gaps: [] }]);
-  a.equal(texts(m), '我 的 好 哈 哈 吗 真的 好 嗯');
+    { from: 60, to: 80, overlap: 0.3, words: [['的', 59.88, 60.1], ['好', 60.05, 60.3], ['嗯', 61, 61.2]], gaps: [] }]);
+  a.equal(texts(m), '我 真的 好 哈 哈 吗 真的 好 嗯');
   ordered(m);
-  // chars: 的 好 哈 after 真的 (+1), 真的 好 嗯 after 真的 (+2); in the quiet: 哈 哈 吗 真的 after 哈 (+4)
-  a.deepEqual(m.seams.forced, { cuts: 2, repeats: 0, words: 4, chars: 3, merges: 2 });
+  // chars: 真的 好 哈 after 真的 (+2), 真的 好 嗯 after 真的 (+2); in the quiet: 哈 哈 吗 真的 after 哈 (+4).
+  // 的 at 59.88, not 59.85: 59.85 is where the look-back (60 - 0.15) starts, so it is kept off that line
+  a.deepEqual(m.seams.forced, { cuts: 2, repeats: 0, words: 4, chars: 4, merges: 2 });
   a.deepEqual(m.seams.quiet, { cuts: 1, repeats: 1, words: 3, chars: 4, merges: 0 });
 });
 
