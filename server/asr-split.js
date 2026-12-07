@@ -95,7 +95,7 @@ const r3 = (x) => Math.round(x * 1000) / 1000 || 0;
 
 /** Seam counts summed over a transcription (#388): `emptySeams()` is all zeros; `addSeams(total, one)` adds a segment's
  *  `seams` (a segment decoded whole has none, and adds nothing). → total. */
-const SEAM_FIELDS = ["cuts", "repeats", "words", "chars"];
+const SEAM_FIELDS = ["cuts", "repeats", "words", "chars", "merges"];
 const zeros = () => Object.fromEntries(SEAM_FIELDS.map((f) => [f, 0]));
 const emptySeams = () => ({ quiet: zeros(), forced: zeros() });
 function addSeams(total, one) {
@@ -109,7 +109,8 @@ function addSeams(total, one) {
  *    nothing lost   after a cut in a quiet the later piece heard nothing before the cut, so every word it gives is
  *                   its own (one starting before the cut is put on the cut); after a forced cut it also gives the
  *                   words starting up to `seam` s before the cut. The earlier piece keeps the words starting before
- *                   the cut.
+ *                   the cut. A word the later piece heard starting more than `seam` s before a forced cut is not
+ *                   checked against anything: the earlier piece's word for that sound is the one kept.
  *    nothing twice  only after a forced cut (where 0.3 s of sound was decoded by both pieces) are the later piece's
  *                   first words checked against the earlier piece's last word. They are one sound when their times
  *                   overlap (whatever the text), or when they do not overlap but the gap between them is at most
@@ -130,10 +131,12 @@ function addSeams(total, one) {
  *  were, at how many of them the word before the cut and the word after it have the same text (`repeats`: after a
  *  cut in a quiet both are kept, so a word said once may read twice there), and how many words the pieces after
  *  those cuts added (`words`; a word that took the place of the same sound before the cut is not counted again), and
- *  how many characters they added to the text (`chars`; a merge that took the longer text counts the difference).
+ *  how many characters they added to the text (`chars`; a merge that took the longer text counts the difference),
+ *  and how many times two words became one there (`merges`: only after a forced cut; with `repeats` and `chars` it
+ *  shows both sides, a word said twice and a word heard twice and kept once; Cindy and Rea on PR #405).
  *  `repeats` is only a lower bound: it misses the same sound heard as different text, half a word on each side and
  *  repeats that end up apart; `chars` is there for S3 to compare the old and the new transcripts.
- *  → {words, gaps, seams: {quiet: {cuts, repeats, words, chars}, forced: {cuts, repeats, words, chars}}}. */
+ *  → {words, gaps, seams: {quiet: {cuts, repeats, words, chars, merges}, forced: {cuts, repeats, words, chars, merges}}}. */
 function mergePieces(parts, opts = {}) {
   const o = { ...SPLIT, ...opts };
   const words = [], gaps = [];
@@ -155,6 +158,7 @@ function mergePieces(parts, opts = {}) {
     let seam = !first;   // still at the seam: the last word is the earlier piece's
     const before = words.length, lastChars = before ? chars(words[before - 1]) : 0;
     let cmp = null;   // the earlier piece's last word as it was heard: what the later piece's words are checked against
+    let merged = 0;   // how many times two words became one at this seam
     for (const w of own) {
       if (!seam || !words.length) { words.push(w); fit(words.length - 1); seam = false; continue; }
       const k = words.length - 1, prev = cmp || (cmp = words[k].slice());
@@ -162,7 +166,7 @@ function mergePieces(parts, opts = {}) {
         const after = k < 1 || w[1] > words[k - 1][1];   // w may not start before the word ahead
         const take = len(w) > len(prev) && after;
         words[k] = [take ? w[0] : words[k][0], after ? Math.min(words[k][1], w[1]) : words[k][1], Math.max(words[k][2], w[2])];
-        fit(k);
+        fit(k); merged++;
         if (take) seam = false;
         continue;
       }
@@ -171,7 +175,7 @@ function mergePieces(parts, opts = {}) {
     }
     if (!first) {
       const c = seams[forced ? "forced" : "quiet"];
-      c.cuts++; c.words += words.length - before;
+      c.cuts++; c.words += words.length - before; c.merges += merged;
       c.chars += words.slice(Math.max(0, before - 1)).reduce((n, w) => n + chars(w), 0) - lastChars;
       if (before > 0 && words.length > before && String(words[before - 1][0]) === String(words[before][0])) c.repeats++;
     }
