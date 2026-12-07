@@ -72,6 +72,11 @@ Every Claude Code session then has these tools:
   karaoke, highlight, word pop); export or import SRT / WebVTT. See "Captions" below.
 - `montclip_export` — render the timeline to a file in `exports/` with the editor's own
   Fast export (open tab, or headless Chrome / Edge). See "Export" below.
+- `montclip_export_interchange` — export the timeline as public standard NLE interchange
+  files under `exports/` (`.otio`, `.fcpxml` 1.10, CMX 3600 `.edl`, or cut-aligned `.srt` +
+  `.time-map.json`), with exact `120,000 ticks/s` integer/rational time conversion, full
+  escaping, relative media paths and `fs.realpath` containment (never silently overwriting
+  existing files). See "Export" below.
 - `montclip_scopes` — measure the graded picture at a moment (levels, clipping, colour
   cast), as the editor's scopes see it; also what a grade layer or a clip's masks
   select. See "Color" and "Masks" below.
@@ -87,9 +92,6 @@ Every Claude Code session then has these tools:
   always the open one. See "Projects" below.
 - `montclip_versions` — a project's saved versions: save one before big edits, compare
   a version with now, restore one (never destructive), mark the final cut. See "Versions" below.
-- `montclip_scenes` — a whole project, every sequence, as one lossless integer-tick document
-  (`schema: "montclip.scenes"`, 120000 ticks/s): export it, import it back with no cut drifting by a
-  frame. See "Multi-sequence packages" below.
 - `montclip_danmaku` — import a Bilibili recording's danmaku XML (录播姬 or Bilibili's own) for one
   recording, list or remove them. See "Danmaku (Bilibili recordings)" below.
 
@@ -134,30 +136,9 @@ and `props.caption:true`. An empty list clears that selection. Supply stable
 clip IDs for additions. Caption edits check both source and destination locks.
 
 `dryRun:true` returns the expected changes without a save, revision increment,
-broadcast or approval consumption. Requests containing `force:true` (or any
-caller-supplied `confirmed` / `approval` / `approvalTicket` field) require a
-single-turn, exact-target-bound, single-use runtime approval (#393) and return
-`APPROVAL_REQUIRED` (even for an unlocked target) with a plain-language summary
-(`userMessage`, `messages`, `approvalRequired.card` — no `sha256` or internal op
-names in card prose) and the exact 64-hex `targetDigest` covering
-`{projectId, sequenceId, baseRevision, turnId, batchId, force, ops, lockedTargets}`.
-Free-text chat history ("可以 / 同意 / 都批准") and self-filled booleans
-(`confirmed:true`, `force:true`) never authorize writes. Only an HTTP
-`POST /api/approval` call carrying the explicit 64-hex `targetDigest` shown on
-the approval card (never recomputed by the server from current project state,
-and never exposed in `server/mcp-tools.js` or `manifest.json`) issues a
-single-use in-memory ticket: `dryRun:true` and pre-save validation failures do
-not consume it, the first successful disk commit consumes it immediately, any
-change to ops/targets/`baseRevision`/`turnId` or a MontClip restart invalidates
-it (`重启 MontClip 后需要再确认一次`), and `analysis/approval-audit.jsonl` records a
-bounded zero-privacy audit log (`{ts, action, result, targetDigest, channel}`
-with `"ui"` vs `"non_ui"`, never read back to restore tickets). **Non-security-boundary
-note:** the local HTTP API has no OS-process identity authentication, so a
-malicious local process running under the same OS user account can still call
-local loopback endpoints directly; this gate prevents accidental edits and
-unconfirmed AI force-edits and leaves an audit trail rather than acting as a
-security sandbox boundary against malicious same-user local processes. A
-transaction blocked by an actual clip or track lock without `force:true` returns `LOCKED`.
+broadcast or approval consumption. Requests containing `force:true` require a
+runtime approval and currently return `APPROVAL_REQUIRED`, even for an unlocked
+target. A transaction blocked by an actual clip or track lock returns `LOCKED`.
 This protection applies to patch transactions. The existing whole-document
 save routes (`montclip_set_project` and `PUT /api/project`) check revisions
 but do not enforce per-clip or per-track locks. For a failed timeline operation,
@@ -2375,77 +2356,6 @@ then captions; **cut-downs** — duplicate the edit as "30 s" and "15 s" and tig
 the trim ops inside `inSequence`; **selects reel** — an empty sequence the
 user drops favourite takes on, cut into the edit from the Source monitor.
 
-### Multi-sequence packages (`montclip.scenes`, #395)
-
-A project that holds a main cut and several highlight cuts can leave this editor as **one document**
-and come back without a cut moving: `montclip_scenes` (default action `export`), `GET /api/scenes`,
-and `POST /api/scenes` / `montclip_scenes {action:"import", scenes}` to bring one back. It replaces the
-open project in one save, keeps a version first, and refuses a package prepared from an older revision
-unless `force:true`. This is MontClip's own format; it reads and writes no third-party project file.
-
-**Times are integer ticks, and that is the whole point.** `ticksPerSecond: 120000`:
-
-| rate | ticks per frame | rate | ticks per frame |
-| --- | --- | --- | --- |
-| 24 | 5000 | 24000/1001 | 5005 |
-| 25 | 4800 | 30000/1001 | 4004 |
-| 30 | 4000 | 60000/1001 | 2002 |
-| 48 | 2500 | 60 | 2000 |
-| 50 | 2400 | 120 | 1000 |
-
-`ticks(seconds) = round(seconds × 120000)` once, never accumulated; `seconds(ticks) = ticks / 120000`
-for the editor. A frame boundary is an exact tick count, so frame 30000 of a 29.97 timeline is
-120120000 ticks (1001 s) in every sequence: cuts line up across a 16:9 and a 9:16 sequence of the same
-recording. Give a fractional rate as the rational it is (`"30000/1001"`, `[30000,1001]`,
-`{num,den}`); the decimal `29.97` is a different number and has no whole ticks per frame, so
-`scenes.frameTicks(1, 29.97)` throws instead of rounding. The project itself keeps the number it always
-had (`fps: 29.97`), and the package stores it unchanged.
-
-The document:
-
-```json
-{ "schema": "montclip.scenes", "version": 1, "ticksPerSecond": 120000,
-  "activeSequenceId": "main",
-  "media": [ {"id": "m_a", "name": "a.mp4", "size": 1234, "sha256": "…", "durationTicks": 1200000} ],
-  "sequences": [
-    {"id": "main", "name": "Main", "fps": 29.97, "width": 1920, "height": 1080, "durationTicks": 120120000,
-     "clips": [ {"id": "c1", "kind": "video", "mediaId": "m_a", "startTicks": 0, "inTicks": 0, "durationTicks": 8008} ],
-     "markers": [ {"tTicks": 4004, "label": "cue"} ] },
-    {"id": "highlights", "name": "Highlights", "clips": [] } ],
-  "project": { "folders": [], "collections": [], "comps": [] } }
-```
-
-- Every clip's `start` / `in` / `duration` becomes `startTicks` / `inTicks` / `durationTicks`; a
-  sequence's `inPoint` / `outPoint` become `inPointTicks` / `outPointTicks`; a marker's `t` becomes
-  `tTicks`; a media entry's `duration` becomes `durationTicks`. A subtitle is an ordinary clip, so its
-  start and length travel the same way. Everything else in a clip is kept verbatim.
-- **Ticks only, one truth per time.** The package never carries a seconds field next to a tick: export
-  drops `start` / `in` / `duration` / `inPoint` / `outPoint` / `t` / a media `duration`, and import
-  refuses a marker written with `t` instead of `tTicks`. A clip with `startTicks` must also have
-  `durationTicks` (a length without a position starts at 0); a package is never imported with a clip
-  that has lost its length. A project whose time is negative (a hand-edited `in: -0.25`) is **refused
-  at export** with `NEGATIVE_TIME` rather than written as a package the importer would reject.
-- Every sequence carries **`durationTicks`**, its exact length (`max(startTicks + durationTicks)`),
-  recomputed on export and on import. `sequences.durations(project)` reports the same length in seconds
-  for every sequence in a live project.
-- Media keep their `id`, `size` and `sha256`: two files with the same name are told apart by `mediaId`,
-  and a clip whose `mediaId` is not in the package is refused rather than silently pointing at a
-  same-named file. `mediaId` is how a clip names its footage everywhere else in the schema too.
-- A package with no `main` sequence gets an empty `main` added first, and `activeSequenceId` is pointed
-  at a sequence that exists.
-- Unknown fields at sequence, clip, marker and media level are kept in place. The document's own extras
-  travel in one bag: import puts a package's `extensions` and any unknown top-level key there (as the
-  project's `extensions`), and export writes that bag back under `extensions`, so a package keeps its
-  shape through export → import → export. (The editor's own save keeps the fields it knows, so this bag
-  is for documents exchanged by agents and tools.) `__proto__`, `constructor` and `prototype` are
-  refused with `PROTOTYPE_KEY`.
-- Seconds where ticks belong are refused (`INVALID_SCENES`): a package is not a place to round.
-
-Client side, `scenes.js` is the one implementation (`MontClipScenes` in the page): `toTicks`,
-`fromTicks`, `parseFps`, `ticksPerFrame`, `frameTicks`, `frameOf`, `exportScenes`, `importScenes`,
-`assertClean`, `lengthTicks`.
-
-
 ### Semantics
 
 - Rendering order: V1 is drawn first, then V2, V3, … on top. SVG/image/text clips
@@ -2653,7 +2563,7 @@ obvious cuts were missed, raise it if motion is being misread as cuts.
 
 ## REST API (alternative to file editing)
 
-Request bodies are limited: 1 MB, except `PUT /api/project`, `POST /api/scenes` and `PUT /api/ui/undo-stack` (64 MB), `POST /api/projects` (128 MB, imports and backups), `POST /api/transcript` (16 MB) and `POST /api/export/frame` (one raw frame of the largest canvas). A larger body gets **413** `{code:"BODY_TOO_LARGE", limit}` and is not kept. `POST /api/upload` and `/api/export/audio` stream to disk and have no such limit.
+Request bodies are limited: 1 MB, except `PUT /api/project` and `PUT /api/ui/undo-stack` (64 MB), `POST /api/projects` (128 MB, imports and backups), `POST /api/transcript` (16 MB) and `POST /api/export/frame` (one raw frame of the largest canvas). A larger body gets **413** `{code:"BODY_TOO_LARGE", limit}` and is not kept. `POST /api/upload` and `/api/export/audio` stream to disk and have no such limit.
 
 An `/api/` path must be written plainly: lower case, no percent-encoding, no `//`, no `.` / `..` segments, no backslash. Any other spelling that could name an API route (`/api/%72eview/…`, `/API/…`, `/api//…`, `/api/x/../…`) gets **400** `{code:"NONCANONICAL_PATH"}` before anything else is read (MontClip #326 review). In the desktop app the main process stops such a request from the editor window before it leaves, with the same check (`server/api-path.js`). Query strings may be encoded as usual. The main process also stops every request to the server that does not come from the editor window itself (a SharedWorker or a Service Worker belongs to no window), and the window starts workers only from the app's own files (`worker-src 'self'`, no `blob:`). **Who is an agent is said positively** (MontClip #369): only a request carrying the MCP client's key (`X-MontClip-Mcp`, `server/mcp-key.js`: drawn when the server starts and written to `.montclip-mcp-key` in the data folder, which is never served; `mcp-server.js` — on its own or inside the Cindy plugin's worker — reads it and sends it on every request). Any other request — the page, a worker, an iframe, another program without the key — is read like the page: a review `send:true` needs the streamer's click.
 
@@ -2666,6 +2576,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   another project is open (see "Projects"). Writes are atomic (tmp file +
   rename), so a crashed write never corrupts the file.
 - `GET  /api/media`   — list files in ./media (name, src, size)
+- `POST /api/export/interchange` — body `{format:"otio"|"fcpxml"|"edl"|"srt"|"all", filename?, sequenceId?, range?:"entire"|"in-out", keepRanges?:[{from,to}], dropFrame?, overwrite?}` writes standard timeline interchange files into `./exports/` and returns `{ok:true, format, sequenceId, revision, fps, durationTicks, durationRational, files:[{role, filename, src:"/exports/…", bytes}]}` (relative paths only; never host paths). Rejects traversal, drive letters, UNC paths, symlinks and Windows directory junctions with **403** `EXPORT_PATH_OUTSIDE_ROOT`, and refuses existing files with **409** `EXPORT_EXISTS` unless `overwrite:true`.
 - `GET  /api/media-info?src=/media/x.mp4` → `{src, info}` · `POST /api/media-info {srcs:[…], stat?}` →
   `{info:{src: info}}` (up to 2000; `stat:true` answers only `{size, mtimeMs}`, no ffprobe —
   how the editor checks for offline files) — a file's metadata from ffprobe: `size`, `fps`, `codec`,
@@ -2692,11 +2603,6 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   `{template, deleted}` for delete_template · `GET` / `PUT /api/projects/thumb?id=`
   — a project's JPEG thumbnail (1 MB max). SSE event `projects` (`{action, id, active}`) after each
   change. See "Projects".
-- `GET  /api/scenes` → the open project as one `montclip.scenes` document (every sequence, cut points in
-  120000/s integer ticks, media with size + SHA-256). `POST /api/scenes` (body = that document,
-  optional `x-montclip-base-revision` header or `baseRevision` in the body) → `{ok, revision,
-  activeSequenceId, addedMain, sequences}`; **409** `CONFLICT` when the project is newer, **400**
-  `INVALID_SCENES` / `PROTOTYPE_KEY` when the package is not one. See "Multi-sequence packages".
 - `GET  /api/versions[?project=]` → `{project, versions:[{v, name, note, kind, created, revision, clips, duration,
   final}]}` (newest first; default the open project) · `POST /api/versions {action, project?, version?, …}` —
   `save {name?, note?, final?}` → `{project, version}` · `diff {version, to?}` → `{same, lines, added, removed,
@@ -3209,6 +3115,18 @@ agent last wrote, so an export right after a patch includes that patch.
   scope reading / timeline frame / tracking / transcription on the same queue. A
   refusal names the busy job and the call that cancels it; a hidden or disconnected tab that stops answering
   frees the queue after 20 s (see "REST API").
+
+### Timeline interchange export
+
+Export the open or named sequence as public standard NLE interchange files inside `./exports/` from the Export dialog (**Export timeline interchange files**), `POST /api/export/interchange`, or `montclip_export_interchange`:
+
+- `format:"otio"` — OpenTimelineIO JSON (`Timeline.1` → `Stack.1` → `Track.1` → `Clip.1` / `Gap.1` + `ExternalReference.1` / `GeneratorReference.1`), with exact integer `RationalTime.1` at `120,000 ticks/s` and relative media paths (`media/…`).
+- `format:"fcpxml"` — well-formed FCPXML `1.10` (`<resources>`, `<library><event><project><sequence><spine>`) with exact reduced rational times (e.g. `1001/30000s`) and complete XML 1.0 entity/control-character escaping (`&`, `<`, `>`, `"`, `'`).
+- `format:"edl"` — CMX 3600 EDL (`TITLE:`, `FCM: NON-DROP FRAME` / `DROP FRAME`, event rows with controlled 8-character reel IDs, `V` / `A` / `AA` track codes, `C` cut timecodes, and single-line `* FROM CLIP NAME:` / `* SOURCE FILE:` comments stripped of `\r`, `\n` and control characters).
+- `format:"srt"` — cut-aligned truncated `.srt` subtitles plus deterministic `.time-map.json` (`schema:"montclip.time-map"`, `version:1`, `ticksPerSecond:120000`) recording bidirectional post-edit timeline ↔ source `mediaId` + `[sourceInTicks, sourceOutTicks]` ranges. Captions in cut-out spans are dropped; captions crossing a cut point are split/truncated on the post-edit cut boundary.
+- `format:"all"` — writes all four (`.otio`, `.fcpxml`, `.edl`, `.srt` + `.time-map.json`) in one atomic batch.
+
+Target filenames must be pure single-segment names inside `./exports/`; path traversal (`..`), slashes, drive letters, UNC paths, symlinks and Windows directory junctions are rejected with **403** `EXPORT_PATH_OUTSIDE_ROOT` (`fs.realpath` re-checked before and after writing), and existing files return **409** `EXPORT_EXISTS` unless `overwrite:true` is explicitly passed.
 
 ### Delivery presets
 
