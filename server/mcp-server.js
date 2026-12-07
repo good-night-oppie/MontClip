@@ -1982,7 +1982,8 @@ async function runTool(name, args, attempt = 0) {
           if (inflight.digest !== digestInfo.digest)
             throw new Error(JSON.stringify(sanitizeMcp(failure(current, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters"))));
           const shared = await inflight.promise;
-          return JSON.stringify(sanitizeMcp({ ...shared, replayed: true }));
+          if (!shared.ok) throw new Error(shared.errorMessage);
+          return JSON.stringify(sanitizeMcp({ ...shared.receipt, replayed: true }));
         }
         if (existing) {
           if (existing.digest !== digestInfo.digest)
@@ -2064,8 +2065,19 @@ async function runTool(name, args, attempt = 0) {
         inFlightMcpPatches.set(sKey, { digest: digestInfo.digest, promise: pShare });
         try {
           const outStr = await executePatch();
-          settle(JSON.parse(outStr));
+          settle({ ok: true, receipt: JSON.parse(outStr) });
           return outStr;
+        } catch (err) {
+          const rawMsg = String(err && err.message || err);
+          let scrubbedMsg;
+          try {
+            const parsed = JSON.parse(rawMsg);
+            scrubbedMsg = JSON.stringify(sanitizeMcp(publicError(parsed)));
+          } catch {
+            scrubbedMsg = sanitizeMcp(publicError(rawMsg));
+          }
+          settle({ ok: false, errorMessage: scrubbedMsg });
+          throw new Error(scrubbedMsg);
         } finally {
           inFlightMcpPatches.delete(sKey);
         }
