@@ -34,4 +34,14 @@ function has(program = "ffmpeg") {
   return r.status === 0;
 }
 
-module.exports = { bin, has };
+/** True only when ffmpeg refused *because this build does not have that encoder*: the expected exit code AND its
+ *  own words naming the encoder as unknown / unselectable. Anything else — a permission error, a missing file,
+ *  a crash — is not a reason to skip a sample and must reach the runner. */
+function isMissingEncoder(status, stderr) {
+  if (status !== 1) return false;   // 1 is ffmpeg's exit code for a bad encoder/option
+  const words = String(stderr || "");
+  return /Unknown encoder|Encoder not found|Error selecting an encoder|not supported by this build|Unrecognized option/i.test(words)
+    && /encoder/i.test(words);
+}
+
+module.exports = { bin, has, isMissingEncoder };
