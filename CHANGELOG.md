@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Candidate clip cards with local loudness data now show **听最响的 6 秒 / Play loudest 6s** (#387): jumps straight to `[peak - 2s, peak + 4s]` clamped inside the card's `[from, to)` span (earliest bin on ties, or the full card when shorter than 6 s) and pauses automatically at the end, without changing `project.json`, work-area `IN / OUT` points or the undo stack.
 - Timeline patches validate the planned revision and support previewing clip changes and replacing one track.
 
 - Cancelling a static media request no longer stops the internal server. Static file HEAD requests return full resource headers, and GET byte ranges with long decimal offsets are checked against the file size (#390).
