@@ -16789,6 +16789,24 @@ function drawClip(c, W, H, t, asMatte = false) {
   if (c.kind === "null") return;   // a null only carries a transform for its children
   if (+c.props.motionBlur > 0 && c.kind !== "adjust" && drawMotionBlurred(c, W, H, t, asMatte)) return;
   drawClipCut(c, W, H, t, asMatte, false);
+  drawMotionSpec(c, W, H, t);
+}
+/* A clip may carry a declarative motion graphic in `props.motionSpec` (#400): data, never code, drawn over the
+   clip's own picture on this same canvas. Because it hangs off drawClip, preview and export both get it through
+   drawFrame and there is no second render path. The only time conversion in the app lives here: scenes.js toTicks
+   (#395), once, never accumulated. This file keeps no tick constant of its own. */
+function drawMotionSpec(c, W, H, t) {
+  const spec = c.props && c.props.motionSpec;
+  if (!spec) return;
+  const M = self.MotionSchema, S = self.MontClipScenes;
+  if (!M || !S) return;                     // the scripts are not loaded: nothing to draw, nothing to guess
+  const r = M.drawLayer(ctx2d, spec, { nowTicks: S.toTicks(t), clipStartTicks: S.toTicks(c.start), W, H });
+  runtime.motionRefusals = runtime.motionRefusals || new Map();
+  if (r.drew) { runtime.motionRefusals.delete(c.id); return; }
+  if (!r.reason || runtime.motionRefusals.get(c.id) === r.reason) return;
+  // a refused layer must not vanish silently: say it once per distinct reason, not on every frame
+  runtime.motionRefusals.set(c.id, r.reason);
+  console.warn("[motion] " + (c.id || "clip") + ": " + r.reason);
 }
 /** The clip cut by its masks / matte. raw: no opacity or blend (a motion-blur sample). */
 function drawClipCut(c, W, H, t, asMatte, raw) {
