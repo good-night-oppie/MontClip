@@ -107,12 +107,33 @@
       const asked = num(op.delta, "delta");
       return `${name} ${c.id}${extra} ${signed(r)}s` + (Math.abs(r - asked) > 1e-6 ? ` (asked ${signed(asked)}, clamped)` : "");
     };
+    const trackLockReason = (tid) => {
+      if (!tid) return null;
+      if (Array.isArray(proj.hiddenTracks) && proj.hiddenTracks.includes(tid))
+        return `track ${tid} is a protected hidden track (locked)`;
+      if (EditOps.isProtectedTrack(proj, tid))
+        return `track ${tid} is locked`;
+      return null;
+    };
+    if (Array.isArray(op.tracks) && op.tracks.length) {
+      for (const tid of op.tracks) refuseLocked(name, trackLockReason(tid), op);
+    }
     switch (name) {
+      case "duplicateToOverlay": {
+        const ids = Array.isArray(op.ids) ? op.ids : op.id != null ? [op.id] : [];
+        if (!ids.length) throw new Error("duplicateToOverlay: id or ids is required");
+        const targets = ids.map(String).map(clipOf);
+        if (op.track != null) refuseLocked(name, trackLockReason(String(op.track)), op);
+        const r = E.duplicateToOverlay(targets, { track: op.track });
+        if (r.code === "LOCKED") throw lockedError(`duplicateToOverlay: ${r.error}`);
+        if (r.error) throw new Error(`duplicateToOverlay: ${r.error}`);
+        return `duplicateToOverlay +${r.created.map((x) => `${x.id}(${x.track})`).join("+")}`;
+      }
       case "split": {
         const at = num(op.at, "at");
         const r = E.splitAt(at, op.ids ? named() : null);
-        if (!r.split && r.blocked && ctx?.transaction) throw lockedError("split: only locked clips under that time");
-        if (!r.split) throw refused(r.blocked ? "only locked clips under that time — left whole" : `no clip runs across ${at}s on the ${op.ids ? "given clips" : "targeted tracks"}`);
+        if (!r.split && r.blocked) throw lockedError("split: only locked clips under that time — the user locked it; pass force:true only if they asked");
+        if (!r.split) throw refused(`no clip runs across ${at}s on the ${op.ids ? "given clips" : "targeted tracks"}`);
         return `split@${at} +${r.rights.map((x) => x.id).join("+")}` + (r.blocked ? " (locked clips left whole)" : "");
       }
       case "rippleDelete": {
@@ -163,7 +184,14 @@
           try { const n = ctx && ctx.audioChannels ? ctx.audioChannels(m) : null; if (n != null) stems = n; } catch { /* no ffprobe: assume stereo */ }
         }
         const r = (name === "insert" ? E.insertAt : E.overwriteAt)(m, timed ? inn : 0, dur, num(op.at, "at"), stems);
-        if (typeof r === "string") throw refused(r.replace(" — click a track name to target it (and unlock it)", " — every lane for it is untargeted or locked (pass tracks:[…])"));
+        if (typeof r === "string") {
+          const msg = r.replace(" — click a track name to target it (and unlock it)", " — every lane for it is untargeted or locked (pass tracks:[…])");
+          const lanes = proj.tracks?.length ? proj.tracks : DEFAULT_TRACKS;
+          const kindLanes = lanes.filter((t) => (m.kind === "audio" ? t.kind === "audio" : t.kind === "video"));
+          if (kindLanes.length && kindLanes.every((t) => EditOps.isProtectedTrack(proj, t.id)))
+            throw lockedError(`${name}: ${msg}`);
+          throw refused(msg);
+        }
         const placed = r.clip ? (r.clip.linkGroup ? proj.clips.filter((x) => x.linkGroup === r.clip.linkGroup) : [r.clip]) : [];
         return `${name}@${r3(r.at)} ` + placed.map((x) => `+${x.id}(${x.track})`).join("") + (name === "insert" ? ` · later clips moved +${r3(dur)}s` : "");
       }
@@ -192,19 +220,27 @@
     // Locks mirror the editor: a clip is locked by its own flag or its track,
     // and a linked A/V group with any locked member is locked as a whole.
     const lockedTracks = () => new Set(Array.isArray(proj.lockedTracks) ? proj.lockedTracks : []);
+    const hiddenTracks = () => new Set(Array.isArray(proj.hiddenTracks) ? proj.hiddenTracks : []);
+    const protectedTrackWhy = (tid) => {
+      if (!tid) return null;
+      if (hiddenTracks().has(tid)) return `track ${tid} is hidden and locked`;
+      if (lockedTracks().has(tid) || EditOps.isProtectedTrack(proj, tid)) return `track ${tid} is locked`;
+      return null;
+    };
     const lockReason = (c) => {
       const group = c.linkGroup ? proj.clips.filter((x) => x.linkGroup === c.linkGroup) : [c];
       for (const x of group) {
         const who = x.id === c.id ? `clip ${c.id}` : `clip ${c.id} is linked to ${x.id}, which`;
         if (x.locked === true) return `${who} is locked`;
-        if (lockedTracks().has(x.track)) return `${who} is on locked track ${x.track}`;
+        if (hiddenTracks().has(x.track)) return `${who} is on protected hidden track ${x.track} (locked)`;
+        if (lockedTracks().has(x.track) || EditOps.isProtectedTrack(proj, x.track)) return `${who} is on locked track ${x.track}`;
       }
       return null;
     };
     const refuseLocked = (opName, reason, op) => {
       if (reason && ctx?.transaction) throw lockedError(opName + ": " + reason + "; runtime approval required");
-      if (reason && op.force !== true)
-        throw new Error(`${opName}: ${reason} — the user locked it. Leave it alone, or pass force:true if they asked you to change it`);
+      if (reason && (!op || op.force !== true))
+        throw lockedError(`${opName}: ${reason} — the user locked it. Leave it alone, or pass force:true if they asked you to change it`);
     };
     /* The effect chain an op names: a clip (and its linked stems), an
        A-track, a submix bus or the master → {label, read(), write(list)}. */
@@ -222,6 +258,7 @@
       }
       if (target === "track") {
         if (!/^A\d+$/.test(String(op.id || ""))) throw new Error(`${name}: track id must be an audio track (A1, A2, …)`);
+        refuseLocked(name, protectedTrackWhy(op.id), op);
         if (!Array.isArray(proj.tracks) || !proj.tracks.length) proj.tracks = DEFAULT_TRACKS.map((t) => ({ ...t }));
         let t = proj.tracks.find((x) => x.id === op.id);
         if (!t) { t = { id: op.id, kind: "audio" }; proj.tracks.push(t); }
@@ -394,7 +431,7 @@
         case "replaceTrack": {
           const track = (proj.tracks?.length ? proj.tracks : DEFAULT_TRACKS).find(t => t.id === op.track);
           if (!track || !Array.isArray(op.clips)) throw new Error("replaceTrack requires a project track and clips array");
-          if (lockedTracks().has(track.id)) throw lockedError("replaceTrack: track is locked");
+          refuseLocked("replaceTrack", protectedTrackWhy(track.id), op);
           const previous = proj.clips.filter(c => c.track === track.id);
           for (const c of previous) refuseLocked("replaceTrack", lockReason(c), {});
           for (const c of op.clips) {
@@ -415,7 +452,7 @@
             throw new Error("addClip needs clip{track, start, duration}");
           c.id = c.id || "c_" + uid();
           if (proj.clips.some((x) => x.id === c.id)) throw new Error("addClip: duplicate clip id " + c.id);
-          refuseLocked("addClip", lockedTracks().has(c.track) ? `track ${c.track} is locked` : null, op);
+          refuseLocked("addClip", protectedTrackWhy(c.track), op);
           if (!NO_MEDIA.includes(c.kind) && !proj.media.some((m) => m.id === c.mediaId))
             throw new Error(`addClip: unknown mediaId ${c.mediaId}`);
           if (!NO_MEDIA.includes(c.kind)) cutRefused("addClip", proj.media.find((m) => m.id === c.mediaId));
@@ -454,8 +491,8 @@
           const onlyLock = Object.keys(op.set || {}).every((k) => k === "locked");
           if (!onlyLock) {
             refuseLocked("updateClip", lockReason(c), op);
-            if (op.set && op.set.track && lockedTracks().has(op.set.track))
-              refuseLocked("updateClip", `track ${op.set.track} is locked`, op);
+            if (op.set && op.set.track && protectedTrackWhy(op.set.track))
+              refuseLocked("updateClip", protectedTrackWhy(op.set.track), op);
           }
           // Capture the original AV relationship before a picture-only source
           // swap, including old agent documents with no stored linkGroup.
@@ -1074,7 +1111,7 @@
           const allowed = ["addClip", "updateClip", "removeClip", "setGrade", "setGradeLayer", "setMask", "removeMask", "setMaskKeys", "setMatte",
             "setShape", "removeShape", "setParent", "setMotionPath", "setTextPath", "setFx", "setFxKeys", "precompose", "inComp",
             "applyPreset", "addTemplate", "setTemplate",
-            "split", "rippleDelete", "closeGap", "lift", "extract", "rippleTrim", "roll", "slip", "slide", "crossfade"];
+            "duplicateToOverlay", "split", "rippleDelete", "closeGap", "lift", "extract", "rippleTrim", "roll", "slip", "slide", "crossfade"];
           for (const o of op.ops) {
             if (!o || !allowed.includes(o.op)) throw new Error(`inComp: ${o && o.op} can't run inside a comp (clip and timeline ops only: ${allowed.join(", ")})`);
             // the same target rule as fxTarget: no id means master, A… a track, B… a bus — none of them live in a comp
@@ -1083,10 +1120,10 @@
               throw new Error(`inComp: ${o.op} inside a comp works on its clips only (target:"clip", id) — the ${fxAt} effects are the main timeline's`);
           }
           const keep = { clips: proj.clips, tracks: proj.tracks, width: proj.width, height: proj.height, lockedTracks: proj.lockedTracks,
-            untargetedTracks: proj.untargetedTracks, disabledTracks: proj.disabledTracks, inPoint: proj.inPoint, outPoint: proj.outPoint };
+            hiddenTracks: proj.hiddenTracks, untargetedTracks: proj.untargetedTracks, disabledTracks: proj.disabledTracks, inPoint: proj.inPoint, outPoint: proj.outPoint };
           const prevIn = inCompId;
           Object.assign(proj, { clips: comp.clips || [], tracks: CompLib.compTracks(comp), width: comp.width, height: comp.height,
-            lockedTracks: [], untargetedTracks: [], disabledTracks: comp.disabledTracks || [], inPoint: null, outPoint: null });
+            lockedTracks: [], hiddenTracks: [], untargetedTracks: [], disabledTracks: comp.disabledTracks || [], inPoint: null, outPoint: null });
           inCompId = comp.id;
           const n0 = notes.length;
           try { applyOps(op.ops); }
@@ -1226,7 +1263,10 @@
             const wasOpen = SeqLib.activeId(proj) === seq.id;
             // a sequence holding the user's locked work goes only when they asked (force:true)
             const body = wasOpen ? proj : seq;
-            const lockedLanes = new Set(Array.isArray(body.lockedTracks) ? body.lockedTracks : []);
+            const lockedLanes = new Set([
+              ...(Array.isArray(body.lockedTracks) ? body.lockedTracks : []),
+              ...(Array.isArray(body.hiddenTracks) ? body.hiddenTracks : []),
+            ]);
             const hit = (body.clips || []).find((c) => c.locked === true || lockedLanes.has(c.track));
             refuseLocked("removeSequence", hit ? `sequence ${seq.id} holds locked clip ${hit.id}` : lockedLanes.size ? `sequence ${seq.id} has locked tracks (${[...lockedLanes].join(", ")})` : null, op);
             try { SeqLib.remove(proj, seq.id); } catch (err) { throw new Error(`removeSequence: ${err.message}`); }
@@ -1247,10 +1287,14 @@
           break;
         }
         case "setProject": {
-          const allowed =["name", "width", "height", "fps", "background", "markers", "disabledTracks", "lockedTracks", "untargetedTracks", "exportFrame", "encodeProfile", "delivery", "outputs", "master", "inPoint", "outPoint", "monoPanReviewed"];
+          const allowed =["name", "width", "height", "fps", "background", "markers", "disabledTracks", "lockedTracks", "hiddenTracks", "untargetedTracks", "exportFrame", "encodeProfile", "delivery", "outputs", "master", "inPoint", "outPoint", "monoPanReviewed"];
           for (const [k, v] of Object.entries(op.set || {})) {
             if (ctx?.transaction && k === "lockedTracks" && [...lockedTracks()].some(id => !Array.isArray(v) || !v.includes(id)))
               throw lockedError("Removing locked tracks requires runtime approval");
+            if (ctx?.transaction && k === "hiddenTracks" && [...hiddenTracks()].some(id => !Array.isArray(v) || !v.includes(id)))
+              throw lockedError("Removing protected hidden tracks requires runtime approval");
+            if ((k === "lockedTracks" || k === "hiddenTracks") && v != null && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
+              throw new Error(`setProject: ${k} must be an array of track ids (or null)`);
             if (!allowed.includes(k)) throw new Error(`setProject: '${k}' not settable (allowed: ${allowed.join(", ")})`);
             if (k === "monoPanReviewed" && v != null && typeof v !== "boolean") throw new Error("setProject: monoPanReviewed is true or false (null clears it)");
             if ((k === "inPoint" || k === "outPoint") && v != null && (typeof v !== "number" || !Number.isFinite(v) || v < 0))
@@ -1299,6 +1343,7 @@
           notes.push("~project");
           break;
         }
+        case "duplicateToOverlay":
         case "split": case "rippleDelete": case "closeGap": case "lift": case "extract":
         case "rippleTrim": case "roll": case "slip": case "slide":
         case "insert": case "overwrite": case "crossfade":
@@ -1306,7 +1351,7 @@
           break;
         default:
           throw new Error("Unknown op: " + op.op + " (addClip|updateClip|removeClip|addMedia|updateMedia|removeMedia|relinkMedia|replaceMedia|setCollection|removeCollection|setProject|setTrack|setBus|removeBus|setFx|setFxKeys|setGrade|setGradeLayer|setMask|removeMask|setMaskKeys|setMatte|removeTrack|setShape|removeShape|setParent|setMotionPath|setTextPath|" +
-            "split|rippleDelete|closeGap|lift|extract|rippleTrim|roll|slip|slide|insert|overwrite|crossfade|" +
+            "duplicateToOverlay|split|rippleDelete|closeGap|lift|extract|rippleTrim|roll|slip|slide|insert|overwrite|crossfade|" +
             "addComp|updateComp|removeComp|precompose|inComp|applyPreset|addTemplate|setTemplate|savePreset|saveTemplate|" +
             "addSequence|openSequence|updateSequence|removeSequence|inSequence)");
       }
@@ -1365,6 +1410,7 @@
       (doc.inPoint != null || doc.outPoint != null ? ` in/out:${doc.inPoint ?? "-"}→${doc.outPoint ?? "-"}` : "") +
       (doc.markers?.length ? ` markers:${doc.markers.length} [${doc.markers.slice(0, 12).map((m) => m.t).join(",")}${doc.markers.length > 12 ? ",…" : ""}]` : "") +
       (doc.lockedTracks?.length ? ` lockedTracks:[${doc.lockedTracks.join(",")}]` : "") +
+      (doc.hiddenTracks?.length ? ` hiddenTracks:[${doc.hiddenTracks.join(",")}]` : "") +
       (doc.untargetedTracks?.length ? ` untargetedTracks:[${doc.untargetedTracks.join(",")}]` : "") +
       (doc.disabledTracks?.length ? ` disabledTracks:[${doc.disabledTracks.join(",")}]` : ""),
       ...mixLine(doc),
