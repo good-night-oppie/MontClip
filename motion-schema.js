@@ -1,4 +1,9 @@
-/* motion.js — declarative motion graphics (#400).
+/* motion-schema.js — declarative motion graphics (#400).
+ *
+ * Not the same file as motion.js, and the names are close enough to be confused: motion.js holds shapes, keyframes
+ * and parenting (the transform model); this file holds a declarative spec, its refusal rules and the components that
+ * draw from it. They do not import each other. Merging them is a separate decision and needs its own issue: half of
+ * each, edited by two people, is worse than two files that say what they are.
  *
  * A motion graphic is data, never code: a JSON object naming a component and its
  * parameters. Nothing here is eval'd, and there is no string that becomes a
