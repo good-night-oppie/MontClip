@@ -29,14 +29,20 @@
   const api = factory(dep("../audio-fx", "MontClipFx"), dep("../edit-ops", "MontClipEdit"), dep("../color", "MontClipColor"),
     dep("../mask", "MontClipMask"), dep("../tracker", "MontClipTracker"), dep("../motion", "MontClipMotion"),
     dep("../comp", "MontClipComp"), dep("../templates", "MontClipTemplates"), dep("../media-lib", "MontClipMedia"),
-    dep("../delivery", "MontClipDelivery"), dep("../sequences", "MontClipSeq"), dep("../songs", "MontClipSongs"));
+    dep("../delivery", "MontClipDelivery"), dep("../sequences", "MontClipSeq"), dep("../songs", "MontClipSongs"),
+    dep("../captions", "MontClipCaptions"));
   if (node) module.exports = api;
   else root.MontClipProjectOps = api;
-})(typeof self !== "undefined" ? self : this, function (FX, EditOps, Color, Mask, Tracker, Motion, CompLib, Templates, MediaLib, Delivery, SeqLib, Songs) {
+})(typeof self !== "undefined" ? self : this, function (FX, EditOps, Color, Mask, Tracker, Motion, CompLib, Templates, MediaLib, Delivery, SeqLib, Songs, Captions) {
   "use strict";
 
   const DEFAULT_TRACKS = EditOps.DEFAULT_TRACKS;
-  const uid = () => Math.random().toString(36).slice(2, 9);
+  const randomId = () => Math.random().toString(36).slice(2, 9);
+  function checkTransactionForce(request) {
+    if (request?.force === true)
+      throw Object.assign(new Error("force requires runtime approval"), { code: "APPROVAL_REQUIRED" });
+  }
+  const lockedError = message => Object.assign(new Error(message), { code: "LOCKED" });
   const basename = (p) => String(p).split(/[\\/]/).pop();
   /** A file nothing could read the length of can't be placed — not at 0 s, not at a length made up for it (europa P3). */
   function cutRefused(name, m) {
@@ -72,7 +78,7 @@
   const relinkedDocs = new WeakSet();
   function timelineEdit(proj, op, refuseLocked, lockReason, ctx) {
     const name = op.op;
-    const E = EditOps.forDoc(proj, { tracks: op.tracks, force: op.force === true, uid: () => uid() });
+    const E = EditOps.forDoc(proj, { tracks: op.tracks, force: op.force === true, uid: ctx?.uid || randomId });
     // Links are rebuilt from timing on every editor load; do the same once per
     // patch so clips an agent added (without linkGroup) ride along with their stems.
     if (!relinkedDocs.has(proj)) { E.relinkClips(); relinkedDocs.add(proj); }
@@ -96,6 +102,7 @@
     const refused = (why) => new Error(`${name}: ${why}` +
       (/locked/i.test(why) ? " — the user locked it; pass force:true only if they asked" : ""));
     const trimmed = (c, r, extra = "") => {
+      if (ctx?.transaction && r === EditOps.TRIM_LOCKED) throw lockedError(name + ": " + r);
       if (typeof r === "string") throw refused(r);
       const asked = num(op.delta, "delta");
       return `${name} ${c.id}${extra} ${signed(r)}s` + (Math.abs(r - asked) > 1e-6 ? ` (asked ${signed(asked)}, clamped)` : "");
@@ -104,6 +111,7 @@
       case "split": {
         const at = num(op.at, "at");
         const r = E.splitAt(at, op.ids ? named() : null);
+        if (!r.split && r.blocked && ctx?.transaction) throw lockedError("split: only locked clips under that time");
         if (!r.split) throw refused(r.blocked ? "only locked clips under that time — left whole" : `no clip runs across ${at}s on the ${op.ids ? "given clips" : "targeted tracks"}`);
         return `split@${at} +${r.rights.map((x) => x.id).join("+")}` + (r.blocked ? " (locked clips left whole)" : "");
       }
@@ -166,6 +174,7 @@
         if (!pairs.length) throw refused(op.ids ? "no audio cut next to those clips — they must touch or overlap on one track"
           : `no audio cut within 0.5s of ${op.at}s on the targeted audio tracks`);
         const { done, why } = E.crossfadePairs(pairs, dur);
+        if (!done && ctx?.transaction && why.includes("locked")) throw lockedError("crossfade: locked");
         if (!done) throw refused(why.join(", "));
         return `crossfaded ${done} cut${done === 1 ? "" : "s"}` + (why.length ? ` (skipped: ${why.join(", ")})` : "");
       }
@@ -175,6 +184,7 @@
 
 
   function applyPatch(proj, ops, ctx) {
+    const uid = ctx?.uid || randomId;
     const savedItems = (ctx && ctx.savedItems) || (() => []);
     const notes = [];
     const toSave = [];   // [kind, item] — presets / templates written to the library once the project is saved
@@ -192,6 +202,7 @@
       return null;
     };
     const refuseLocked = (opName, reason, op) => {
+      if (reason && ctx?.transaction) throw lockedError(opName + ": " + reason + "; runtime approval required");
       if (reason && op.force !== true)
         throw new Error(`${opName}: ${reason} — the user locked it. Leave it alone, or pass force:true if they asked you to change it`);
     };
@@ -278,6 +289,23 @@
       if (n) c.props.shapes = n; else delete c.props.shapes;
     };
     const byId = (id) => proj.clips.find((x) => x.id === id) || null;
+    const checkPlacement = c => {
+      const tracks = proj.tracks?.length ? proj.tracks : DEFAULT_TRACKS;
+      const lane = tracks.find(t => t.id === c.track) || (inCompId && DEFAULT_TRACKS.find(t => t.id === c.track));
+      if (!lane && !proj.clips.some(x => x !== c && x.track === c.track))
+        throw new Error("Unknown track " + c.track);
+      if ((c.kind === "audio") !== (lane ? lane.kind === "audio" : /^A\d+$/.test(c.track)))
+        throw new Error("Clip kind does not match its track");
+      if (["video", "audio"].includes(c.kind)) {
+        const media = proj.media.find(m => m.id === c.mediaId);
+        if (!media) throw new Error("Unknown mediaId " + c.mediaId);
+        const start = c.in ?? 0;
+        if (!Number.isFinite(start) || start < 0 ||
+            (media.duration > 0 && (start + c.duration * 0.1 > media.duration + 0.001 ||
+              EditOps.mediaTimeAt({ ...c, in: start }, c.start + c.duration) > media.duration + 0.001)))
+          throw new Error("Clip interval is outside its media");
+      }
+    };
     // motion blur, auto-orient, text paths and motion-path handles (pin / pout on x / y keys)
     const checkMotion = (c, label) => {
       const p = c.props || {};
@@ -313,10 +341,76 @@
       try { Mask.checkCompositing(c.props, videoTrackIds(), c.track, true); } catch (err) { throw new Error(`${label}: props.${err.message}`); }
       if (!c.props.matte) delete c.props.matteTrack;
     };
+    // Reuse the existing slots so replacing one lane preserves the ordering
+    // of unrelated clips, including titles on the same physical video lane.
+    const replaceClips = (previous, replacements) => {
+      const original = proj.clips;
+      const selected = new Set(previous);
+      proj.clips = original.filter(c => !selected.has(c));
+      const input = replacements.map(c => JSON.stringify(c));
+      for (const clip of replacements) applyOps([{ op: "addClip", clip }]);
+      let index = 0;
+      const restored = [];
+      for (const c of original) {
+        if (!selected.has(c)) restored.push(c);
+        else if (index < replacements.length) {
+          restored.push(JSON.stringify(c) === input[index] ? c : replacements[index]);
+          index++;
+        }
+      }
+      proj.clips = restored.concat(replacements.slice(index));
+      const ids = new Set(proj.clips.map(c => c.id));
+      if (proj.clips.some(c => c.parent && !ids.has(c.parent) && previous.some(p => p.id === c.parent)))
+        throw new Error("Replacement would leave a missing parent clip");
+    };
     const applyOps = (opList) => { for (const op of opList) {
+      if (opList === ops) ctx?.beforeOp?.(op);
+      if (ctx?.transaction) checkTransactionForce(op);
       switch (op.op) {
+        case "replaceCaptions": {
+          if (!Array.isArray(op.captions)) throw new Error("replaceCaptions requires a captions array");
+          const previous = proj.clips.filter(Captions.isCaption);
+          for (const c of previous) refuseLocked("replaceCaptions", lockReason(c), {});
+          const lanes = proj.tracks?.length ? proj.tracks : DEFAULT_TRACKS;
+          const tracks = new Set([...lanes.filter(t => t.kind === "video").map(t => t.id),
+            ...proj.clips.map(c => c.track).filter(t => /^V\d+$/.test(t))]);
+          for (const c of op.captions) {
+            if (!Captions.isCaption(c) || !Number.isFinite(c.start) || !Number.isFinite(c.duration))
+              throw new Error("replaceCaptions requires native caption clips with valid intervals");
+            if (!c.track) {
+              const lane = Captions.trackFor(proj, c.start, c.start + c.duration);
+              c.track = lane.track;
+              if (lane.add && !tracks.has(lane.track)) {
+                tracks.add(lane.track);
+                proj.tracks = [{ id: lane.track, kind: "video" }, ...(proj.tracks?.length ? proj.tracks : DEFAULT_TRACKS)];
+              }
+            }
+            if (!tracks.has(c.track)) throw new Error("replaceCaptions: unknown video track");
+          }
+          replaceClips(previous, op.captions);
+          notes.push("replaceCaptions");
+          break;
+        }
+        case "replaceTrack": {
+          const track = (proj.tracks?.length ? proj.tracks : DEFAULT_TRACKS).find(t => t.id === op.track);
+          if (!track || !Array.isArray(op.clips)) throw new Error("replaceTrack requires a project track and clips array");
+          if (lockedTracks().has(track.id)) throw lockedError("replaceTrack: track is locked");
+          const previous = proj.clips.filter(c => c.track === track.id);
+          for (const c of previous) refuseLocked("replaceTrack", lockReason(c), {});
+          for (const c of op.clips) {
+            if (!c || typeof c.id !== "string" || !c.id || c.track !== track.id ||
+                !Number.isFinite(c.start) || c.start < 0 || !Number.isFinite(c.duration) || c.duration <= 0)
+              throw new Error("replaceTrack: invalid clip id, track or interval");
+          }
+          replaceClips(previous, op.clips);
+          notes.push("replaceTrack " + track.id);
+          break;
+        }
         case "addClip": {
           const c = op.clip;
+          if (ctx?.transaction && (!c || typeof c.id !== "string" || !c.id ||
+              !Number.isFinite(c.start) || c.start < 0 || !Number.isFinite(c.duration) || c.duration <= 0))
+            throw new Error("addClip needs a stable clip id and a valid interval");
           if (!c || !c.track || typeof c.start !== "number" || typeof c.duration !== "number")
             throw new Error("addClip needs clip{track, start, duration}");
           c.id = c.id || "c_" + uid();
@@ -333,14 +427,30 @@
           checkCompClip(c, "addClip");
           checkTracks(c, "addClip");
           checkCompositing(c, "addClip", c.props);
+          if (ctx?.transaction) checkPlacement(c);
           proj.clips.push(c);
           notes.push("+" + c.id);
           break;
         }
         case "updateClip": {
+          if (ctx?.transaction && op.set && Object.hasOwn(op.set, "id")) throw new Error("updateClip cannot set id");
           const c = proj.clips.find((x) => x.id === op.id);
           if (!c) throw new Error("updateClip: no clip " + op.id);
-          // Toggling the lock itself is always allowed — that's how you unlock.
+          if (ctx?.transaction) {
+            refuseLocked("updateClip", lockReason(c), {});
+            if (!op.set || typeof op.set !== "object" || Array.isArray(op.set)) throw new Error("updateClip needs set");
+            const fields = ["kind", "mediaId", "track", "start", "duration", "in", "props", "keyframes", "grade",
+              "compId", "parent", "transitionIn", "transitionOut", "locked", "disabled", "name", "linkGroup", "unlinked", "fx", "fxKeys"];
+            for (const key of Object.keys(op.set)) if (!fields.includes(key)) throw new Error("updateClip: unknown field " + key);
+            if (Object.hasOwn(op.set, "mediaId") && op.set.mediaId !== null && !proj.media.some(m => m.id === op.set.mediaId))
+              throw new Error("updateClip: unknown mediaId");
+            for (const key of ["start", "duration", "in"]) {
+              if (Object.hasOwn(op.set, key) && (!Number.isFinite(op.set[key]) ||
+                  op.set[key] < 0 || (key === "duration" && op.set[key] === 0)))
+                throw new Error("updateClip: invalid " + key);
+            }
+          }
+          // Only the legacy path permits a lock-only edit without the transaction lock check above.
           const onlyLock = Object.keys(op.set || {}).every((k) => k === "locked");
           if (!onlyLock) {
             refuseLocked("updateClip", lockReason(c), op);
@@ -352,6 +462,8 @@
           if (c.kind === "video" && op.set?.mediaId && op.set.mediaId !== c.mediaId)
             EditOps.forDoc(proj).relinkClips();
           mergeInto(c, op.set);
+          if (ctx?.transaction && ["kind", "track", "mediaId", "in", "duration"].some(key => Object.hasOwn(op.set, key)))
+            checkPlacement(c);
           // a pan set on purpose is no longer the program's default (panAuto), unless the op says so
           const setPan = op.set && ((op.set.props && "pan" in op.set.props && !("panAuto" in op.set.props)) || (op.set.keyframes && "pan" in op.set.keyframes));
           if (setPan && c.props) delete c.props.panAuto;
@@ -1137,6 +1249,8 @@
         case "setProject": {
           const allowed =["name", "width", "height", "fps", "background", "markers", "disabledTracks", "lockedTracks", "untargetedTracks", "exportFrame", "encodeProfile", "delivery", "outputs", "master", "inPoint", "outPoint", "monoPanReviewed"];
           for (const [k, v] of Object.entries(op.set || {})) {
+            if (ctx?.transaction && k === "lockedTracks" && [...lockedTracks()].some(id => !Array.isArray(v) || !v.includes(id)))
+              throw lockedError("Removing locked tracks requires runtime approval");
             if (!allowed.includes(k)) throw new Error(`setProject: '${k}' not settable (allowed: ${allowed.join(", ")})`);
             if (k === "monoPanReviewed" && v != null && typeof v !== "boolean") throw new Error("setProject: monoPanReviewed is true or false (null clears it)");
             if ((k === "inPoint" || k === "outPoint") && v != null && (typeof v !== "number" || !Number.isFinite(v) || v < 0))
@@ -1197,7 +1311,8 @@
             "addSequence|openSequence|updateSequence|removeSequence|inSequence)");
       }
     } };
-    EditOps.settleMonoPanReview(proj);   // before the ops: a −1 they set on a mono stem is then the agent's on purpose
+    if (!ctx?.transaction || ops.some(op => op.op === "updateClip" && op.set?.props?.pan !== undefined))
+      EditOps.settleMonoPanReview(proj);
     applyOps(ops);
     return { notes, toSave };
   }
@@ -1406,6 +1521,6 @@
     ].filter(Boolean).join("\n");
   }
 
-  return { applyPatch, compactView, checkProject, timelineEdit, PROP_DEFAULTS,
+  return { applyPatch, checkTransactionForce, compactView, checkProject, timelineEdit, PROP_DEFAULTS,
     TEXT_ONLY_NOTE, describeScopeLines, describeScopes, describeTrack };
 });

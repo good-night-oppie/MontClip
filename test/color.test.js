@@ -105,7 +105,7 @@ test("setGrade merges, resets with null, replaces, clears — and respects locks
   const dir = makeDataDir(t, graded());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   const grade = (id) => readProject(dir).clips.find((c) => c.id === id).props?.grade;
 
   let r = await patch({ op: "setGrade", ids: ["c_a", "c_adj"], grade: { exposure: 0.5, lift: [0, 0, 0.02, -0.01] } });
@@ -129,8 +129,8 @@ test("setGrade merges, resets with null, replaces, clears — and respects locks
   assert.equal(r.isError, true);
   assert.match(r.text, /locked/);
   r = await patch({ op: "setGrade", id: "c_b", grade: { exposure: 1 }, force: true });
-  assert.equal(r.isError, false, r.text);
-  assert.deepEqual(grade("c_b"), { exposure: 1 });
+  assert.equal(r.isError, true, r.text);
+  assert.equal(grade("c_b"), undefined);
 });
 
 test("montclip_scopes hands a scopes job to the tab and reports its measurement", async (t) => {
@@ -238,7 +238,7 @@ test("setGrade sets curves per channel and hue curves, null removes one", async 
   const dir = makeDataDir(t, graded());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   const grade = (id) => readProject(dir).clips.find((c) => c.id === id).props?.grade;
 
   let r = await patch({ op: "setGrade", id: "c_a", grade: { curves: { y: [[0.25, 0.2], [0.75, 0.8]] }, hueSat: [[220, 1.4]] } });
@@ -317,7 +317,7 @@ test("setGradeLayer adds, merges, finds by name, removes — and setGrade replac
   const dir = makeDataDir(t, graded());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   const layers = (id) => readProject(dir).clips.find((c) => c.id === id).props?.grade?.layers;
 
   let r = await patch({ op: "setGradeLayer", id: "c_a", layer: "Skin", set: { qualifier: { hue: [25, 40, 20] }, saturation: 85 } });

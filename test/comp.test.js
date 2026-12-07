@@ -118,7 +118,7 @@ test("agent: addComp, inComp, precompose, updateComp, removeComp and the compact
   const dir = makeDataDir(t, project());
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   const doc = () => readProject(dir);
   const comp = (id) => doc().comps.find((c) => c.id === id);
 
@@ -143,17 +143,17 @@ test("agent: addComp, inComp, precompose, updateComp, removeComp and the compact
   assert.equal(r.isError, false, r.text);
   assert.deepEqual(comp("intro").clips.map((c) => c.id).sort(), ["c_t", "c_v"]);
   assert.ok(doc().clips.some((c) => c.kind === "comp" && c.compId === "intro"));
-  r = await patch({ op: "inComp", comp: "intro", ops: [{ op: "addClip", clip: { kind: "comp", compId: "badge", track: "V3", start: 0, duration: 2 } }] });
+  r = await patch({ op: "inComp", comp: "intro", ops: [{ op: "addClip", clip: { id: "nested", kind: "comp", compId: "badge", track: "V3", start: 0, duration: 2 } }] });
   assert.equal(r.isError, false, "a comp inside a comp: " + r.text);
   r = await patch({ op: "updateComp", id: "intro", set: { name: "Opening", background: "#101018" } });
   assert.equal(comp("intro").name, "Opening");
 
   // refusals
-  r = await patch({ op: "inComp", comp: "badge", ops: [{ op: "addClip", clip: { kind: "comp", compId: "intro", track: "V1", start: 0, duration: 1 } }] });
+  r = await patch({ op: "inComp", comp: "badge", ops: [{ op: "addClip", clip: { id: "nested", kind: "comp", compId: "intro", track: "V1", start: 0, duration: 1 } }] });
   assert.match(r.text, /would contain itself/, "intro holds badge, so badge can't hold intro");
   r = await patch({ op: "inComp", comp: "badge", ops: [{ op: "setProject", set: { width: 10 } }] });
   assert.match(r.text, /can't run inside a comp/);
-  r = await patch({ op: "addClip", clip: { kind: "comp", compId: "nope", track: "V1", start: 0, duration: 1 } });
+  r = await patch({ op: "addClip", clip: { id: "nested", kind: "comp", compId: "nope", track: "V1", start: 0, duration: 1 } });
   assert.match(r.text, /compId must name a comp/);
   r = await patch({ op: "removeComp", id: "badge" });
   assert.match(r.text, /is used by/);

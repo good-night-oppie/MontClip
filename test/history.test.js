@@ -176,9 +176,9 @@ test("montclip_versions, and a version before an agent's first edit", async (t) 
   let r = await mcp.callTool("montclip_versions", {});
   assert.match(r.text, /No versions of p_\w+ yet/);
 
-  r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "setProject", set: { name: "Agent cut" } }] });
+  r = await mcp.patchProject({ ops: [{ op: "setProject", set: { name: "Agent cut" } }] });
   assert.equal(r.isError, false, r.text);
-  r = await mcp.callTool("montclip_patch_project", { ops: [{ op: "setProject", set: { fps: 25 } }] });
+  r = await mcp.patchProject({ ops: [{ op: "setProject", set: { fps: 25 } }] });
   r = await mcp.callTool("montclip_versions", {});
   assert.match(r.text, /1 version\(s\)/, "one version for the session, not one per edit");
   assert.match(r.text, /v1 "Before agent edits" \(before agent edits\)/);

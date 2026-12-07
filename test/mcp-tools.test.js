@@ -57,7 +57,7 @@ test("montclip_get_project returns the document, and compact hides default props
 
 test("montclip_patch_project applies a batch atomically and bumps the revision once", async (t) => {
   const { dir, mcp } = await boot(t);
-  const { text, isError } = await mcp.callTool("montclip_patch_project", {
+  const { text, isError } = await mcp.patchProject({
     ops: [
       { op: "addMedia", media: { id: "m_b", kind: "audio", src: "/library/sfx/whoosh.mp3" } },
       { op: "addClip", clip: { id: "c_b", mediaId: "m_b", kind: "audio", track: "A1", start: 2, duration: 3 } },
@@ -82,7 +82,7 @@ test("updateClip merges into props, and null deletes a key", async (t) => {
   project.clips[0].props = { filterPreset: "noir", scale: 2 };
   const { dir, mcp } = await boot(t, project);
 
-  await mcp.callTool("montclip_patch_project", {
+  await mcp.patchProject({
     ops: [{ op: "updateClip", id: "c_a", set: { props: { opacity: 0.5, filterPreset: null } } }],
   });
   const props = readProject(dir).clips[0].props;
@@ -107,11 +107,11 @@ test("patch ops reject edits that would corrupt the timeline", async (t) => {
     [{ op: "frobnicate" }, /Unknown op/i],
   ];
   for (const [op, expected] of cases) {
-    const { text, isError } = await mcp.callTool("montclip_patch_project", { ops: [op] });
+    const { text, isError } = await mcp.patchProject({ ops: [op] });
     assert.ok(isError, `${op.op} should have been rejected, got: ${text}`);
     assert.match(text, expected);
   }
-  const empty = await mcp.callTool("montclip_patch_project", { ops: [] });
+  const empty = await mcp.patchProject({ ops: [] });
   assert.ok(empty.isError, "an empty op list is a mistake, not a no-op");
 
   // Nothing above may have touched the document.
@@ -138,38 +138,35 @@ test("patch refuses to change locked clips and tracks unless forced", async (t) 
     [{ op: "removeClip", id: "c_a" }, /clip c_a is locked/],
     [{ op: "updateClip", id: "c_m", set: { start: 1 } }, /locked track A3/],
     [{ op: "updateClip", id: "c_s", set: { start: 1 } }, /linked to c_p/],
-    [{ op: "addClip", clip: { mediaId: "m_m", kind: "audio", track: "A3", start: 12, duration: 2 } }, /track A3 is locked/],
+    [{ op: "addClip", clip: { id: "locked-add", mediaId: "m_m", kind: "audio", track: "A3", start: 12, duration: 2 } }, /track A3 is locked/],
   ];
   for (const [op, expected] of refused) {
-    const { text, isError } = await mcp.callTool("montclip_patch_project", { ops: [op] });
+    const { text, isError } = await mcp.patchProject({ ops: [op] });
     assert.ok(isError, `${op.op} on locked material should be refused, got: ${text}`);
     assert.match(text, expected);
-    assert.match(text, /force:true/, "the error must say how to override");
+    assert.match(text, /approval/);
   }
   assert.deepEqual(readProject(dir), project, "refused patches must not write");
 
   // Moving an unlocked clip onto a locked track is refused too.
-  await mcp.callTool("montclip_patch_project", { ops: [{ op: "setProject", set: { lockedTracks: ["A3", "V2"] } }] });
-  const move = await mcp.callTool("montclip_patch_project", {
+  await mcp.patchProject({ ops: [{ op: "setProject", set: { lockedTracks: ["A3", "V2"] } }] });
+  const move = await mcp.patchProject({
     ops: [{ op: "addClip", clip: { id: "c_t", kind: "text", track: "V3", start: 0, duration: 1 } },
       { op: "updateClip", id: "c_t", set: { track: "V2" } }],
   });
   assert.ok(move.isError);
   assert.match(move.text, /track V2 is locked/);
 
-  // force:true overrides, and toggling `locked` itself is always allowed.
-  const forced = await mcp.callTool("montclip_patch_project", {
+  // A caller flag cannot authorize edits to locked material.
+  const forced = await mcp.patchProject({
     ops: [
       { op: "updateClip", id: "c_m", set: { start: 1 }, force: true },
       { op: "updateClip", id: "c_a", set: { locked: null } },
       { op: "updateClip", id: "c_a", set: { start: 3 } },
     ],
   });
-  assert.equal(forced.isError, false, forced.text);
-  const doc = readProject(dir);
-  assert.equal(doc.clips.find((c) => c.id === "c_m").start, 1);
-  assert.equal(doc.clips.find((c) => c.id === "c_a").start, 3);
-  assert.ok(!("locked" in doc.clips.find((c) => c.id === "c_a")), "set:{locked:null} unlocks");
+  assert.equal(forced.isError, true, forced.text);
+  assert.deepEqual(readProject(dir).clips, project.clips);
 });
 
 test("compact view shows locked tracks and clip flags", async (t) => {
@@ -184,7 +181,7 @@ test("compact view shows locked tracks and clip flags", async (t) => {
 
 test("text and adjust clips need no media, unlike footage clips", async (t) => {
   const { dir, mcp } = await boot(t);
-  const { isError, text } = await mcp.callTool("montclip_patch_project", {
+  const { isError, text } = await mcp.patchProject({
     ops: [
       { op: "addClip", clip: { id: "c_t", mediaId: null, kind: "text", track: "V2", start: 0, duration: 2, props: { text: "Hi" } } },
       { op: "addClip", clip: { id: "c_j", mediaId: null, kind: "adjust", track: "V3", start: 0, duration: 1, props: { shake: 18 } } },
@@ -222,7 +219,7 @@ test("patch with a stale baseRevision is refused instead of landing on a newer e
   // The user edits in the UI while the agent is planning its ops.
   writeProject(dir, { ...readProject(dir), revision: base + 3, name: "Edited in the UI" });
 
-  const stale = await mcp.callTool("montclip_patch_project", {
+  const stale = await mcp.patchProject({
     baseRevision: base,
     ops: [{ op: "updateClip", id: "c_a", set: { start: 2 } }],
   });
@@ -233,7 +230,7 @@ test("patch with a stale baseRevision is refused instead of landing on a newer e
   assert.equal(readProject(dir).name, "Edited in the UI");
 
   // Retrying against the revision from the error goes through.
-  const ok = await mcp.callTool("montclip_patch_project", {
+  const ok = await mcp.patchProject({
     baseRevision: base + 3,
     ops: [{ op: "updateClip", id: "c_a", set: { start: 2 } }],
   });
@@ -243,11 +240,11 @@ test("patch with a stale baseRevision is refused instead of landing on a newer e
   assert.equal(doc.clips[0].start, 2);
   assert.equal(doc.name, "Edited in the UI", "the user's edit survives");
 
-  // Without baseRevision a patch still applies on top of whatever is latest.
   const loose = await mcp.callTool("montclip_patch_project", { ops: [{ op: "setProject", set: { name: "Agent" } }] });
-  assert.equal(loose.isError, false, loose.text);
+  assert.equal(loose.isError, true, loose.text);
+  assert.equal(readProject(dir).name, "Edited in the UI");
 
-  const bad = await mcp.callTool("montclip_patch_project", { baseRevision: "7", ops: [{ op: "setProject", set: { name: "x" } }] });
+  const bad = await mcp.patchProject({ baseRevision: "7", ops: [{ op: "setProject", set: { name: "x" } }] });
   assert.ok(bad.isError);
   assert.match(bad.text, /baseRevision/);
 });
@@ -325,7 +322,7 @@ test("montclip_import_media rejects http and loopback https URLs", async (t) => 
 
 test("setTrack sets an audio lane's fader / pan; setProject master sets the master fader", async (t) => {
   const { dir, mcp } = await boot(t);
-  const ok = await mcp.callTool("montclip_patch_project", {
+  const ok = await mcp.patchProject({
     ops: [
       { op: "setTrack", id: "A2", set: { gain: -6, pan: -0.5 } },
       { op: "setProject", set: { master: { gain: -1.5 } } },
@@ -341,7 +338,7 @@ test("setTrack sets an audio lane's fader / pan; setProject master sets the mast
   assert.match(text, /MIX: A2 -6dB pan:-0\.5 · master -1\.5dB/);
 
   // 0 / null reset, out-of-range and video lanes are refused (and nothing is saved)
-  await mcp.callTool("montclip_patch_project", { ops: [{ op: "setTrack", id: "A2", set: { gain: 0, pan: null } }] });
+  await mcp.patchProject({ ops: [{ op: "setTrack", id: "A2", set: { gain: 0, pan: null } }] });
   assert.deepEqual(readProject(dir).tracks.find((x) => x.id === "A2"), { id: "A2", kind: "audio" });
   const before = readProject(dir);
   for (const [op, re] of [
@@ -350,7 +347,7 @@ test("setTrack sets an audio lane's fader / pan; setProject master sets the mast
     [{ op: "setTrack", id: "A1", set: { mute: true } }, /not settable/],
     [{ op: "setProject", set: { master: { gain: "loud" } } }, /master is \{gain\}/],
   ]) {
-    const bad = await mcp.callTool("montclip_patch_project", { ops: [op] });
+    const bad = await mcp.patchProject({ ops: [op] });
     assert.ok(bad.isError, JSON.stringify(op));
     assert.match(bad.text, re);
   }
@@ -688,7 +685,7 @@ test("setFx puts validated chains or presets on clips (with their stems), tracks
     ],
   });
   const { dir, mcp } = await boot(t, project);
-  const ok = await mcp.callTool("montclip_patch_project", { ops: [
+  const ok = await mcp.patchProject({ ops: [
     { op: "setFx", target: "clip", id: "c_l", preset: "podcast" },
     { op: "setFx", target: "track", id: "A3", fx: [{ type: "highpass", freq: 60 }] },
     { op: "setFx", target: "track", id: "A3", fx: [{ type: "limiter" }], append: true },
@@ -708,7 +705,7 @@ test("setFx puts validated chains or presets on clips (with their stems), tracks
   assert.match(text, /c_l .*fx:highpass·gate·eq·compressor·limiter/);
   assert.match(text, /MIX: A3 fx:highpass·limiter · master fx:limiter/);
 
-  await mcp.callTool("montclip_patch_project", { ops: [{ op: "setFx", target: "clip", id: "c_r", fx: null }] });
+  await mcp.patchProject({ ops: [{ op: "setFx", target: "clip", id: "c_r", fx: null }] });
   doc = readProject(dir);
   assert.equal(fx("c_l"), undefined, "fx:null clears the whole stereo pair");
 
@@ -719,7 +716,7 @@ test("setFx puts validated chains or presets on clips (with their stems), tracks
     [{ op: "setFx", target: "clip", id: "c_v", preset: "podcast" }, /effects go on audio clips/],
     [{ op: "setFx", target: "track", id: "V1", preset: "wide" }, /audio track/],
   ]) {
-    const bad = await mcp.callTool("montclip_patch_project", { ops: [op] });
+    const bad = await mcp.patchProject({ ops: [op] });
     assert.ok(bad.isError, JSON.stringify(op));
     assert.match(bad.text, re);
   }
