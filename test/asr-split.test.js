@@ -138,12 +138,12 @@ test('seam, cut in a quiet: a word only the later piece heard is kept, put on th
   }
 });
 
-test('seam, forced cut: the same word on both sides, the times only touching, is kept once, the longer (QQ 1a)', () => {
+test('seam, forced cut: the same word on both sides, the times only touching, is kept once, over both times (QQ 1a)', () => {
   const m = mergePieces([
     { from: 0, to: 20, words: [['今', 19.5, 19.85], ['好', 19.85, 20.0]], gaps: [] },
     { from: 20, to: 40, overlap: 0.3, words: [['好', 20.003, 20.2], ['吗', 20.2, 20.5]], gaps: [] }]);
   a.equal(texts(m), '今 好 吗');
-  a.deepEqual(m.words[1], ['好', 20.003, 20.2]);
+  a.deepEqual(m.words[1], ['好', 19.85, 20.2], 'from the earlier start to the later end');
   ordered(m);
 });
 
@@ -152,7 +152,7 @@ test('seam, forced cut: one sound heard as two different words, the times overla
     { from: 0, to: 20, words: [['今', 19.5, 19.9], ['好', 19.9, 20.1]], gaps: [] },
     { from: 20, to: 40, overlap: 0.3, words: [['号', 20.02, 20.2], ['吗', 20.2, 20.5]], gaps: [] }]);
   a.equal(texts(m), '今 好 吗', 'the longer of 好 (0.2 s) and 号 (0.18 s)');
-  a.deepEqual(m.words[1], ['好', 19.9, 20.1], 'and not cut short to 20.02');
+  a.deepEqual(m.words[1], ['好', 19.9, 20.2], 'the longer one\'s text, over both times: not moved to 20.02');
   ordered(m);
   // Rea's B2: 「真的」 on one side, 「的」 on the other, would read 「真的的」. Only on a forced cut, where
   // 0.3 s of sound was decoded by both pieces. This used to be asserted for a cut in a quiet (overlap 0) too; it
@@ -187,12 +187,12 @@ test('seam rule 1: the same word, gap 0.05 s, no shared time: both kept (QQ 6214
   a.deepEqual(m.words, [['看', 19.9, 20.0], ['看', 20.05, 20.24]]);
 });
 
-test('seam rule 2: the same word, gap 0.003 s or 0.02 s: once, the longer', () => {
+test('seam rule 2: the same word, gap 0.003 s or 0.02 s: once, over both times', () => {
   let m = seam2([['好', 19.85, 20.0]], [['好', 20.003, 20.2]]);
-  a.deepEqual(m.words, [['好', 20.003, 20.2]]);
+  a.deepEqual(m.words, [['好', 19.85, 20.2]]);
   m = seam2([['好', 19.8, 19.98]], [['好', 20.0, 20.25], ['吧', 20.25, 20.4]]);
   a.equal(texts(m), '好 吧');
-  a.deepEqual(m.words[0], ['好', 20.0, 20.25], 'gap 0.02 s: the longer (0.25 s) kept');
+  a.deepEqual(m.words[0], ['好', 19.8, 20.25], 'gap 0.02 s: one word from 19.8 to 20.25');
 });
 
 test('seam rule 3: two different words, gap 0 (only touching): both kept (Rea B1\')', () => {
@@ -211,12 +211,12 @@ test('seam rule 4: two different words, gap 0.01 s or 0.02 s: both kept (Cindy o
   a.equal(texts(m), '字 们');
 });
 
-test('seam rule 5: the same word, times overlapping: once, the longer', () => {
+test('seam rule 5: the same word, times overlapping: once, over both times', () => {
   let m = seam2([['好', 19.8, 20.1]], [['好', 19.95, 20.3], ['吗', 20.3, 20.5]]);
   a.equal(texts(m), '好 吗');
-  a.deepEqual(m.words[0], ['好', 19.95, 20.3], 'the later one is longer (0.35 s against 0.3 s)');
+  a.deepEqual(m.words[0], ['好', 19.8, 20.3], 'starts where the earlier one did, ends where the later one did');
   m = seam2([['好', 19.8, 20.12]], [['好', 19.95, 20.2]]);
-  a.deepEqual(m.words, [['好', 19.8, 20.12]], 'the earlier one is longer (0.32 s against 0.25 s)');
+  a.deepEqual(m.words, [['好', 19.8, 20.2]]);
 });
 
 test('seam, cut in a quiet: nothing was decoded twice, so no word is merged, touching or overlapping', () => {
@@ -237,16 +237,35 @@ test('seam counts (for S3): a cut in a quiet keeping 「好 好」 counts one re
     { from: 0, to: 20, words: [['今', 19.2, 19.6], ['好', 19.6, 19.9]], gaps: [] },
     { from: 20, to: 40, overlap: 0, words: [['好', 20.1, 20.3], ['吗', 20.3, 20.6]], gaps: [] }]);
   a.equal(texts(m), '今 好 好 吗', 'both 「好」 kept');
-  a.deepEqual(m.seams.quiet, { cuts: 1, repeats: 1, words: 2 });
-  a.deepEqual(m.seams.forced, { cuts: 0, repeats: 0, words: 0 });
+  a.deepEqual(m.seams.quiet, { cuts: 1, repeats: 1, words: 2, chars: 2 });
+  a.deepEqual(m.seams.forced, { cuts: 0, repeats: 0, words: 0, chars: 0 });
   // a forced cut where both pieces heard the same 「好」: it is one sound, so no repeat is left to count
   const f = mergePieces([
     { from: 0, to: 20, words: [['好', 19.8, 20.1]], gaps: [] },
     { from: 20, to: 40, overlap: 0.3, words: [['好', 19.95, 20.3], ['吗', 20.3, 20.5]], gaps: [] }]);
   a.equal(texts(f), '好 吗');
-  a.deepEqual(f.seams.forced, { cuts: 1, repeats: 0, words: 1 });
+  a.deepEqual(f.seams.forced, { cuts: 1, repeats: 0, words: 1, chars: 1 });
   a.deepEqual(mergePieces([{ from: 0, to: 9, words: [['嗯', 1, 1.2]], gaps: [] }]).seams,
-    { quiet: { cuts: 0, repeats: 0, words: 0 }, forced: { cuts: 0, repeats: 0, words: 0 } }, 'one piece: no cut');
+    { quiet: { cuts: 0, repeats: 0, words: 0, chars: 0 }, forced: { cuts: 0, repeats: 0, words: 0, chars: 0 } }, 'one piece: no cut');
+  // chars: the characters the later piece added; a merge that takes the longer text counts the difference
+  const g = seam2([['我', 19.5, 19.9], ['的', 19.9, 20.05]], [['真的', 19.95, 20.3], ['吗', 20.3, 20.5]]);
+  a.equal(texts(g), '我 真的 吗');
+  a.deepEqual(g.seams.forced, { cuts: 1, repeats: 0, words: 1, chars: 2 }, '的 → 真的 (+1), 吗 (+1)');
+});
+
+test('seam, forced cut: one sound kept once starts where it was first heard, not later (Rea on PR #405)', () => {
+  // keeping only the longer of the two moved 「真的」 from 19.60 to 19.92 (0.32 s; a syllable is 0.2-0.25 s);
+  // highlights, click-to-seek and cut all follow a word's start
+  const m = seam2([['真的', 19.6, 19.9]], [['真的', 19.92, 20.3], ['吗', 20.3, 20.5]]);
+  a.deepEqual(m.words, [['真的', 19.6, 20.3], ['吗', 20.3, 20.5]], '19.60-20.30, not 19.92-20.30');
+  // as long as each other: the earlier one's text, the same answer every time
+  const n = seam2([['好', 19.8, 20.0]], [['号', 19.9, 20.1]]);
+  a.deepEqual(n.words, [['好', 19.8, 20.1]]);
+  // after a merge the later piece's next word is checked against the earlier word as it was heard, so a merge
+  // that reaches further never swallows the next word (S2 above: 「尾」 stays)
+  const o = seam2([['好', 19.85, 20.1]], [['好', 20.02, 20.2], ['尾', 20.15, 20.4]]);
+  a.equal(texts(o), '好 尾');
+  ordered(o);
 });
 
 test('pieces: no tail shorter than the overlap; a segment up to 20.3 s is one piece (QQ 3, Rea N3)', () => {
