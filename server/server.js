@@ -1488,7 +1488,8 @@ async function handleRequest(req, res) {
     }
     return;
   }
-  if (p === "/api/projects/backup" && req.method === "GET") {    try {
+  if (p === "/api/projects/backup" && req.method === "GET") {
+    try {
       const b = history.backup(url.searchParams.get("id") || null);
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store",
         "Content-Disposition": `attachment; filename="${safeName(b.name || "project")}.fablecut-backup.json"` });
