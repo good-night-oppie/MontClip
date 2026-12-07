@@ -12,6 +12,7 @@ const { SRC } = require("./timeline-sandbox");
 
 const ZH_STALE = "工程刚刚改过了，请让助手按最新内容重新整理。";
 const EN_STALE = "The project changed since this plan was made. Ask the assistant to refresh and try again.";
+const EN_STALE_SUGGESTION = "The project changed since this suggestion was made. Ask the assistant to refresh and try again.";
 
 function slice(a, b) {
   const i = SRC.indexOf(a), j = SRC.indexOf(b, i);
@@ -316,10 +317,13 @@ test("V2: stale baseRevision atomically rejects whole batch with 409 and plain-l
   assert.equal(mcpRes.isError, true);
   assert.equal(Buffer.compare(fs.readFileSync(path.join(dir, "project.json")), rawBytesBefore), 0, "MCP stale patch writes zero bytes");
 
-  // 4. UI strings for stale assistant plan/proposal use the exact plain words without internal terms
-  for (const key of ["own.ap-stale", "own.pl-stale-plan"]) {
+  // 4. UI strings distinguish one-off suggestion (own.ap-stale) vs plan (own.pl-stale-plan) in English, without internal terms
+  for (const [key, expectedEn] of [
+    ["own.ap-stale", EN_STALE_SUGGESTION],
+    ["own.pl-stale-plan", EN_STALE],
+  ]) {
     assert.equal(View.t("zh-CN", key), ZH_STALE, key + " zh-CN");
-    assert.equal(View.t("en", key), EN_STALE, key + " en");
+    assert.equal(View.t("en", key), expectedEn, key + " en");
     assert.doesNotMatch(View.t("zh-CN", key), /revision|CAS/i);
     assert.doesNotMatch(View.t("en", key), /revision|CAS/i);
   }
