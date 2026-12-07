@@ -2245,8 +2245,12 @@ async function flushSaveBeforeSwitch() {
   return false;
 }
 /** One clip as saved: only the fields the editor knows (unknown runtime fields stay out). */
-function serializeClip({ id, mediaId, kind, compId, track, start, in: inn, duration, name, props, keyframes, transitionIn, transitionOut, linkedId, linkGroup, locked, disabled, unlinked, fx, parent }) {
-  const clipOut = { id, mediaId, kind, track, start, in: inn, duration, name, props, keyframes, transitionIn, transitionOut };
+function serializeClip({ id, mediaId, kind, compId, track, start, in: inn, duration, name, props, keyframes, transitionIn, transitionOut, linkedId, linkGroup, locked, disabled, unlinked, fx, parent, words }) {
+  const cleaned = kind === "text" && props && typeof MontClipCaptions !== "undefined" && MontClipCaptions.cleanSerializedTextClip
+    ? MontClipCaptions.cleanSerializedTextClip({ kind, start, duration, words, props })
+    : { props, words: undefined };
+  const clipOut = { id, mediaId, kind, track, start, in: inn, duration, name, props: cleaned.props, keyframes, transitionIn, transitionOut };
+  if (cleaned.words) clipOut.words = cleaned.words;
   if (compId) clipOut.compId = compId;
   if (fx?.length) clipOut.fx = fx;
   if (linkGroup) clipOut.linkGroup = linkGroup;
@@ -9038,7 +9042,7 @@ function renderInspector(lite) {
       ${row("Animation", `<select data-k="textAnim">${TEXT_ANIMS.map((a) => `<option ${a === p.textAnim ? "selected" : ""}>${escapeHtml(a)}</option>`).join("")}</select>`, "", "textAnim")}
       ${p.textAnim === "highlight" ? row("Highlight", `<input type="color" data-k="highlightColor" value="${escapeHtml(p.highlightColor || "#ffd166")}" title="The colour of the word being said">`, "", "highlightColor") : ""}
       ${Array.isArray(p.wordTimes) && p.wordTimes.length ? `<div class="insp-note">${p.caption ? "Caption: its" : "Its"} ${p.wordTimes.length} words follow the speech${
-        String(p.text || "").split(/\s+/).filter(Boolean).length === p.wordTimes.length ? ", so Word rate doesn't apply"
+        (typeof MontClipCaptions !== "undefined" && MontClipCaptions.hasValidClipWords ? MontClipCaptions.hasValidClipWords(c) : String(p.text || "").split(/\s+/).filter(Boolean).length === p.wordTimes.length) ? ", so Word rate doesn't apply"
           : " — the text now has another number of words, so they are spread over the clip; Add captions again to re-time them"}.</div>`
         : slider("wordRate", 0.05, 0.6, 0.01, p.wordRate, "s")}
     </div>`;
@@ -9112,7 +9116,19 @@ function renderInspector(lite) {
         state.dirtyTimeline = true; inspPropGen++;
         if (k === "matte") renderInspector();
       }
-      else { c.props[k] = v; if (k === "text") state.dirtyTimeline = true; }
+      else {
+        const prevText = k === "text" && c.props ? c.props.text : undefined;
+        c.props[k] = v;
+        if (k === "text") {
+          if (typeof MontClipCaptions !== "undefined" && MontClipCaptions.reconcileClipWords) {
+            MontClipCaptions.reconcileClipWords(c, prevText, { props: { text: v } });
+            const animSel = els.inspector.querySelector('[data-k="textAnim"]');
+            if (animSel && c.props.textAnim && animSel.value !== c.props.textAnim) animSel.value = c.props.textAnim;
+            if (!c.props.wordTimes) els.inspector.querySelector(".insp-note")?.remove();
+          }
+          state.dirtyTimeline = true;
+        }
+      }
       const valEl = els.inspector.querySelector(`[data-val="${k}"]`);
       if (valEl) valEl.textContent = input.value + (valEl.dataset.unit || "");
       scheduleSave();
@@ -11506,7 +11522,7 @@ function buildTranscriptPage() {
     const st = q("[data-tr-cap-style]").value;
     try { list = MontClipCaptions.parse(await f.text()); } catch (e) { toast(e.message); return; }
     const m = MontClipCaptions.metrics(st, project.width, project.height);
-    placeCaptions(MontClipCaptions.fit(list, m.chars, m.lines), st, `from ${f.name}`);
+    placeCaptions(MontClipCaptions.fit(list, { maxWeightedWidth: m.maxWeightedWidth, lines: m.lines }), st, `from ${f.name}`);
   });
   q("[data-tr-cut-sel]").addEventListener("click", cutTranscriptSelection);
   // a gap's time (trGapsHtml): click or Enter
@@ -11679,8 +11695,8 @@ function paintTranscriptMarks() {
   E.foot.classList.toggle("hidden", !s);
   if (s) {
     const w = trState.words;
-    const txt = MontClipTranscribe.text(w, s.i, s.j);
-    E.selText.textContent = uiText(s.j === s.i ? "own.tr-selection-one" : "own.tr-selection", { n: s.j - s.i + 1, s: (w[s.j].e - w[s.i].s).toFixed(1), text: txt.length > 60 ? txt.slice(0, 57) + "…" : txt });
+    const txt = MontClipTranscribe.text(w, s.i, s.j), txtCps = Array.from(txt);
+    E.selText.textContent = uiText(s.j === s.i ? "own.tr-selection-one" : "own.tr-selection", { n: s.j - s.i + 1, s: (w[s.j].e - w[s.i].s).toFixed(1), text: txtCps.length > 60 ? txtCps.slice(0, 57).join("") + "…" : txt });
   }
 }
 function cutTranscriptSelection() {
@@ -11756,7 +11772,7 @@ function addCaptionsFromTranscript(styleKey) {
   const words = trState.words;
   if (!words.length) { toast("Transcribe the clips first — captions are made from their words"); return; }
   const m = C.metrics(styleKey, project.width, project.height);
-  placeCaptions(C.cues(words, { chars: m.chars, lines: m.lines, words: m.words, maxDur: m.maxDur, fps: projectFps() }), styleKey, "");
+  placeCaptions(C.cues(words, { maxWeightedWidth: m.maxWeightedWidth, lines: m.lines, words: m.words, maxDur: m.maxDur, fps: projectFps() }), styleKey, "");
 }
 /** Put caption cues on the timeline (replacing the captions there), as one undo step. */
 function placeCaptions(list, styleKey, from) {
@@ -12054,7 +12070,7 @@ async function showHighlightCandidates() {
     const when = MontClipHighlightCandidates.clock(c.from) + "–" + MontClipHighlightCandidates.clock(c.to) + uiText("own.hl-dur", { s: MontClipHighlightCandidates.seconds(c.to - c.from) });
     const loudWin = MontClipHighlightCandidates.loudestWindow(sig.loudness, c.from, c.to);
     card.innerHTML = `<label><input type="checkbox" data-hl-pick> <strong>${escapeHtml(when)}</strong></label>
-      ${c.text ? `<p class="hl-text">${escapeHtml(c.text.length > 120 ? c.text.slice(0, 120) + "…" : c.text)}</p>` : ""}
+      ${c.text ? `<p class="hl-text">${escapeHtml(Array.from(c.text).length > 120 ? Array.from(c.text).slice(0, 120).join("") + "…" : c.text)}</p>` : ""}
       <ul>${c.reasons.map((r) => { const t = highlightReasonText(r); return `<li data-hl-reason="${escapeHtml(r.signal)}" title="${escapeHtml(t.title)}">${escapeHtml(t.text)}</li>`; }).join("")}</ul>
       <div class="hl-actions">${loudWin ? `<button type="button" class="btn tiny" data-hl-loudest aria-pressed="false">${say("own.hl-loudest")}</button>` : ""}<button type="button" class="btn tiny" data-hl-jump>${say("own.hl-jump")}</button></div>`;
     const loudBtn = loudWin ? card.querySelector("[data-hl-loudest]") : null;
@@ -12115,7 +12131,7 @@ function autoPlaceCaptions(placed, at0, end) {
   const words = T.layout(entries).filter((w) => w.s >= at0 - 1e-6 && w.e <= end + 1e-6);
   if (!words.length && !sung.length) return 0;
   const style = (typeof transcribeSettings === "function" && transcribeSettings().captionStyle) || C.DEFAULT_STYLE, mt = C.metrics(style, project.width, project.height);
-  const cues = (words.length ? C.cues(words, { chars: mt.chars, lines: mt.lines, words: mt.words, maxDur: mt.maxDur, fps: projectFps() }).filter((q) => q.start >= at0 - 1e-6) : [])
+  const cues = (words.length ? C.cues(words, { maxWeightedWidth: mt.maxWeightedWidth, lines: mt.lines, words: mt.words, maxDur: mt.maxDur, fps: projectFps() }).filter((q) => q.start >= at0 - 1e-6) : [])
     .concat(sung).sort((x, y) => x.start - y.start);
   if (!cues.length) return 0;
   const lane = C.trackFor({ ...project, tracks: serializeTracks() }, at0, end);
@@ -18975,7 +18991,10 @@ function drawTextOnPath(c, p, local) {
   ctx2d.scale(sc, sc);
   const m = Motion.itemMatrix(it);
   ctx2d.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
-  const anim = TEXT_ANIMS.includes(p.textAnim) ? p.textAnim : "none";
+  let anim = TEXT_ANIMS.includes(p.textAnim) ? p.textAnim : "none";
+  if (p.caption && ["karaoke", "highlight", "word-pop"].includes(anim) && typeof MontClipCaptions !== "undefined" && MontClipCaptions.hasValidClipWords && !MontClipCaptions.hasValidClipWords({ start: c?.start, duration: c?.duration, props: p })) {
+    anim = "none";
+  }
   const rate = clamp(+p.wordRate || 0.15, 0.03, 2);
   let fam = p.font || "Segoe UI";
   if (anim === "font-cut") {   // swap the typeface rhythmically, then settle
@@ -18999,10 +19018,31 @@ function drawTextOnPath(c, p, local) {
   // Lay out every line along the path (line i sits i line-heights below it), glyph by glyph,
   // remembering the glyph's word and line so the animations can group them.
   const lines = textSourceString(p).split("\n");
+  const pathSegInfo = typeof MontClipCaptions !== "undefined" && MontClipCaptions.lineSegments ? MontClipCaptions.lineSegments(lines, p) : null;
   const glyphs = [];   // {g, w, d (centre along the path), line, word, ci (letter index), gi}
   const lineRuns = [];   // {from, to} along the path, per line
   let wi = 0, ci = 0, gi = 0;
   lines.forEach((ln, line) => {
+    const segs = pathSegInfo ? pathSegInfo.lines[line] : null;
+    if (segs) {
+      const flatGs = [];
+      for (const seg of segs) {
+        for (const g of graphemeSegments(seg.text)) flatGs.push({ g, space: seg.space, word: seg.space ? -1 : seg.wi });
+      }
+      const ws = flatGs.map((q) => ctx2d.measureText(q.g).width);
+      const total = ws.reduce((a, b) => a + b, 0) + ls * Math.max(0, flatGs.length - 1);
+      const base = (+p.pathOffset || 0) / 100 * track(line).length;
+      let d = p.pathAlign === "center" ? base - total / 2 : p.pathAlign === "end" ? base - total : base;
+      lineRuns.push({ from: d, to: d + total });
+      flatGs.forEach((q, j) => {
+        glyphs.push({ g: q.g, w: ws[j], d: d + ws[j] / 2, line, word: q.word >= 0 ? q.word : 0, ci: q.space ? -1 : ci, gi, space: q.space });
+        if (!q.space) ci++;
+        gi++;
+        d += ws[j] + ls;
+      });
+      wi = pathSegInfo.wordCount;
+      return;
+    }
     const gs = graphemeSegments(ln), ws = gs.map((g) => ctx2d.measureText(g).width);
     const total = ws.reduce((a, b) => a + b, 0) + ls * Math.max(0, gs.length - 1);
     const base = (+p.pathOffset || 0) / 100 * track(line).length;
@@ -19364,7 +19404,9 @@ function graphemeSegments(text) {
   const hit = _graphemeCache.get(key);
   if (hit) return hit;
   let segs;
-  if (typeof Intl !== "undefined" && Intl.Segmenter) {
+  if (typeof MontClipCaptions !== "undefined" && MontClipCaptions.graphemeUnits) {
+    segs = MontClipCaptions.graphemeUnits(key);
+  } else if (typeof Intl !== "undefined" && Intl.Segmenter) {
     if (!_graphemeSeg) _graphemeSeg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
     segs = [..._graphemeSeg.segment(key)].map((s) => s.segment);
   } else {
@@ -19457,8 +19499,36 @@ function textSourceString(p) {
 function wrapTextToWidth(ctx, text, maxW) {
   const out = [];
   const width = Math.max(1, maxW);
+  const splitFits = (tok) => {
+    if (ctx.measureText(tok).width <= width) return [tok];
+    const gs = graphemeSegments(tok), parts = [];
+    let cur = "";
+    for (const g of gs) {
+      const trial = cur + g;
+      if (cur && ctx.measureText(trial).width > width) { parts.push(cur); cur = g; }
+      else cur = trial;
+    }
+    if (cur) parts.push(cur);
+    return parts;
+  };
   for (const para of String(text).split("\n")) {
     if (!para) { out.push(""); continue; }
+    if (typeof MontClipCaptions !== "undefined" && MontClipCaptions.segmentLineTokens) {
+      const segs = MontClipCaptions.segmentLineTokens(para);
+      if (!segs.some((s) => !s.space)) { out.push(""); continue; }
+      let line = "", pendingSpace = "";
+      for (const seg of segs) {
+        if (seg.space) { if (line) pendingSpace = " "; continue; }
+        for (const piece of splitFits(seg.text)) {
+          const trial = line ? line + pendingSpace + piece : piece;
+          if (!line || ctx.measureText(trial).width <= width) line = trial;
+          else { out.push(line); line = piece; }
+          pendingSpace = "";
+        }
+      }
+      out.push(line);
+      continue;
+    }
     const words = para.split(/\s+/).filter(Boolean);
     if (!words.length) { out.push(""); continue; }
     let line = words[0];
@@ -19568,7 +19638,10 @@ function drawText(c, p, local) {
   } else {
     y0 = -((nLines - 1) * lh) / 2;
   }
-  const anim = TEXT_ANIMS.includes(p.textAnim) ? p.textAnim : "none";
+  let anim = TEXT_ANIMS.includes(p.textAnim) ? p.textAnim : "none";
+  if (p.caption && ["karaoke", "highlight", "word-pop"].includes(anim) && typeof MontClipCaptions !== "undefined" && MontClipCaptions.hasValidClipWords && !MontClipCaptions.hasValidClipWords({ start: c?.start, duration: c?.duration, props: p })) {
+    anim = "none";
+  }
   const rate = clamp(+p.wordRate || 0.15, 0.03, 2);
   const align = p.align === "left" || p.align === "right" ? p.align : "center";
   const lineWidths = rawLines.map((ln) => ctx2d.measureText(ln).width);
@@ -19757,31 +19830,41 @@ function drawText(c, p, local) {
     });
     return;
   }
-  // word-based animations: lay words out manually, per-line, honoring alignment + direction
-  const spaceW = ctx2d.measureText(" ").width;
-  const nWords = rawLines.reduce((n, ln) => n + ln.split(/\s+/).filter(Boolean).length, 0);
+  // word-based animations: lay tokens out per-line (codepoint-safe for CJK, Emoji & English), honoring alignment + direction
+  const segLayout = typeof MontClipCaptions !== "undefined" && MontClipCaptions.lineSegments
+    ? MontClipCaptions.lineSegments(rawLines, p)
+    : {
+        lines: (() => {
+          let idx = 0;
+          return rawLines.map((ln) => ln.split(/(\s+)/).filter(Boolean).map((s) => (/\s/.test(s) ? { text: s, space: true, wi: -1 } : { text: s, space: false, wi: idx++ })));
+        })(),
+        wordCount: rawLines.reduce((n, ln) => n + ln.split(/\s+/).filter(Boolean).length, 0),
+      };
+  const nWords = segLayout.wordCount;
   const clk = wordClock(c, p, nWords, rate);
-  let wi = 0;
-  rawLines.forEach((ln, i) => {
+  segLayout.lines.forEach((segs, i) => {
+    if (!segs.length) return;
     const y = y0 + i * lh;
     const rtl = lineDirs[i] === "rtl";
-    const words = ln.split(/\s+/).filter(Boolean);
-    const widths = words.map((w) => ctx2d.measureText(w).width);
-    const wordsW = widths.reduce((a, b) => a + b, 0);
-    const gapN = Math.max(0, words.length - 1);
-    // After justify, ln already has expanded spaces — recreate that gap so word anims stay spread
-    const total = justify && gapN
-      ? lineWidths[i]
-      : wordsW + spaceW * gapN;
-    const gap = gapN ? (total - wordsW) / gapN : spaceW;
+    const widths = segs.map((seg) => ctx2d.measureText(seg.text).width);
+    const spaceCount = segs.reduce((n, seg) => n + (seg.space ? 1 : 0), 0);
+    const naturalTotal = widths.reduce((a, b) => a + b, 0);
+    const total = justify && spaceCount ? lineWidths[i] : naturalTotal;
+    const extraPerSpace = justify && spaceCount ? Math.max(0, (total - naturalTotal) / spaceCount) : 0;
     let x = runOrigin(lineCx(i), total, rtl);
-    words.forEach((word, j) => {
-      const w = widths[j];
+    segs.forEach((seg, si) => {
+      const w = widths[si] + (seg.space ? extraPerSpace : 0);
+      if (seg.space) {
+        x += rtl ? -w : w;
+        return;
+      }
+      const word = seg.text, wi = seg.wi;
       const cx = rtl ? x - w / 2 : x + w / 2;
-      const u = clamp((local - clk(wi)[0]) / 0.25, 0, 1);
+      const [wStart, wEnd] = clk(wi);
+      const u = clamp((local - wStart) / 0.25, 0, 1);
       if (anim === "highlight") { // every word shown; the one being said lit and lifted a little
         const on = wordIsCurrent(clk, wi, nWords, local);
-        const s = on ? 1 + 0.03 * backOut(clamp((local - clk(wi)[0]) / 0.15, 0, 1)) : 1;
+        const s = on ? 1 + 0.03 * backOut(clamp((local - wStart) / 0.15, 0, 1)) : 1;
         ctx2d.save();
         ctx2d.translate(cx, y);
         if (s !== 1) ctx2d.scale(s, s);
@@ -19803,11 +19886,31 @@ function drawText(c, p, local) {
       } else if (anim === "shake") { // continuous nervous jitter
         paint(word, cx + Math.sin(local * 31 + wi * 7.3) * size * 0.035,
                     y + Math.cos(local * 27 + wi * 3.1) * size * 0.035, 1, rtl);
-      } else { // karaoke: everything visible dim, spoken words at full strength
-        paint(word, cx, y, u >= 1 ? 1 : 0.3 + u * 0.7, rtl);
+      } else { // karaoke: everything visible dim, spoken codepoint/grapheme prefix at full strength
+        const ku = clamp((local - wStart) / Math.max(0.05, wEnd > wStart ? wEnd - wStart : 0.25), 0, 1);
+        const gs = graphemeSegments(word);
+        if (ku <= 0 || gs.length <= 1) {
+          paint(word, cx, y, ku >= 1 ? 1 : 0.3 + ku * 0.7, rtl);
+        } else if (ku >= 1) {
+          paint(word, cx, y, 1, rtl);
+        } else {
+          paint(word, cx, y, 0.3, rtl);
+          const scaled = ku * gs.length, fullCount = Math.floor(scaled), frac = scaled - fullCount;
+          if (fullCount > 0) {
+            const lit = gs.slice(0, fullCount).join("");
+            const litW = ctx2d.measureText(lit).width;
+            paint(lit, typewriterX(cx, w, litW, rtl), y, 1, rtl);
+          }
+          if (frac > 1e-3 && fullCount < gs.length) {
+            const pre = fullCount > 0 ? gs.slice(0, fullCount).join("") : "";
+            const preW = pre ? ctx2d.measureText(pre).width : 0;
+            const curG = gs[fullCount], curW = ctx2d.measureText(curG).width;
+            const gcx = rtl ? (cx + w / 2 - preW - curW / 2) : (cx - w / 2 + preW + curW / 2);
+            paint(curG, gcx, y, frac * 0.7, rtl);
+          }
+        }
       }
-      x += rtl ? -(w + gap) : (w + gap);
-      wi++;
+      x += rtl ? -w : w;
     });
   });
 }
