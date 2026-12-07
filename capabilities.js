@@ -62,6 +62,7 @@
     montclip_repair_media: ["undoable", "把没录完整或剪不了的视频修成可以剪的 MP4，原文件不动", "Repair or convert a video into an MP4 you can cut; the original stays as it is"],
     montclip_projects: ["sensitive", "新建、打开、归档或删除项目", "Create, open, archive or delete projects"],
     montclip_versions: ["sensitive", "保存、比较、恢复或删除项目版本", "Save, compare, restore or delete project versions"],
+    montclip_scenes: ["sensitive", "把整个工程（所有序列）导出或导入成精确刻度包", "Export or import the whole project, every sequence, as an exact tick package"],
     montclip_proxy: ["undoable", "做或删掉预览用的小文件，让预览更流畅", "Make or delete small preview files so the preview plays smoothly"],
     montclip_export: ["sensitive", "把时间线导出成视频文件", "Export the timeline to a video file"],
     montclip_export_interchange: ["sensitive", "把时间线导出成通用剪辑交换文件与剪后字幕时间表", "Export the timeline as standard editing interchange files and a cut-aligned subtitle time map"],
