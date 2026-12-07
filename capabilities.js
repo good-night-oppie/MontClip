@@ -65,6 +65,7 @@
     montclip_scenes: ["sensitive", "把整个工程（所有序列）导出或导入成精确刻度包", "Export or import the whole project, every sequence, as an exact tick package"],
     montclip_proxy: ["undoable", "做或删掉预览用的小文件，让预览更流畅", "Make or delete small preview files so the preview plays smoothly"],
     montclip_export: ["sensitive", "把时间线导出成视频文件", "Export the timeline to a video file"],
+    montclip_export_interchange: ["sensitive", "把时间线导出成通用剪辑交换文件与剪后字幕时间表", "Export the timeline as standard editing interchange files and a cut-aligned subtitle time map"],
     montclip_review: ["external", "把一小段画面发给外部模型帮忙挑毛病", "Send a short clip to an outside model to look for problems"],
     montclip_scopes: ["read","测量画面的亮度和色彩", "Measure the picture's levels and colour"],
     // the sends the host makes itself (not MCP tools); P4: each external capability carries its caps (LIMITS below)
