@@ -5,7 +5,7 @@
 // each. Synthetic sound only: tones that wobble at a syllable rate stand in for a voice.
 const { test } = require('node:test');
 const a = require('node:assert/strict');
-const { SPLIT, planPieces, mergePieces } = require('../server/asr-split');
+const { SPLIT, FALLBACK, wordChars, pieceVoiceRates, needsWholeFallback, planPieces, mergePieces } = require('../server/asr-split');
 
 const RATE = 16000;
 /** `seconds` of a voice-like sound (220 + 330 Hz, loudness wobbling 0.6-1.0 four times a second, about -12 dBFS),
@@ -518,4 +518,48 @@ test('#435 path 3: forced cut single-side word in overlap dead zone is kept only
     { from: 0, to: 20, words: [['好', 19.8, 20.0], ['孤', 20.05, 20.25]], gaps: [] },
     { from: 20, to: 40, overlap: 0, words: [['好', 20.0, 20.2]], gaps: [] }]);
   a.equal(texts(m), '好 好');
+});
+
+test('#445: SPLIT.target stays 20 s; needsWholeFallback fires only on low-density voice pieces within the 60 s cap', () => {
+  a.equal(SPLIT.target, 20);
+  a.deepEqual(FALLBACK, { minCharsPerSec: 1.2, minVoiceSec: 3, maxWholeSec: 60 });
+  const mkWords = (n, t0 = 0) => Array.from({ length: n }, (_, k) => ['字', t0 + k * 0.2, t0 + k * 0.2 + 0.15]);
+
+  // A-03 quiet-cut singing dropout shape: 32 s with pause at 12-12.4 s; piece 1 has 12 chars over ~19.6 s active voice (0.61 < 1.2)
+  const quietAudio = talk(32, [[12, 12.4]]), quietPieces = planPieces(quietAudio, RATE);
+  a.equal(quietPieces.length, 2);
+  a.equal(needsWholeFallback(quietAudio, quietPieces, [{ words: mkWords(30, 0) }, { words: mkWords(12, 12.5) }], RATE), true);
+  // 0-char whole-sentence dropout in one piece triggers
+  a.equal(needsWholeFallback(quietAudio, quietPieces, [{ words: mkWords(30, 0) }, { words: [] }], RATE), true);
+
+  // A-12 forced-cut singing dropout shape: 24 s continuous singing; piece 0 has 20 chars over 20.3 s active voice (0.985 < 1.2)
+  const forcedAudio = talk(24), forcedPieces = planPieces(forcedAudio, RATE);
+  a.equal(forcedPieces.length, 2);
+  const rates = pieceVoiceRates(forcedAudio, forcedPieces, [{ words: mkWords(20, 0) }, { words: mkWords(8, 20) }], RATE);
+  a.ok(rates[0].charsPerVoiceSec < 1.2 && rates[1].charsPerVoiceSec > 1.2);
+  a.equal(needsWholeFallback(forcedAudio, forcedPieces, [{ words: mkWords(20, 0) }, { words: mkWords(8, 20) }], RATE), true);
+
+  // Intact slow ballad singing (~1.5 chars / active-voice s >= 1.2) does NOT false-trigger
+  a.equal(needsWholeFallback(forcedAudio, forcedPieces, [{ words: mkWords(31, 0) }, { words: mkWords(7, 20) }], RATE), false);
+  // Ordinary speech (~4.5 chars / active-voice s) does NOT trigger
+  a.equal(needsWholeFallback(forcedAudio, forcedPieces, [{ words: mkWords(90, 0) }, { words: mkWords(18, 20) }], RATE), false);
+  // A short trailing breath/sliver (< 3 s active voice with 0 chars) after normal speech does NOT trigger
+  const shortTailAudio = talk(22.2), shortTailPieces = planPieces(shortTailAudio, RATE);
+  a.equal(needsWholeFallback(shortTailAudio, shortTailPieces, [{ words: mkWords(85, 0) }, { words: [] }], RATE), false);
+  // Unsplit segment (<= 20.3 s), silent segment, and segment above 60 s buffer cap never trigger
+  const oneAudio = talk(18);
+  a.equal(needsWholeFallback(oneAudio, planPieces(oneAudio, RATE), [{ words: [] }], RATE), false);
+  const silentAudio = new Float32Array(25 * RATE);
+  a.equal(needsWholeFallback(silentAudio, planPieces(silentAudio, RATE), [{ words: [] }, { words: [] }], RATE), false);
+  const over60 = talk(60.5), over60Pieces = planPieces(over60, RATE);
+  a.equal(needsWholeFallback(over60, over60Pieces, over60Pieces.map(() => ({ words: [] })), RATE), false);
+});
+
+test('#445: wordChars and needsWholeFallback ignore punctuation marks so optional CT-Transformer leaves the threshold invariant', () => {
+  const plain = Array.from({ length: 20 }, (_, k) => ['词', k * 0.5, k * 0.5 + 0.3]);
+  const punct = plain.map((w, k) => [w[0] + (k % 2 ? '，' : '。'), w[1], w[2]]);
+  a.equal(wordChars(plain), 20);
+  a.equal(wordChars(punct), 20);
+  const audio = talk(24), pieces = planPieces(audio, RATE);
+  a.equal(needsWholeFallback(audio, pieces, [{ words: punct }, { words: [['尾！', 20.5, 20.8]] }], RATE), true);
 });
