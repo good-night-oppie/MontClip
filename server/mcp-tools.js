@@ -357,6 +357,19 @@ const TOOLS = [
     },
   },
   {
+    name: "montclip_scenes",
+    description: "A whole project — every sequence, main and highlight cuts alike — as one lossless document in integer ticks: schema \"montclip.scenes\", version 1, ticksPerSecond 120000 (24/25/30/48/50/60/120 fps and 24000/1001, 30000/1001, 60000/1001 are whole ticks per frame: 4004 ticks for 29.97). Actions: export (default) — answer with the package for this project: each sequence's startTicks / inTicks / durationTicks / tTicks, its media with size and SHA-256, project-level state, and unknown extension fields kept as they are. import {scenes} — validate and write such a package as the open project: a version is kept first, every clip's mediaId must exist, a package without a `main` sequence gets an empty one, and __proto__ / constructor / prototype are refused. Times in the package are ticks only; seconds would be refused. Saving, exchanging and importing again never drifts a cut by a frame. Only import when the user asked for it — it replaces the open project.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["export", "import"], description: "export (default) reads the project as a package · import writes a package as the project" },
+        scenes: { type: "object", description: "import: the montclip.scenes document (schema, version 1, ticksPerSecond, activeSequenceId, media, sequences; `summary` from export may stay)" },
+        baseRevision: { type: "integer", minimum: 0, description: "import: the revision the package was exported from; a newer project refuses the import unless force is set" },
+        force: { type: "boolean", description: "import: replace even if the project changed since export (only when the user asked to discard those changes)" },
+      },
+    },
+  },
+  {
     name: "montclip_proxy",
     description: "Proxies: light H.264 copies (540p by default, 720p or 1080p; never larger than the source) of heavy footage — 4K, HEVC, ProRes, long phone clips — that the editor plays while the user edits, so playback and scrubbing stay smooth. Export, montclip_frame, montclip_scopes and every measurement always read the original, so a proxy never changes the result. Without create or delete it reports each video's proxy (ready, being made with its progress, failed, none). create:true makes them (one at a time, in the background on the server) and waits until they are done unless wait:false; delete:true removes them. mediaIds defaults to every video in the project. The user turns proxy playback on or off with the monitor's Proxy button. Needs ffmpeg on PATH.",
     inputSchema: {

@@ -21,7 +21,7 @@ function pageFiles() {
 test("the page's files sit where index.html and app.js ask for them (app/ for the page's own code)", () => {
   const files = pageFiles();
   const scripts = [...read("index.html").matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(scripts.length, 55, "index.html loads 55 scripts");   // + app/review-check.js (#326)
+  assert.equal(scripts.length, 56, "index.html loads 56 scripts");   // + app/review-check.js (#326), + scenes.js (#395)
   assert.equal(scripts.filter((s) => s.startsWith("app/")).length, 21, "21 of them are the page's own, in app/");
   for (const w of ["app/ruler-worker.js", "app/jpeg-worker.js", "app/fx-worklet.js", "app/meter-worklet.js"]) assert.ok(files.includes(w), w + " is started by name");
   const missing = files.filter((f) => !fs.existsSync(path.join(ROOT, f)));

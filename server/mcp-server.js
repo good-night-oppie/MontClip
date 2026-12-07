@@ -44,6 +44,7 @@ const Tracker = require("../tracker");
 const Motion = require("../motion");
 const CompLib = require("../comp");
 const SeqLib = require("../sequences");
+const Scenes = require("../scenes");
 const Templates = require("../templates");
 const Delivery = require("../delivery");
 const { probeFile, infoForEntry } = require("./media-probe");
@@ -1291,6 +1292,41 @@ async function versionsTool(args) {
     : [`From v${String(out.from).replace(/^v/, "")} to ${out.to === "current" ? "now" : "v" + String(out.to).replace(/^v/, "")}:`, ...out.lines.map((l) => "- " + l)].join("\n");
   return JSON.stringify(out);
 }
+/* montclip_scenes (#395): a whole project — every sequence — as one lossless integer-tick package.
+   Export reads the open project and answers with the montclip.scenes document; import validates it
+   (ticks only, 120000/s, a version kept first, __proto__ refused) and writes it as the open project. */
+function describeScenes(summary) {
+  return summary.map((s) => `  ${s.id} "${s.name}" — ${s.clips} clip(s), ${Math.floor(Math.round(s.duration) / 60)}:${String(Math.round(s.duration) % 60).padStart(2, "0")}`).join("\n");
+}
+function scenesTool(args) {
+  const action = args.action || "export";
+  if (action === "export") {
+    const pkg = Scenes.exportScenes(readProject());
+    return JSON.stringify({ ...pkg, summary: { sequences: pkg.sequences.map((s) => ({ id: s.id, name: s.name, clips: (s.clips || []).length, durationTicks: s.durationTicks })) } });
+  }
+  if (action !== "import") throw new Error("action must be export (default) or import");
+  const pkg = args.scenes;
+  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw new Error("`scenes` must be a montclip.scenes document (the object export answers with, without `summary`)");
+  const imported = Scenes.importScenes(pkg);
+  const verWarn = versionBeforeAgent(true);
+  let cur = {};
+  try { cur = readProject(); } catch {}
+  const curRev = cur.revision || 0;
+  if (args.baseRevision !== undefined && !Number.isSafeInteger(args.baseRevision)) throw new Error("`baseRevision` must be a whole number");
+  const stale = args.baseRevision !== undefined ? args.baseRevision !== curRev : revisionState.value !== null && curRev !== revisionState.value;
+  if (stale && !args.force) {
+    throw new Error(
+      `CONFLICT — not imported. project.json is at revision ${curRev}, but this package was prepared from ` +
+      `${args.baseRevision !== undefined ? args.baseRevision : revisionState.value}: the project changed in between. ` +
+      `Export it again, then import. Pass force:true only if the user explicitly wants the current changes discarded.`);
+  }
+  const doc = imported.document;
+  doc.revision = curRev + 1;
+  writeProject(doc, { guard() { if ((readProject().revision || 0) !== curRev) throw new Error("CONFLICT: project changed during save"); } });
+  revisionState.value = doc.revision;
+  const main = imported.addedMain ? " The package had no `main` sequence, so an empty one was added." : "";
+  return `Imported (revision ${doc.revision}${main}). Open sequence: ${doc.sequence}.\n${describeScenes(imported.sequences)}\nThe editor UI (if open at ${BASE}) has hot-reloaded.${verWarn}`;
+}
 /* Before an agent changes the project: a version to go back to. Once per session start
    (or after 10 quiet minutes), and before every whole-document rewrite. */
 let lastAgentVersion = 0;
@@ -1896,6 +1932,8 @@ async function runTool(name, args, attempt = 0) {
       return projectsTool(args);
     case "montclip_versions":
       return versionsTool(args);
+    case "montclip_scenes":
+      return scenesTool(args);
     case "montclip_status": {
       const up = await ensureUIServer();
       backfillDurations({ wait: 0 });   // status only reports: the lengths are written when they are read
