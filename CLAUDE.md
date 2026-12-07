@@ -860,6 +860,25 @@ the file's sound, the silero VAD finds the speech, and sherpa-onnx-node 2.0.1 ru
 the **Paraformer zh** model (`sherpa-onnx-paraformer-zh-2023-09-14`, int8, 232 MB) on
 each stretch of it, with per-character times; the **CT-Transformer** model adds
 punctuation when it is installed (optional, 76 MB). Nothing is sent anywhere.
+A stretch of speech longer than 20.3 s is transcribed in pieces of at most 20 s, each
+cut in the longest pause (about 0.2 s or more) 12 to 20 s into the piece
+(`server/asr-split.js`, #388). With no pause there it is cut at 20 s and both pieces
+read 0.3 s past the cut, so a piece is decoded for at most 20.6 s; at the seam a
+word heard on both sides is kept once, and a word only one side heard is kept; but
+two separate words there become one word if their times overlap, or if they are at
+most 30 ms apart and one's text is the same as or contains the other's. The merged
+word runs from the earlier start to the later end and keeps the fuller text, not the
+text of whichever lasts longer: the one whose text contains the other's, otherwise
+the one with more characters, otherwise the one that lasts longer, otherwise the
+earlier one. The exception: when the later word starts no later than the word before
+the earlier one, the merged word keeps the earlier one's text and start. Keeping the
+fuller text leans toward extra characters that may not have been said (「好」 on the
+left and 「好的」 on the right become 「好的」); it is chosen because the other way is sure
+to drop a character, and what decides which text is right is the S3 listening
+comparison. At a seam cut in a pause no words are merged, so a word there may appear
+twice. Speech that never pauses for 55 s is also cut there by the VAD itself, with no
+overlap. Every word keeps its time in the file. A transcript made before stays as it
+was until the file is transcribed again (`again:true`).
 
 The model hears Mandarin, with English words mixed in. Chinese words are single
 characters and read without spaces (`MontClipTranscribe.join`); English words keep

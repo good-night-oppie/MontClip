@@ -13,7 +13,11 @@
        info(src, track?)       → {words, language, model, duration, created, spans} | false | null — without the words
                                  (spans: the parts of the file it covers, null = all of it)
        put(src, doc, track?)   → the document as saved (validated; throws on a bad one or a missing file)
-       remove(src, track?)     → true when one was deleted
+       remove(src, track?)     → true when one was deleted (its seams file too)
+       seamsFile(src, track?)  → the seam-count side file (#388): the transcript's name with .seams.json, beside it
+       putSeams(src, doc, track?) → writes it (whole or not at all); removeSeams(src, track?) deletes it. The file
+                                 exists only once a transcription finished and was saved: no file means not known,
+                                 never zero
      }
    Zero dependencies. */
 "use strict";
@@ -44,6 +48,25 @@ function createTranscripts({ dir, resolveSrc }) {
       const file = resolveSrc(src);
       if (!file) return null;
       return path.join(dir, names(file, track).name);
+    },
+    seamsFile(src, track = 0) {
+      const f = this.file(src, track);
+      return f && f.replace(/\.json$/, ".seams.json");
+    },
+    putSeams(src, doc, track = 0) {
+      const f = this.seamsFile(src, track);
+      if (!f) throw Object.assign(new Error("no such file: " + src), { code: 404 });
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = f + ".tmp-" + process.pid;
+      fs.writeFileSync(tmp, JSON.stringify(doc));
+      fs.renameSync(tmp, f);
+      return f;
+    },
+    removeSeams(src, track = 0) {
+      let f = null;
+      try { f = this.seamsFile(src, track); } catch { }
+      if (!f) return false;
+      try { fs.unlinkSync(f); return true; } catch { return false; }
     },
     get(src, track = 0) {
       const d = read(src, track);
@@ -80,6 +103,7 @@ function createTranscripts({ dir, resolveSrc }) {
       try { list = fs.readdirSync(dir); } catch { }
       // this stream's transcript, and any of an earlier version of the file
       for (const f of list) if (f.startsWith(n.prefix) && f.endsWith(".json") && (f === n.name || !f.startsWith(n.version))) { try { fs.unlinkSync(path.join(dir, f)); k++; } catch { } }
+      this.removeSeams(src, track);   // its seam counts (#388) go with it
       return k > 0;
     },
   };
