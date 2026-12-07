@@ -89,7 +89,7 @@ test("agents: tracks are validated on updateClip, summarized in the compact view
   }));
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   const samples = Array.from({ length: 40 }, (_, i) => [i / 30, 0.3 + i * 0.005, 0.5, 1, 0, 0.97]);
   let r = await patch({ op: "updateClip", id: "c_a", set: { props: { tracks: [{ name: "Logo", samples }, { name: "Dot", samples: [[0, 0.5, 0.5]] }] } } });
   assert.equal(r.isError, false, r.text);

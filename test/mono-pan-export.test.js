@@ -51,12 +51,12 @@ async function importPlaceExport(t, channels, before) {
   assert.equal(imp.isError, false, imp.text);
   const m = readProject(dir).media.find((x) => /tone-/.test(x.name));
   assert.ok(m, "the file is registered");
-  const ins = await mcp.callTool("montclip_patch_project", { ops: [{ op: "insert", mediaId: m.id, at: 0 }] });
+  const ins = await mcp.patchProject({ ops: [{ op: "insert", mediaId: m.id, at: 0 }] });
   assert.equal(ins.isError, false, ins.text);
   const stems = readProject(dir).clips.filter((c) => c.kind === "audio" && c.mediaId === m.id);
   assert.equal(stems.length, channels, `one stem per channel: ${JSON.stringify(stems.map((s) => s.props))}`);
   if (before) {
-    const r = await mcp.callTool("montclip_patch_project", { ops: before(stems) });
+    const r = await mcp.patchProject({ ops: before(stems) });
     assert.equal(r.isError, false, r.text);
   }
 
