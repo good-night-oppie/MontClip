@@ -21,6 +21,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const net = require("node:net");
+const http = require("node:http");
 const { spawn, spawnSync } = require("node:child_process");
 const S = require("../scenes");
 
@@ -161,6 +162,28 @@ const diffMaps = (a, b) => {
   return out;
 };
 
+/** One request to the editor server on this computer. `host` is a literal loopback address: this
+ *  script never talks to anything else (the PR outbound scan reads it that way too). */
+function request(port, method, pathname, body) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), "utf8");
+    const req = http.request({ host: "127.0.0.1", port, path: pathname, method,
+      headers: { "Content-Type": "application/json", ...(payload ? { "Content-Length": payload.length } : {}) } }, (res) => {
+      let data = "";
+      res.setEncoding("utf8");
+      res.on("data", (d) => { data += d; });
+      res.on("end", () => {
+        let parsed = null;
+        try { parsed = JSON.parse(data); } catch { parsed = { raw: data }; }
+        resolve({ status: res.statusCode, body: parsed });
+      });
+    });
+    req.on("error", reject);
+    req.setTimeout(20_000, () => req.destroy(new Error("the editor server did not answer")));
+    req.end(payload || undefined);
+  });
+}
+
 function freePort() {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
@@ -175,9 +198,8 @@ async function start(dataDir) {
     stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32",
   });
   child.stderr.resume();
-  const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 60; i++) {
-    try { const r = await fetch(base + "/api/project"); if (r.ok) return { base, child, stop: () => stopTree(child) }; } catch {}
+    try { const r = await request(port, "GET", "/api/project"); if (r.status === 200) return { port, child, stop: () => stopTree(child) }; } catch {}
     await new Promise((r) => setTimeout(r, 250));
   }
   stopTree(child);
@@ -199,20 +221,31 @@ function stopTree(child) {
   let s1, s2;
   try {
     s1 = await start(dataDir);
-    const first = await (await fetch(s1.base + "/api/scenes")).json();
+    const first = (await request(s1.port, "GET", "/api/scenes")).body;
     const firstMap = tickMap(first);
-    const importRes = await fetch(s1.base + "/api/scenes", { method: "POST", headers: { "Content-Type": "application/json", "x-montclip-base-revision": "1" }, body: JSON.stringify(first) });
-    const imported = await importRes.json();
-    const second = await (await fetch(s1.base + "/api/scenes")).json();
+    // the same request the agent's import makes, with the revision the package was read at
+    const importRes = await new Promise((resolve, reject) => {
+      const payload = Buffer.from(JSON.stringify(first), "utf8");
+      const req = http.request({ host: "127.0.0.1", port: s1.port, path: "/api/scenes", method: "POST",
+        headers: { "Content-Type": "application/json", "Content-Length": payload.length, "x-montclip-base-revision": "1" } }, (res) => {
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", (d) => { data += d; });
+        res.on("end", () => { try { resolve({ status: res.statusCode, body: JSON.parse(data) }); } catch { resolve({ status: res.statusCode, body: data }); } });
+      });
+      req.on("error", reject);
+      req.end(payload);
+    });
+    const second = (await request(s1.port, "GET", "/api/scenes")).body;
     const d1 = diffMaps(firstMap, tickMap(second));
-    if (importRes.status !== 200) fail(`import answered ${importRes.status}: ${JSON.stringify(imported)}`);
+    if (importRes.status !== 200) fail(`import answered ${importRes.status}: ${JSON.stringify(importRes.body)}`);
     if (d1.length) fail(`export → import → export changed ${d1.length} tick(s): ${d1.slice(0, 5).join("; ")}`);
 
     // stop the server, reopen the same data folder, export again
     s1.stop(); s1 = null;
     await new Promise((r) => setTimeout(r, 800));
     s2 = await start(dataDir);
-    const third = await (await fetch(s2.base + "/api/scenes")).json();
+    const third = (await request(s2.port, "GET", "/api/scenes")).body;
     const d2 = diffMaps(firstMap, tickMap(third));
     if (d2.length) fail(`after a restart the ticks changed: ${d2.slice(0, 5).join("; ")}`);
 
