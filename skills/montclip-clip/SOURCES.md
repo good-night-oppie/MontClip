@@ -51,7 +51,7 @@
 
 ## C. MontClip 的证据
 
-依据是 `good-night-oppie/MontClip` 的 `origin/main` @ `d1e331b09679`（2026-12-08 04:34 北京时间，和 GitHub 上一致；在 `4192d566` 基础上合入 #339-#450）以及 `good-night-oppie/MontClip-Cindy` 的 `origin/main` @ `568e8a1990f2`（#92-#116，`engine-lock.json` 已追平 `d1e331b0`）。读法是只读的 `gh api` 文件与补丁读取（`contents` / `compare`）加只读的独立克隆 `git fetch`；没有运行仓库脚本，也没装任何依赖。
+依据是 `good-night-oppie/MontClip` 的 `origin/main` @ `b7de39a225a7`（2026-12-08 05:00 北京时间，和 GitHub 上一致；在 `d1e331b0` 基础上合入 #455，此前在 `4192d566` 基础上合入 #339-#450）以及 `good-night-oppie/MontClip-Cindy` 的 `origin/main` @ `568e8a1990f2`（#92-#116，`engine-lock.json` 停在 `d1e331b0`，尚未包含 #455）。读法是只读的 `gh api` 文件与补丁读取（`contents` / `compare`）加只读的独立克隆 `git fetch`；没有运行仓库脚本，也没装任何依赖。
 
 **插件说明**：任务里写的 `plugins/montclip-cindy` 在 main 上**不存在**。插件在单独的仓库 `good-night-oppie/MontClip-Cindy` 里（`origin/main` @ `8af4d0cdb918`，2026-11-11 复查）：
 - 工具定义在 `ghost.json`：插件自己的 `montclip_status`（直接调）、`list_tools`、`call_tool`、`montclip_undo`、`montclip_redo`、`montclip_seek`、插件自己的 `montclip_export`（直接调）、`montclip_install_ffmpeg`、`montclip_open_task_view`。
@@ -299,7 +299,7 @@
   - `server/openrouter-review.js` 第 18–31 行锁定 `HOST = "openrouter.ai"`、`MODEL = "google/gemini-4-carbon"`、`PROVIDER = { order: ["google-ai-studio"], allow_fallbacks: false, data_collection: "deny" }`、`MAX_BODY_BYTES = 16 * 1024 * 1024`（16 MB）、无重试、`AUDIO = { sampleRate: 48000, channels: 2, format: "wav" }`、`DESTINATION_INFO.note`（「已要求对方只交给 Google AI Studio、不收集数据，是否遵守无法核实」）；第 57–64 行回执校验不符返回 `DESTINATION_MISMATCH`（`server/review-service.js` 第 151、181 行触发 `DESTINATION_BLOCKED`）。
   - `server/review-service.js` 第 26–31 行 `BUDGET = { usdPerRequest: 1, usdPerCheck: 2, usdPerDay: 10 }` 与 `DAILY_LIMIT` 中文（「今天的检查额度用完了…」）；第 202–249 行取消旧 `MONTCLIP_REVIEW_DEST_CONFIRMED` / `MONTCLIP_REVIEW_AGENT_SEND` 开关，改由桌面设置开关 `REVIEW_SEND_OFF` 与 `reused:true` 去重（同内容仅界面 `recheck:true` 可重发）；`CLAUDE.md` 第 3187–3197 行说明桌面内置助手权限与 MCP 60 秒软门槛。
   - `app/review-check.js` 第 35–142 行与 `index.html` 第 193 行（`#btnReviewCheck`）：「检查这 {n} 秒」、〔先看要发的内容〕ⓘ、〔只发这 {n} 秒〕（`window`）、〔重新检查〕、`tooShort`（「这一段不到 1 秒，没法检查」）、`soundNone` / `soundUnclear` / `soundHeard`、`suggest` / `confirm`、`ui-preferences.js` `rv-set-*`（「审片发送」「默认关。开启后…」）。
-- **工具名与启动变量去 `fablecut` 前缀**（PR #384 `a5f8cd46`、MontClip-Cindy #113 `59c99789`）：全量改为 `montclip_*` 与 `MONTCLIP_*`，不保留别名；旧 `FABLECUT_DATA_DIR` 拒绝启动。
+- **工具名与启动变量去 `fablecut` 前缀**（PR #384 `a5f8cd46`、MontClip-Cindy #113 `59c99789`）：全量改为 `montclip_*` 与 `MONTCLIP_*`，不保留别名；旧前缀 `DATA_DIR` 启动变量拒绝启动。
 - **从长录像到第一条切片与高光试听**（PR #389 `1f0dd280` 对应 #283、PR #421 `545869ea` 对应 #387）：`index.html` 第 274 行 `#firstSliceCta` + `ui-preferences.js` 第 592–620 行（〔✨ 帮我找片段〕、`stepLine`「第 {n} 步，共 {total} 步：{name}」、「这一步在你的电脑上完成。」、`eta` / `etaWords`、桌面保存提示「已存进「{folder}」文件夹：{file}」、`cap-face-default` / `cap-face-round`「字体：圆体（幼圆）」/「这台电脑上没有这个字体」）；`auto-slices.js` 的 `rounds()` 合并超过 45 秒的连续活跃段落；`ui-preferences.js` 第 514–515、742–743 行〔听最响的 6 秒〕（`[peak - 2s, peak + 4s]`，不动 IN/OUT 与撤销栈）。
 - **URL 导入确认**（PR #376 `7f5a6519` 对应 #375）：`server/url-import-policy.js` 在桌面版拒绝 `https://`（`NETWORK_DISABLED`）；`server/mcp-tools.js` 第 100–103 行与 `ui-preferences.js` 第 721–724 行（`iu-ask`「助手想从 {host} 下载一个录像到你的电脑，要下载吗？」〔下载〕〔不要〕，`IMPORT_URL_DECLINED`）。
 - **本地听写停顿切分与试听 VAD**（PR #405 `39befc33` 对应 #388、PR #381 `e50110a7` 对应 #380、MontClip-Cindy #111 `663968f2`）：`server/asr-split.js` 在每片 12–20 秒处找 ≥0.2 秒停顿切分，无停顿才 20 秒切并各多读 0.3 秒、接缝 ≤30 ms 合并较完整词，旧文件需 `again:true` 重听；`ui-preferences.js` 第 400–402 行〔试听到下一句说完〕/〔停止试听〕与 `server/sentence-tail.js`（Silero VAD v5.1.2 `POST /api/sentence-tail`）；Cindy #111 在 `node/audition.cjs`、`node/audition-pins.json`、`build.cjs` 为 Windows x64 离线内置该 VAD 与模型。
@@ -311,3 +311,11 @@
 - **Cindy 插件引擎锁与本机差异**（MontClip-Cindy PR #95–#116，`568e8a19`）：`engine-lock.json` 已更新到 `d1e331b0`（与当前 MontClip `main` 一致），版本仍 `0.5.5`。本机 `cindy-brain/_ns/local/montclip/` 读到的 `SOURCE.json` 为 `0.5.5` 较早构建（`plugin: 9308f1d4` / `engine: c8744883`），落后于仓库 `main`（无 #113 引擎 `montclip_*` 重命名、#92 管理员卡片、#111 离线 VAD、#347/#360/#326 审片与后续引擎改动）。
 - **未收进 SKILL 正文的增量及原因**：MontClip #341 / #350（ADR 文档）、#346 / #349 / #359 与 Cindy #104（SOP v4.1 / 执行清单 / PR lint）、#357 / #382 / #385（README 与公开宣传文案）、#372 / #442 / #446 / #345（纯测试与测试目录调整）、#354 / #366 / #371 / #373 / #403 / #348 / #356（内部界面分栏宽度、HTML 转义/CSP 加固、静态流中断与帧上传内部修复）、#340 与 Cindy #94（上轮 skill 同步）。
 - **仍开放 PR（`gh pr list` 核对）**：MontClip 开着 #451（NLE 互换导出 `.otio/.fcpxml/.edl/.srt`）、#452（动态图形 schema）、#455（低密度唱段回退解码）；MontClip-Cindy 无开着的 PR；均不改 `skills/`。
+
+**本轮（2026-12-08 05:00 北京时间）新增证据（MontClip main `b7de39a2`，MontClip-Cindy main `568e8a19`）**：
+- **低密度分片受界回退整段解码与伴奏唱段边界**（PR #455，合并提交 `b7de39a2`，对应 #445；代码提交 `67802c47`..`50b8cb16`）：
+  - `server/asr-split.js` 第 137–176 行：`SPLIT.target` 保持 `20` 秒不变，新增 `FALLBACK = { minCharsPerSec: 1.2, minVoiceSec: 3, maxWholeSec: 60 }`、`wordChars`（剥离中英文标点与空白，保证可选 `CT-Transformer` 标点不改阈值）、`pieceVoiceRates` 与 `needsWholeFallback`（仅对 `<= 60` 秒且已切分 `>= 2` 片的 VAD 段，若任一片或全段在有效语音 `>= 3` 秒时口语密度 `< 1.2` 字/有效语音秒则触发）。阈值按 `#435` 冻结 10 窗 16 点位分布钉定（伴奏漏句分片 `0.296..1.034`、慢唱不漏 `1.422..2.667`、普通说话 `2.432..7.308`）。
+  - `server/asr-local.js` 第 75–93、101–118 行：`speechWords` 与 `createAsr` 仅在 `needsWholeFallback` 命中时重听整段；中段自然停顿闭合（`!flushed && audio.length < VAD.maxSpeechDuration * RATE`）裁去 `VAD.minSilenceDuration`（`0.5` 秒）尾段，文件末尾 `vad.flush()` 不裁尾；在无新增 gap 条件下取 `wordChars(whole.words) > wordChars(merged.words)` 一侧（保留 `#441` 硬切缝单侧字兜底）。
+  - `CLAUDE.md` 第 905–916 行、`docs/docs/transcripts/index.html` 第 53 行、`CHANGELOG.md` 第 10 行：如实记录已知边界「带伴奏的长歌唱段分片后仍可能漏个别字」。
+- **未收进 SKILL 正文的增量及原因**：`test/asr-split.test.js`、`test/asr-split-local.test.js` 为纯确定性单测；MontClip-Cindy `main`（`568e8a19`）本轮无新增提交（`engine-lock.json` 仍钉在 `d1e331b0`，尚未含 #455）。
+- **仍开放 PR（`gh pr list` 核对）**：MontClip 开着 #451（NLE 互换导出 `.otio/.fcpxml/.edl/.srt`）、#452（动态图形 schema）、#456（本任务上一轮同步 PR，本轮追加）；MontClip-Cindy 开着 #119（本任务上一轮同步 PR，本轮追加）；均无其他改 `skills/` 的开放 PR。
