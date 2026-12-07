@@ -51,19 +51,24 @@ async function frameMax(ffmpeg, file, t) {
 /** The peak of the first sound of file from `at` for `dur` seconds, dBFS: −Infinity for digital silence, or for a file
  *  with no sound stream at all; null when it could not be read (MC-14, QQ on #229): ffmpeg failed or ran out of time,
  *  or decoded nothing there — volumedetect says nothing then. A read that failed used to count as silence, so a
- *  source that couldn't be read never showed that the export had lost its sound. */
-async function soundPeak(ffmpeg, file, at = 0, dur = null) { return (await soundRead(ffmpeg, file, at, dur)).db; }
+ *  source that couldn't be read never showed that the export had lost its sound.
+ *  `track`: which audio stream of the source to read — the one the timeline's entry picks (#397, #425): a recording whose
+ *  voice is on track 1 while track 0 is the game (or silent) must be read on track 1, or a lost sound looks like a file
+ *  that never had one. */
+async function soundPeak(ffmpeg, file, at = 0, dur = null, track = 0) { return (await soundRead(ffmpeg, file, at, dur, TIMEOUT_MS, run, track)).db; }
 /** soundPeak's answer, and whether the read ran out of time: {db, timedOut}. timedOut says nothing about the file.
  *  A read stopped for time stays timedOut even when ffmpeg printed a max_volume (QQ on #238): on Linux / macOS it is
  *  stopped with SIGTERM and still prints what it decoded so far, a part of the stretch, maybe only its quiet start.
  *  runner: run, or a stand-in with the same answer (tests). */
-async function soundRead(ffmpeg, file, at = 0, dur = null, timeoutMs = TIMEOUT_MS, runner = run) {
+async function soundRead(ffmpeg, file, at = 0, dur = null, timeoutMs = TIMEOUT_MS, runner = run, track = 0) {
+  const map = "0:a:" + (Number.isInteger(track) && track >= 0 ? track : 0);
   const r = await runner(ffmpeg, ["-hide_banner", "-nostdin", "-nostats", ...(at > 0 ? ["-ss", String(at)] : []), "-i", file,
-    ...(dur > 0 ? ["-t", String(dur)] : []), "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"], "utf8", timeoutMs);
+    ...(dur > 0 ? ["-t", String(dur)] : []), "-map", map, "-af", "volumedetect", "-f", "null", "-"], "utf8", timeoutMs);
   const m = /max_volume:\s*(-?[\d.]+|-inf)\s*dB/.exec(r.stderr);
   if (!m) {
     // no sound stream at all, in older ffmpeg's words and in 8 / 9's ("Failed to set value '0:a:0' for option 'map'")
-    const noSound = /Stream map '0:a:0' matches no streams|does not contain any stream|value '0:a:0' for option 'map'/i.test(r.stderr);
+    const esc = map.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const noSound = new RegExp(`Stream map '${esc}' matches no streams|does not contain any stream|value '${esc}' for option 'map'`, "i").test(r.stderr);
     /* #310: junk bytes that happen to hold a "[mm:ss]" line are read as lrc (a text subtitle format) or only guessed
        at ("detected only with low score ..., misdetection possible"). That is not a container without sound: a real
        silent video names a Video stream here. -Infinity would say "silent in its file too", which keeps the file and
@@ -90,12 +95,14 @@ function cleanPlan(plan) {
     if (p && typeof p.src === "string" && num(p.t) != null && num(p.at) != null) video.push({ t: num(p.t), src: p.src, at: num(p.at) });
   }
   for (const p of (plan && Array.isArray(plan.audio) ? plan.audio : []).slice(0, MAX_POINTS)) {
-    if (p && typeof p.src === "string" && num(p.at) != null && num(p.dur) > 0) audio.push({ src: p.src, at: num(p.at), dur: Math.min(30, num(p.dur)) });
+    const track = p && Number.isInteger(p.audioTrack) && p.audioTrack >= 0 && p.audioTrack < 64 ? p.audioTrack : 0;
+    if (p && typeof p.src === "string" && num(p.at) != null && num(p.dur) > 0) audio.push({ src: p.src, at: num(p.at), dur: Math.min(30, num(p.dur)), audioTrack: track });
   }
   for (const p of (plan && Array.isArray(plan.silent) ? plan.silent : []).slice(0, MAX_POINTS)) {
     // n: the number of a piece with a picture, null for a sound on its own; t: where it starts on the timeline
     if (p && (p.n == null || (Number.isInteger(p.n) && p.n > 0)) && num(p.t) != null && typeof p.src === "string" && num(p.at) != null && num(p.dur) > 0)
-      silent.push({ n: p.n ?? null, t: num(p.t), src: p.src, at: num(p.at), dur: Math.min(30, num(p.dur)) });
+      silent.push({ n: p.n ?? null, t: num(p.t), src: p.src, at: num(p.at), dur: Math.min(30, num(p.dur)),
+        audioTrack: Number.isInteger(p.audioTrack) && p.audioTrack >= 0 && p.audioTrack < 64 ? p.audioTrack : 0 });
   }
   return { video, audio, silent };
 }
@@ -126,8 +133,8 @@ async function check(o) {
     if (silent == null) silent = o.mix ? await soundPeak(o.ffmpeg, o.mix).then((db) => db == null || db < QUIET_DB) : true;
     if (silent) {
       const seen = new Map();
-      for (const p of plan.audio) { const f = o.resolve(p.src); if (f) seen.set(f + "\0" + p.at.toFixed(3), [f, p.at, p.dur]); }
-      const peaks = await pool([...seen.values()], ([f, at, dur]) => soundPeak(o.ffmpeg, f, at, dur));
+      for (const p of plan.audio) { const f = o.resolve(p.src); if (f) seen.set(f + "\0" + p.at.toFixed(3) + "\0a" + p.audioTrack, [f, p.at, p.dur, p.audioTrack]); }
+      const peaks = await pool([...seen.values()], ([f, at, dur, track]) => soundPeak(o.ffmpeg, f, at, dur, track));
       // a source that couldn't be read never counts as silent (MC-14): the export can't be shown to be right
       sound = peaks.some((db) => db == null || db > QUIET_DB);
     }
@@ -135,7 +142,7 @@ async function check(o) {
   const lost = [], quiet = [], unchecked = [];
   const silent = plan.silent || [];
   if (silent.length) {
-    const reads = await pool(silent, (p) => { const f = o.resolve(p.src); return f ? soundRead(o.ffmpeg, f, p.at, p.dur, o.timeoutMs, o.run || run) : { db: null, timedOut: false }; });
+    const reads = await pool(silent, (p) => { const f = o.resolve(p.src); return f ? soundRead(o.ffmpeg, f, p.at, p.dur, o.timeoutMs, o.run || run, p.audioTrack) : { db: null, timedOut: false }; });
     // out of time: not known either way — kept, with a warning; sound there, or its file couldn't be read: lost — never
     // "silent in its file too"
     silent.forEach((p, i) => (reads[i].timedOut ? unchecked : reads[i].db == null || reads[i].db > QUIET_DB ? lost : quiet).push({ n: p.n, t: p.t }));
