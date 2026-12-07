@@ -2327,9 +2327,11 @@ async function handleRequest(req, res) {
               };
               sj.updated = Date.now();
               if (scope) {
+                let doneRev = revision;
+                try { doneRev = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")).revision ?? revision; } catch {}
                 const viewDone = viewSegmentedJob(sj);
                 idempotency.saveExport({
-                  ...scope, digest, status: "done", jobId: sj.id, revision,
+                  ...scope, digest, status: "done", jobId: sj.id, revision: doneRev,
                   segments: stateSegments, receipt: viewDone,
                 });
               }
@@ -2372,8 +2374,10 @@ async function handleRequest(req, res) {
                 ...(decorated.notes ? { notes: decorated.notes } : {}),
                 result: { ...(ended.result || {}), encodedSegments: [0], reusedSegments: [] },
               });
+              let doneRev = revision;
+              try { doneRev = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")).revision ?? revision; } catch {}
               idempotency.saveExport({
-                ...scope, digest, status: "done", jobId: ended.id, revision,
+                ...scope, digest, status: "done", jobId: ended.id, revision: doneRev,
                 segments: seg ? [seg] : [], receipt: doneReceipt,
               });
             } else {
