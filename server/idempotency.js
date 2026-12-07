@@ -85,6 +85,7 @@ function patchRequestDigest(args, { required = false } = {}) {
     hasBaseRevision,
     baseRevision: hasBaseRevision ? baseRevision : null,
     sequenceId: Object.hasOwn(args, "sequenceId") ? args.sequenceId : null,
+    ...(args.batchId != null ? { batchId: args.batchId } : {}),
     force: args.force === true,
     ops: args.ops,
   };

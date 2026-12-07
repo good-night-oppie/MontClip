@@ -37,6 +37,17 @@
   "use strict";
 
   const DEFAULT_TRACKS = EditOps.DEFAULT_TRACKS;
+  const STALE_PLAN_MESSAGES = Object.freeze({
+    "zh-CN": "工程刚刚改过了，请让助手按最新内容重新整理。",
+    en: "The project changed since this plan was made. Ask the assistant to refresh and try again.",
+  });
+  function stalePlanMessage(lang) {
+    return /^en(?:\b|[-_])/i.test(String(lang || "").trim()) ? STALE_PLAN_MESSAGES.en : STALE_PLAN_MESSAGES["zh-CN"];
+  }
+  function stalePlanError(lang) {
+    const msg = stalePlanMessage(lang);
+    return Object.assign(new Error(msg), { status: 409, code: "STALE_PLAN", userMessage: msg, messages: STALE_PLAN_MESSAGES });
+  }
   const randomId = () => Math.random().toString(36).slice(2, 9);
   function checkTransactionForce(request) {
     if (request?.force === true)
@@ -184,6 +195,15 @@
 
 
   function applyPatch(proj, ops, ctx) {
+    if (!proj || typeof proj !== "object") throw Object.assign(new Error("project must be an object"), { status: 400 });
+    const baseRev = !ctx?.transaction && ctx ? (ctx.baseRevision !== undefined ? ctx.baseRevision : ctx.expectedRevision) : undefined;
+    if (baseRev !== undefined && baseRev !== null) {
+      if (!Number.isSafeInteger(baseRev) || baseRev < 0)
+        throw Object.assign(new Error("baseRevision must be a non-negative integer"), { status: 400, code: "INVALID_BASE_REVISION" });
+      if ((proj.revision || 0) !== baseRev) throw stalePlanError(ctx && (ctx.language || ctx.lang));
+    }
+    if (!Array.isArray(ops) || !ops.length) throw Object.assign(new Error("ops must be a non-empty array"), { status: 400 });
+    const backup = ctx?.transaction ? null : JSON.parse(JSON.stringify(proj));
     const uid = ctx?.uid || randomId;
     const savedItems = (ctx && ctx.savedItems) || (() => []);
     const notes = [];
@@ -1311,9 +1331,17 @@
             "addSequence|openSequence|updateSequence|removeSequence|inSequence)");
       }
     } };
-    if (!ctx?.transaction || ops.some(op => op.op === "updateClip" && op.set?.props?.pan !== undefined))
-      EditOps.settleMonoPanReview(proj);
-    applyOps(ops);
+    try {
+      if (!ctx?.transaction || ops.some(op => op.op === "updateClip" && op.set?.props?.pan !== undefined))
+        EditOps.settleMonoPanReview(proj);
+      applyOps(ops);
+    } catch (err) {
+      if (backup) {
+        for (const k of Object.keys(proj)) if (!(k in backup)) delete proj[k];
+        Object.assign(proj, backup);
+      }
+      throw err;
+    }
     return { notes, toSave };
   }
 
@@ -1522,5 +1550,6 @@
   }
 
   return { applyPatch, checkTransactionForce, compactView, checkProject, timelineEdit, PROP_DEFAULTS,
+    STALE_PLAN_MESSAGES, stalePlanMessage, stalePlanError,
     TEXT_ONLY_NOTE, describeScopeLines, describeScopes, describeTrack };
 });

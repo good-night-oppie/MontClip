@@ -26,6 +26,10 @@ function saveProject(file, document, options = {}) {
       throw new Error("CONFLICT: another writer is saving this project");
     }
     if (options.guard) options.guard();
+    if (document && typeof document === "object") {
+      if (typeof options.batchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(options.batchId)) document.lastBatchId = options.batchId;
+      else delete document.lastBatchId;
+    }
     writeDocument(file, document);
   } finally {
     fs.closeSync(fd);

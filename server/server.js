@@ -83,6 +83,7 @@ const ExportCleanup = require("./export-cleanup");
 const { createPreviewStore } = require("./preview-store");
 const ExportCheck = require("./export-check");
 const { createProjects } = require("./projects");
+const ProjectOps = require("./project-ops");
 const { createHistory } = require("./history");
 const { createEmbed, sameSecret, TASK_ID_RE } = require("./embed");
 
@@ -1432,8 +1433,68 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
+  const POST_PATCH_OPS = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
+  const PUT_PATCH_OPS = [
+    ...POST_PATCH_OPS,
+    "addMedia", "updateMedia", "removeMedia", "relinkMedia", "replaceMedia", "setAudioTrack", "setSongs",
+    "setCollection", "removeCollection", "setProject", "setTrack", "removeTrack", "setBus", "removeBus",
+    "setFx", "setFxKeys", "setGrade", "setGradeLayer", "setMask", "removeMask", "setMaskKeys", "setMatte",
+    "setShape", "removeShape", "setParent", "setMotionPath", "setTextPath",
+    "split", "rippleDelete", "closeGap", "lift", "extract", "rippleTrim", "roll", "slip", "slide", "insert", "overwrite", "crossfade",
+    "addComp", "updateComp", "removeComp", "precompose", "inComp", "applyPreset", "addTemplate", "setTemplate",
+    "addSequence", "openSequence", "updateSequence", "removeSequence", "inSequence",
+  ];
+  const evaluateServerPatch = async (current, patchArgs, allowedOps) => {
+    const { evaluatePatch, failure } = require("./patch-transaction");
+    const toProbe = new Set();
+    const walkOps = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const o of list) {
+        if (!o || typeof o !== "object") continue;
+        if ((o.op === "relinkMedia" || o.op === "replaceMedia") && /^\/(media|library)\//.test(String(o.src || ""))) toProbe.add(String(o.src));
+        if (o.op === "addClip" && o.clip && o.clip.mediaId) {
+          const m = (current.media || []).find((x) => x && x.id === o.clip.mediaId);
+          if (m && /^\/(media|library)\//.test(String(m.src || ""))) toProbe.add(String(m.src));
+        }
+        if (Array.isArray(o.ops)) walkOps(o.ops);
+      }
+    };
+    walkOps(patchArgs && patchArgs.ops);
+    const probedBySrc = new Map();
+    await Promise.all([...toProbe].map(async (src) => {
+      const f = resolveSrc(src);
+      probedBySrc.set(src, f ? await probeFile(f) : null);
+    }));
+    const result = evaluatePatch(current, patchArgs, {
+      allowedOps,
+      savedItems: (kind) => readSaved(kind).map((x) => (kind === "presets" ? Templates.normalizePreset(x.data) : Templates.normalizeTemplate(x.data))).filter(Boolean),
+      audioChannels: (m) => {
+        if (!m || !m.src) return null;
+        const p = probedBySrc.get(m.src);
+        if (p && Number.isInteger(p.audioChannels)) return p.audioChannels;
+        return Number.isInteger(m.audioChannels) ? m.audioChannels : null;
+      },
+      mediaInfo: (src) => {
+        if (probedBySrc.has(src)) {
+          const p = probedBySrc.get(src);
+          if (p === null) return null;
+          if (p && p.duration > 0) return p;
+          const known = (current.media || []).find((x) => x && x.src === src);
+          if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
+          return p;
+        }
+        return resolveSrc(src) ? undefined : null;
+      },
+      checkProfile: (id) => { const enc = loadEncodeProfiles(); if (!enc.profiles[id]) throw new Error("Unknown encoding profile: " + id); },
+      deliveryPresets: savedDeliveryPresets(),
+    });
+    if (result.ok && result.toSave.length) {
+      return failure(current, "INVALID_PATCH", "Project patches cannot save library items", null, patchArgs && (patchArgs.language || patchArgs.lang));
+    }
+    return result;
+  };
   if (p === "/api/project/patch" && req.method === "POST") {
-    const { evaluatePatch, needsBaseRevision, failure } = require("./patch-transaction");
+    const { needsBaseRevision, failure } = require("./patch-transaction");
     const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
     try {
       const args = JSON.parse((await readBody(req)).toString("utf8"));
@@ -1493,19 +1554,18 @@ async function handleRequest(req, res) {
         }
       }
       const execute = async () => {
-        const actions = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
-        const result = evaluatePatch(current, args, { allowedOps: actions });
+        const result = await evaluateServerPatch(current, args, POST_PATCH_OPS);
         if (!result.ok) return { status: 409, body: sanitizeHttp(result) };
-        if (result.toSave.length) throw new Error("Project patches cannot save library items");
         let revision = result.currentRevision;
         if (result.changed && !args.dryRun) {
           result.document.revision = ++revision;
-          require("./project-save").saveProject(PROJECT_FILE, result.document, { guard() {
+          require("./project-save").saveProject(PROJECT_FILE, result.document, { batchId: args.batchId || null, guard() {
             const latest = readCurrent();
             if (project !== projects.peekActive() || (latest.revision || 0) !== result.currentRevision)
               throw new Error("CONFLICT: project changed before save");
             history.beforeAgent("Before agent edits");
           } });
+          onFsChange();
         }
         const receipt = sanitizeHttp({
           ok: true,
@@ -1574,70 +1634,130 @@ async function handleRequest(req, res) {
     try {
       const body = await readBody(req);
       const rawData = JSON.parse(body.toString("utf8")); // validate JSON
+      if (!rawData || typeof rawData !== "object" || Array.isArray(rawData)) { sendJSON(res, 400, { error: "project body must be a JSON object" }); return; }
       Idempotency.assertNoForbiddenFields(rawData);
-      const hasPutKey = rawData && typeof rawData === "object" && !Array.isArray(rawData) && Object.hasOwn(rawData, "idempotencyKey") && rawData.idempotencyKey !== undefined;
+      const hasPutKey = Object.hasOwn(rawData, "idempotencyKey") && rawData.idempotencyKey !== undefined;
       if (hasPutKey) Idempotency.validateIdempotencyKey(rawData.idempotencyKey);
       const data = hasPutKey ? (() => { const copy = { ...rawData }; delete copy.idempotencyKey; return copy; })() : rawData;
-      /* Optimistic concurrency: a write whose revision isn't newer than what's
-         on disk was based on a stale read (someone else — the UI or an external
-         tool — saved in between). Reject it instead of clobbering their work.
-         ?force=1 skips the check for deliberate overwrites. */
-      let cur = {};
-      try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\uFEFF"), "")); } catch {}
-      // a save the editor made for another project (it sends the id it loaded) never lands here
-      const meant = req.headers["x-fablecut-project"], open = projects.peekActive();
-      if (meant && open && meant !== open) {
-        sendJSON(res, 409, { code: "PROJECT_CHANGED", error: "another project is open now", revision: cur.revision || 0, project: open });
+      const meant = req.headers["x-fablecut-project"] || url.searchParams.get("projectId") || (typeof data.projectId === "string" ? data.projectId : null);
+      const lang = url.searchParams.get("lang") || data.language || data.lang || req.headers["accept-language"] || "zh-CN";
+      const rawBase = url.searchParams.has("baseRevision") ? url.searchParams.get("baseRevision")
+        : req.headers["x-montclip-base-revision"] !== undefined ? req.headers["x-montclip-base-revision"]
+        : Object.hasOwn(data, "baseRevision") ? data.baseRevision : undefined;
+      let baseRevision = null;
+      if (rawBase !== undefined && rawBase !== null) {
+        const parsed = typeof rawBase === "string" && /^\d+$/.test(rawBase.trim()) ? Number(rawBase.trim()) : rawBase;
+        if (!Number.isSafeInteger(parsed) || parsed < 0) { sendJSON(res, 400, { error: "baseRevision must be a non-negative integer" }); return; }
+        baseRevision = parsed;
+      }
+      // Patch payload ({ops, baseRevision?, batchId?}) routed through shared evaluatePatch transaction gate
+      if (Array.isArray(data.ops) && !Array.isArray(data.clips)) {
+        if (data.batchId != null && (typeof data.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(data.batchId))) {
+          sendJSON(res, 400, { error: "batchId must be 1–128 letters, digits, _, ., : or -" });
+          return;
+        }
+        let cur = { revision: 0, media: [], clips: [] };
+        try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
+        const open = projects.peekActive();
+        if (meant && meant !== "?" && meant !== open) {
+          sendJSON(res, 409, { ok: false, code: "PROJECT_CHANGED", error: "another project is open now", revision: cur.revision || 0, project: open });
+          return;
+        }
+        const patchArgs = {
+          ...data,
+          projectId: meant || open,
+          language: lang,
+          ...(rawBase !== undefined ? { baseRevision: baseRevision !== null ? baseRevision : rawBase } : {}),
+        };
+        const result = await evaluateServerPatch(cur, patchArgs, PUT_PATCH_OPS);
+        if (!result.ok) {
+          if (result.code === "CONFLICT") {
+            sendJSON(res, 409, { ...result, status: 409, code: "STALE_PLAN", error: result.userMessage, message: result.userMessage });
+            return;
+          }
+          const status = result.code === "INVALID_PATCH" || result.code === "INVALID_BASE_REVISION" ? 400 : 409;
+          sendJSON(res, status, { ...result, error: result.message });
+          return;
+        }
+        if (patchArgs.dryRun || !result.changed) {
+          sendJSON(res, 200, { ok: true, revision: result.currentRevision, dryRun: !!patchArgs.dryRun, changes: result.changes, notes: result.notes });
+          return;
+        }
+        result.document.revision = result.currentRevision + 1;
+        projects.saveOpen(result.document, {
+          projectId: meant,
+          expectedRevision: result.currentRevision,
+          baseRevision,
+          language: lang,
+          batchId: data.batchId || null,
+        });
+        onFsChange();
+        sendJSON(res, 200, { ok: true, revision: result.document.revision, changes: result.changes, notes: result.notes });
         return;
       }
-      const putScope = hasPutKey
-        ? { projectId: open || "default", sequenceId: require("../sequences").activeId(cur) || "default", surface: "http:/api/project", idempotencyKey: rawData.idempotencyKey }
+      if (data.batchId != null && (typeof data.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(data.batchId))) {
+        sendJSON(res, 400, { error: "batchId must be 1–128 letters, digits, _, ., : or -" });
+        return;
+      }
+      const doc = { ...data };
+      delete doc.baseRevision;
+      delete doc.projectId;
+      delete doc.batchId;
+      delete doc.lastBatchId;
+      let curDoc = {};
+      try { curDoc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
+      const openProj = projects.peekActive();
+      const putScope = hasPutKey && !data.dryRun
+        ? { projectId: openProj || "default", sequenceId: require("../sequences").activeId(curDoc) || "default", surface: "http:/api/project", idempotencyKey: rawData.idempotencyKey }
         : null;
-      const putDigest = putScope ? Idempotency.sha256Hex(Idempotency.canonicalJSON(data)) : null;
+      const putDigest = putScope ? Idempotency.sha256Hex(Idempotency.canonicalJSON(doc)) : null;
       if (putScope) {
+        if (meant && openProj && meant !== openProj) {
+          sendJSON(res, 409, { code: "PROJECT_CHANGED", error: "another project is open now", revision: curDoc.revision || 0, project: openProj });
+          return;
+        }
         const existingPut = idempotency.get(putScope);
         if (existingPut) {
           if (existingPut.digest !== putDigest) {
-            sendJSON(res, 409, { ok: false, code: "IDEMPOTENCY_CONFLICT", error: "idempotencyKey was already used with a different project document", revision: cur.revision || 0 });
+            sendJSON(res, 409, { ok: false, code: "IDEMPOTENCY_CONFLICT", error: "idempotencyKey was already used with a different project document", revision: curDoc.revision || 0 });
             return;
           }
-          if ((cur.revision || 0) !== existingPut.committedRevision) {
-            sendJSON(res, 409, { ok: false, code: "CONFLICT", error: "project revision advanced past the committed receipt", revision: cur.revision || 0 });
+          if ((curDoc.revision || 0) !== existingPut.committedRevision) {
+            sendJSON(res, 409, { ok: false, code: "CONFLICT", error: "project revision advanced past the committed receipt", revision: curDoc.revision || 0 });
             return;
           }
           sendJSON(res, 200, sanitizeHttp({ ...existingPut.receipt, replayed: true }));
           return;
         }
       }
-      if ((data.revision || 0) <= (cur.revision || 0) && url.searchParams.get("force") !== "1") {
-        sendJSON(res, 409, { code: "STALE_REVISION", error: "stale revision — project changed since it was read", revision: cur.revision || 0 });
-        return;
-      }
-      require("./project-save").saveProject(PROJECT_FILE, data, { guard() {
-        if (meant && projects.peekActive() !== open) throw new Error("another project is open now");
-        if (url.searchParams.get("force") === "1" || !fs.existsSync(PROJECT_FILE)) return;
-        const latest = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
-        if ((latest.revision || 0) >= (data.revision || 0)) throw new Error("stale revision");
-      } });
-      const putReceipt = { ok: true, revision: data.revision, ...(putScope ? { replayed: false } : {}) };
+      projects.saveOpen(doc, {
+        projectId: meant,
+        baseRevision,
+        force: url.searchParams.get("force") === "1",
+        language: lang,
+        batchId: data.batchId || null,
+      });
+      const putReceipt = { ok: true, revision: doc.revision, ...(putScope ? { replayed: false } : {}) };
       if (putScope) {
         idempotency.savePatch({
-          ...putScope, digest: putDigest, hasBaseRevision: true, committedRevision: data.revision || 0, receipt: putReceipt,
+          ...putScope, digest: putDigest, hasBaseRevision: true, committedRevision: doc.revision || 0, receipt: putReceipt,
         });
       }
       sendJSON(res, 200, putReceipt);
     } catch (e) {
       if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY")) {
         sendJSON(res, e.status || 400, sanitizeHttp({ ok: false, code: e.code, error: e.message }));
-        return;
+      } else if (e && e.code === "STALE_PLAN") {
+        sendJSON(res, 409, { ok: false, status: 409, code: "STALE_PLAN", error: e.userMessage, message: e.userMessage, userMessage: e.userMessage, messages: e.messages });
+      } else if (e && (e.code === "PROJECT_CHANGED" || e.code === "PROJECT_MISMATCH")) {
+        sendJSON(res, 409, { code: "PROJECT_CHANGED", error: e.message, revision: e.revision || 0, project: e.project });
+      } else if (e && (e.code === "STALE_REVISION" || e.code === "REVISION_CONFLICT")) {
+        sendJSON(res, 409, { code: "STALE_REVISION", error: e.message, revision: e.revision || 0 });
+      } else if (e && e.code === "WRITER_BUSY") {
+        sendJSON(res, 409, { code: "WRITER_BUSY", error: e.message });
+      } else {
+        sendJSON(res, (e && e.status) || 400, sanitizeHttp({ error: e && e.message ? e.message : String(e) }));
       }
-      const conflicts = {
-        "CONFLICT: another writer is saving this project": "WRITER_BUSY",
-        "stale revision": "STALE_REVISION",
-        "another project is open now": "PROJECT_CHANGED",
-      };
-      if (Object.hasOwn(conflicts, e.message)) sendJSON(res, 409, { code: conflicts[e.message], error: e.message });
-      else sendJSON(res, 400, sanitizeHttp({ error: String(e) }));
     }
     return;
   }
@@ -3140,7 +3260,7 @@ async function handleRequest(req, res) {
           ? { frames: r.frames, cols: r.cols, rows: r.rows, times: r.times, duration: r.duration, cellWidth: r.width, stats: r.stats }
           : { frames: 1, times: [r.time], stats: r.stats };
         meta.source = pathArg ? pathArg : src;
-        const tmp = cache + ".tmp";
+        const tmp = `${cache}.${process.pid}.${crypto.randomUUID()}.tmp`;
         fs.writeFileSync(tmp, r.jpeg);
         fs.renameSync(tmp, cache); // atomic: a half-written jpeg never gets cached
         fs.writeFileSync(cache.replace(/\.jpg$/, ".json"), JSON.stringify(meta));
@@ -3244,12 +3364,11 @@ async function handleRequest(req, res) {
     if (sseClients.size) { broadcast("media-backfill", JSON.stringify({ updates })); sendJSON(res, 200, { via: "editor", editors: sseClients.size }); return; }
     try {
       const cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\uFEFF"), ""));
+      const prevRev = cur.revision || 0;
       const changed = MediaLib.applyBackfill(cur, updates);
       if (changed) {
-        cur.revision = (cur.revision || 0) + 1;
-        const tmp = PROJECT_FILE + ".tmp";
-        fs.writeFileSync(tmp, JSON.stringify(cur, null, 2));
-        fs.renameSync(tmp, PROJECT_FILE);
+        cur.revision = prevRev + 1;
+        projects.saveOpen(cur, { projectId: projects.peekActive(), expectedRevision: prevRev });
         broadcast("change");
       }
       sendJSON(res, 200, { via: "server", changed, revision: cur.revision || 0 });
