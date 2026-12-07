@@ -51,7 +51,7 @@ test("② a template whose clip sits on a track id that is not V<n> / A<n> is re
 });
 
 /* ── a real browser ── */
-const browser = (() => { try { return require("../server/export-jobs").findBrowser(); } catch { return null; } })();
+const browser = require("./find-browser").findBrowser();
 const skip = !browser ? "no Chrome / Edge to run the page in" : typeof WebSocket !== "function" ? "needs Node's WebSocket (Node 22)" : false;
 const PWN = (n) => `"><img src=x data-pwn="${n}" onerror="window.__pwn=(window.__pwn||[]).concat('${n}')"><b data-pwn="${n}">`;
 const hostile = seedProject({
