@@ -443,3 +443,79 @@ test('a quiet counts from about 0.2 s: the 0.1 s minimum is of 100 ms envelope w
   a.equal(p[0].cut, 'quiet', 'a 0.21 s pause is a place to cut');
   a.ok(sec(p[0].keepTo) >= 15 && sec(p[0].keepTo) <= 15.21);
 });
+
+// #435: forced-cut seam word loss — three function-level paths on mergePieces, without loosening quiet-cut or dedup rules.
+test('#435 path 1: forced cut merge with take=false does not keep the seam open to swallow the next different word', () => {
+  // Left's last word 「路」 carries asr-words.js's 0.500 s maxChar tail (19.65-20.15); Right heard 「路」 19.86-20.02
+  // (shorter, so take=false) followed immediately by 「的」 20.02-20.52 inside that 0.500 s tail.
+  const m = mergePieces([
+    { from: 0, to: 20, words: [['林', 19.3, 19.65], ['路', 19.65, 20.15]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['路', 19.86, 20.02], ['的', 20.02, 20.52], ['尽', 20.52, 20.85]], gaps: [] }]);
+  a.equal(texts(m), '林 路 的 尽');
+  a.deepEqual(m.words, [['林', 19.3, 19.65], ['路', 19.65, 20.02], ['的', 20.02, 20.52], ['尽', 20.52, 20.85]]);
+  a.equal(m.seams.forced.merges, 1);
+  ordered(m);
+  // Same/containing text split into two tokens on the right still merges across the open seam as before.
+  const sameSplit = mergePieces([
+    { from: 0, to: 20, words: [['哈', 19.6, 20.1]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['哈', 19.86, 20.02], ['哈', 20.02, 20.3]], gaps: [] }]);
+  a.deepEqual(sameSplit.words, [['哈', 19.6, 20.3]]);
+  a.equal(sameSplit.seams.forced.merges, 2);
+});
+
+test('#435 path 2: forced cut 0.5 s tail overlap does not swallow a later different syllable, while same-syllable merges stay', () => {
+  // Left's 「人」 (0.47 s, clipped at chunk end) overlaps Right's next syllable 「陪」 (0.50 s, starting 0.42 s later) by 0.05 s.
+  let m = seam2([['个', 19.35, 19.73], ['人', 19.73, 20.2]], [['陪', 20.15, 20.65]]);
+  a.deepEqual(m.words, [['个', 19.35, 19.73], ['人', 19.73, 20.15], ['陪', 20.15, 20.65]]);
+  a.equal(m.seams.forced.merges, 0);
+  ordered(m);
+  // Symmetric: Left's 「个」 has a 0.500 s maxChar tail (19.48-19.98) touching into Right's 「人」 (19.90-20.35, 0.42 s later).
+  m = seam2([['个', 19.48, 19.98]], [['人', 19.9, 20.35], ['陪', 20.35, 20.7]]);
+  a.deepEqual(m.words, [['个', 19.48, 19.9], ['人', 19.9, 20.35], ['陪', 20.35, 20.7]]);
+  a.equal(m.seams.forced.merges, 0);
+  ordered(m);
+  // Controls: 0.500 s tail + same character still merges; close-onset (< 0.15 s) or >= 50% short-word overlap competition still merges.
+  a.deepEqual(seam2([['人', 19.65, 20.15]], [['人', 20.1, 20.45]]).words, [['人', 19.65, 20.45]]);
+  a.deepEqual(seam2([['好', 19.9, 20.1]], [['号', 20.02, 20.2]]).words, [['好', 19.9, 20.2]]);
+  a.deepEqual(seam2([['对', 19.6, 20.0]], [['是', 19.9, 20.1]]).words, [['对', 19.6, 20.1]]);
+  // Gap <= 0.03 s still merges only for same/containing text.
+  a.deepEqual(seam2([['好', 19.85, 20.0]], [['好', 20.02, 20.2]]).words, [['好', 19.85, 20.2]]);
+  a.deepEqual(seam2([['好', 19.85, 20.0]], [['吗', 20.02, 20.2]]).words, [['好', 19.85, 20.0], ['吗', 20.02, 20.2]]);
+});
+
+test('#435 path 3: forced cut single-side word in overlap dead zone is kept only when the other side is blank there', () => {
+  // Left heard 「人」 in [20.0, 20.3) while Right cold-started and heard nothing between 19.98 and 20.40.
+  let m = mergePieces([
+    { from: 0, to: 20, words: [['有', 19.3, 19.62], ['个', 19.62, 19.95], ['人', 20.03, 20.28]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['个', 19.86, 19.98], ['陪', 20.4, 20.8]], gaps: [] }]);
+  a.equal(texts(m), '有 个 人 陪');
+  a.deepEqual(m.words, [['有', 19.3, 19.62], ['个', 19.62, 19.98], ['人', 20.03, 20.28], ['陪', 20.4, 20.8]]);
+  ordered(m);
+  // Right heard 「的」 in [19.7, 19.85) while Left tailed off at 19.68 and heard nothing after it.
+  m = mergePieces([
+    { from: 0, to: 20, words: [['林', 19.0, 19.35], ['路', 19.35, 19.68]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['的', 19.76, 20.08], ['尽', 20.08, 20.4]], gaps: [] }]);
+  a.equal(texts(m), '林 路 的 尽');
+  a.deepEqual(m.words, [['林', 19.0, 19.35], ['路', 19.35, 19.68], ['的', 19.76, 20.08], ['尽', 20.08, 20.4]]);
+  ordered(m);
+  // Both sides only caught the word inside their dead zones (Left >= 20.0, Right < 19.85): kept once, never twice.
+  m = mergePieces([
+    { from: 0, to: 20, words: [['个', 19.5, 19.75], ['人', 20.02, 20.24]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['人', 19.82, 20.22], ['陪', 20.35, 20.7]], gaps: [] }]);
+  a.equal(texts(m), '个 人 陪');
+  ordered(m);
+  // Controls: non-empty opposite side (overlapping word or gap <= eps same/containing text) still drops the dead-zone copy.
+  m = mergePieces([
+    { from: 0, to: 20, words: [['个', 19.6, 19.9], ['尾', 20.05, 20.25]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['为', 20.06, 20.3], ['吧', 20.3, 20.6]], gaps: [] }]);
+  a.equal(texts(m), '个 为 吧');
+  m = mergePieces([
+    { from: 0, to: 20, words: [['天', 19.4, 19.7]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['天', 19.72, 19.82], ['气', 20.1, 20.3]], gaps: [] }]);
+  a.equal(texts(m), '天 气');
+  // Quiet cut (overlap: 0) never merges and still clips Left at p.to.
+  m = mergePieces([
+    { from: 0, to: 20, words: [['好', 19.8, 20.0], ['孤', 20.05, 20.25]], gaps: [] },
+    { from: 20, to: 40, overlap: 0, words: [['好', 20.0, 20.2]], gaps: [] }]);
+  a.equal(texts(m), '好 好');
+});

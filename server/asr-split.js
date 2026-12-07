@@ -146,11 +146,18 @@ function mergePieces(parts, opts = {}) {
   const seams = emptySeams();
   // lengths to the ms, so two words as long as each other tie the same way every time
   const len = (w) => r3(w[2] - w[1]), chars = (w) => Array.from(String(w[0])).length;
-  const same = (p, w, shared) => {
+  const like = (a, b) => a !== "" && b !== "" && (a.includes(b) || b.includes(a));
+  const hit = (u, w) => Math.min(u[2], w[2]) - Math.max(u[1], w[1]) > 0 ||
+    (Math.max(u[1] - w[2], w[1] - u[2]) <= o.eps && like(String(u[0]), String(w[0])));
+  const same = (p, w, shared, again = false) => {
     if (!shared) return false;   // after a cut in a quiet no sound was decoded twice: every word is its own
-    if (Math.min(p[2], w[2]) - Math.max(p[1], w[1]) > 0) return true;   // their times overlap
-    const a = String(p[0]), b = String(w[0]);
-    return w[1] - p[2] <= o.eps && a !== "" && b !== "" && (a.includes(b) || b.includes(a));
+    const a = String(p[0]), b = String(w[0]), text = like(a, b);
+    if (again && !text) return false;   // #435: after one merge, a 0.5 s maxChar tail must not swallow the next different word
+    const ov = Math.min(p[2], w[2]) - Math.max(p[1], w[1]);
+    // #435: asr-words.js pads a trailing word's end up to +0.5 s (two syllables); two different texts whose starts are
+    // past `seam` apart and overlap by less than half the shorter word are consecutive syllables, not one sound
+    if (ov > 0) return text || r3(Math.abs(w[1] - p[1])) <= o.seam || r3(ov) >= 0.5 * Math.min(len(p), len(w));
+    return w[1] - p[2] <= o.eps && text;
   };
   // The text a merged word keeps (QQ and Cindy on PR #405), in this order:
   //   1. when one text contains the other (「真的」 and 「的」), the one that contains it;
@@ -171,10 +178,28 @@ function mergePieces(parts, opts = {}) {
     return len(w) > len(p);
   };
   const fit = (k) => { if (k > 0 && words[k - 1][2] > words[k][1]) words[k - 1][2] = Math.max(words[k - 1][1], words[k][1]); };
-  parts.forEach((p, k) => {
-    const first = k === 0, forced = !first && p.overlap > 0;
-    const lo = forced ? p.from - o.seam : -Infinity, hi = k === parts.length - 1 ? Infinity : p.to;
+  parts.forEach((p, idx) => {
+    const first = idx === 0, forced = !first && p.overlap > 0;
+    const lo = forced ? p.from - o.seam : -Infinity, hi = idx === parts.length - 1 ? Infinity : p.to;
     const own = (p.words || []).filter((w) => w[1] >= lo && w[1] < hi).map((w) => w.slice());
+    const fromLeft = new Set();
+    if (forced) {
+      // #435: keep a word heard only in the forced-cut dead zones ([prev.to, prev.to + overlap) on the left,
+      // [from - overlap, from - seam) on the right) only when the other side is completely blank over its span + eps
+      const prevPart = parts[idx - 1], prevKept = (prevPart.words || []).filter((u) => u[1] < prevPart.to);
+      const leftTail = (prevPart.words || [])
+        .filter((w) => w[1] >= prevPart.to && w[1] < Math.min(hi, prevPart.to + p.overlap) && !own.some((u) => hit(u, w)))
+        .map((w) => { const c = w.slice(); fromLeft.add(c); return c; });
+      const lastStart = words.length ? words[words.length - 1][1] : -Infinity;
+      const rightHead = (p.words || [])
+        .filter((w) => w[1] >= p.from - p.overlap && w[1] < lo && w[1] > lastStart &&
+          !words.some((u) => hit(u, w)) && !prevKept.some((u) => hit(u, w)) && !own.some((u) => hit(u, w)) && !leftTail.some((u) => hit(u, w)))
+        .map((w) => w.slice());
+      if (leftTail.length || rightHead.length) {
+        own.push(...rightHead, ...leftTail);
+        own.sort((a, b) => a[1] - b[1]);
+      }
+    }
     if (!first && !forced) for (const w of own) if (w[1] < p.from) { w[1] = p.from; w[2] = Math.max(w[2], p.from); }
     let seam = !first;   // still at the seam: the last word is the earlier piece's
     const before = words.length, lastChars = before ? chars(words[before - 1]) : 0;
@@ -183,7 +208,7 @@ function mergePieces(parts, opts = {}) {
     for (const w of own) {
       if (!seam || !words.length) { words.push(w); fit(words.length - 1); seam = false; continue; }
       const k = words.length - 1, prev = cmp || (cmp = words[k].slice());
-      if (same(prev, w, forced)) {   // one sound: one word over both times, with the text wins() picks
+      if (!fromLeft.has(w) && same(prev, w, forced, merged > 0)) {   // one sound: one word over both times, with the text wins() picks
         const after = k < 1 || w[1] > words[k - 1][1];   // w may not start before the word ahead
         const take = after && wins(prev, w);
         words[k] = [take ? w[0] : words[k][0], after ? Math.min(words[k][1], w[1]) : words[k][1], Math.max(words[k][2], w[2])];
@@ -191,7 +216,7 @@ function mergePieces(parts, opts = {}) {
         if (take) seam = false;
         continue;
       }
-      if (w[1] <= prev[1]) continue;
+      if (w[1] <= prev[1] || w[1] <= words[k][1]) continue;
       words.push(w); fit(words.length - 1); seam = false;
     }
     if (!first) {
