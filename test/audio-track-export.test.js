@@ -130,8 +130,92 @@ test('导出混音不再写死 track=0，波形/预览抽音与导出读同一�
   const fn = app.slice(app.indexOf('async function exportAudioSource('), app.indexOf('async function renderAudioMix('));
   a.ok(fn.length > 200, 'exportAudioSource found');
   a.doesNotMatch(fn, /track=0/, 'the export mix never asks for track 0 by name');
-  a.match(fn, /audioTrackOf\(m\)/, 'the export mix names the entry\'s track');
+  a.match(fn, /const track = pickedTrack\(m\);/, 'the export mix names the entry\'s track through the one helper');
   const buf = app.slice(app.indexOf('function getAudioBuffer('), app.indexOf('function shiftAudioBuffer('));
-  a.match(buf, /track = MediaLib\.audioTrackOf\(m\);/, 'the decoded sound is the picked track (waveform, preview extraction, export)');
-  a.doesNotMatch(buf, /analysis \? MediaLib\.audioTrackOf\(m\) : 0/, 'no reader falls back to track 0 for the exported sound');
+  a.match(buf, /track = pickedTrack\(m\);/, 'the decoded sound is the picked track (waveform, preview extraction, export)');
+  a.match(buf, /track = pickedTrack\(m\)/, 'the preview\'s decode names the same track as the export');
+});
+
+/* ── #425 评审的三条 ── */
+
+test('预览与导出用同一条轨：两边都从 pickedTrack(m) 取名，谁也回不到固定的第 0 路', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app/app.js'), 'utf8');
+  a.match(app, /function pickedTrack\(m\) \{ return MediaLib\.audioTrackOf\(m\); \}/, 'one helper names the track for every reader');
+  const buf = app.slice(app.indexOf('function getAudioBuffer('), app.indexOf('function shiftAudioBuffer('));
+  a.match(buf, /track = pickedTrack\(m\);/, 'the preview\'s decoder (waveform, scrub, source) uses it');
+  const ex = app.slice(app.indexOf('async function exportAudioSource('), app.indexOf('async function renderAudioMix('));
+  a.match(ex, /const track = pickedTrack\(m\);/, 'the export mix uses it');
+  a.match(ex, /&track=\$\{track\}`/, 'and names it in the window it fetches');
+});
+
+test('波形按轨缓存：换轨之后不再画出旧轨的波形', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app/app.js'), 'utf8');
+  a.match(app, /function waveKey\(m\) \{ const t = pickedTrack\(m\); return t \? `\$\{m\.id\}#a\$\{t\}` : m\.id; \}/,
+    'peaks are kept per file and track');
+  const wave = app.slice(app.indexOf('function ensureWave('), app.indexOf('function wavePeaksFor('));
+  a.match(wave, /const key = waveKey\(m\)/, 'ensureWave writes under that key');
+  a.doesNotMatch(wave, /wavePeaks\.get\(m\.id\)|wavePeaks\.set\(m\.id/, 'never under the bare media id');
+  a.match(app, /function wavePeaksFor\(c\) \{\n  const m = getMedia\(c\.mediaId\);\n  if \(!m\) return null;\n  const w = runtime\.wavePeaks\.get\(waveKey\(m\)\);/,
+    'drawing reads the same key');
+  const set = app.slice(app.indexOf('function setAudioTrack('), app.indexOf('function setAudioTrack(') + 2000);
+  a.match(set, /ensureWave\(m\)/, 'picking a track reads its waveform, it does not keep the old one');
+});
+
+test('MCP: the stems an insert makes follow the picked track\'s channel count, not track 0\'s', { skip }, async (t) => {
+  // track 0 is stereo, track 1 is mono: picking track 1 must make one audio clip, not two
+  const dir = makeDataDir(t, seedProject({ media: [{ id: 'm_r', name: '双声道.mp4', kind: 'video', src: '/media/双声道.mp4', duration: 4,
+    audioChannels: 2, audioTracks: [{ channels: 2, title: 'Game' }, { channels: 1, title: 'Mic' }] }], clips: [] }));
+  fs.mkdirSync(path.join(dir, 'media'), { recursive: true });
+  const file = path.join(dir, 'media', '双声道.mp4');
+  const r = spawnSync(ffmpeg(), ['-v', 'error', '-y',
+    '-f', 'lavfi', '-i', `color=c=gray:s=64x36:r=5:d=4`,
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4,pan=stereo|c0=c0|c1=c0',
+    '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=4,pan=mono|c0=c0',
+    '-map', '0:v', '-map', '1:a', '-map', '2:a', '-c:v', 'mpeg4', '-c:a', 'aac', file]);
+  a.equal(r.status, 0, String(r.stderr));
+  const { startMcp, readProject } = require('./helpers');
+  const mcp = startMcp(t, dir, { MONTCLIP_NO_AUTOSTART: '1' });
+  await mcp.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  const stems = async (pick) => {
+    const doc = readProject(dir);
+    doc.media[0].audioTrack = pick; doc.clips = []; doc.revision = (doc.revision || 1) + 1;
+    writeProject(dir, doc);
+    const got = await mcp.callTool('montclip_patch_project', { ops: [{ op: 'insert', mediaId: 'm_r', at: 0, duration: 2 }] });
+    a.equal(got.isError, false, got.text);
+    return readProject(dir).clips.filter((c) => c.kind === 'audio').length;
+  };
+  a.equal(await stems(0), 2, 'track 0 is stereo: two stems');
+  a.equal(await stems(1), 1, 'track 1 is mono: one stem');
+});
+
+/* ── #425 评审（QQ 终审）：导出的自检也要读选定轨 ── */
+test('导出自检读的是选定轨：0 号静音、1 号有声时，静音的成片要被判成丢了声音', { skip }, async (t) => {
+  const dir = tmp(t);
+  const file = path.join(dir, 'two-tracks.mp4');
+  const r = spawnSync(ffmpeg(), ['-v', 'error', '-y',
+    '-f', 'lavfi', '-i', 'color=c=gray:s=64x36:r=5:d=4',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=4',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4',
+    '-map', '0:v', '-map', '1:a', '-map', '2:a', '-c:v', 'mpeg4', '-c:a', 'aac', file]);
+  a.equal(r.status, 0, String(r.stderr));
+  const EC = require('../server/export-check');
+  const run1 = (pick, extra = {}) => EC.check({
+    ffmpeg: ffmpeg(), file, plan: EC.cleanPlan({ audio: [{ src: '/media/two-tracks.mp4', at: 0, dur: 2, audioTrack: pick }], ...extra }),
+    resolve: () => file, silent: true, mix: null,
+  });
+  const on1 = await run1(1);
+  a.equal(on1.sound, true, 'track 1 has a tone: a silent export lost it — the check must not call the source silent');
+  a.equal(on1.ok, false);
+  const on0 = await run1(0);
+  a.equal(on0.sound, false, 'track 0 is silent in the file too (analysed per track, no downmix): nothing was lost');
+  // the same for a piece: 第 1 段 is silent in the mix, and its file's picked track has sound
+  const piece = (pick) => EC.check({ ffmpeg: ffmpeg(), file,
+    plan: EC.cleanPlan({ silent: [{ n: 1, t: 3, src: '/media/two-tracks.mp4', at: 0, dur: 2, audioTrack: pick }] }),
+    resolve: () => file, silent: false, mix: null });
+  const lost1 = await piece(1);
+  a.deepEqual(lost1.lost, [{ n: 1, t: 3 }], 'the mix lost the sound of 第 1 段 (its track 1 is not silent)');
+  a.equal(lost1.ok, false);
+  const at0 = await piece(0);
+  a.deepEqual(at0.lost, [], 'track 0 of that file is silent: 第 1 段 is silent in its own file too, a warning at most');
+  a.deepEqual(at0.quiet, [{ n: 1, t: 3 }]);
 });
