@@ -216,7 +216,7 @@ test("montclip_repair_media: a job at once; the same call again is the same job;
   a.equal(neu.derivedFrom, old.id);
   a.match(neu.src, /\.mp4$/);
   a.ok(fs.existsSync(path.join(data, "media", decodeURIComponent(old.src.slice(7)))), "the original file is still there");
-  const ins = await mcp.callTool("montclip_patch_project", { ops: [{ op: "insert", mediaId: neu.id, at: 0 }] });
+  const ins = await mcp.patchProject({ ops: [{ op: "insert", mediaId: neu.id, at: 0 }] });
   a.equal(ins.isError, false, ins.text);
 });
 

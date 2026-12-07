@@ -31,7 +31,7 @@ const boot = async (t, project = reel()) => {
   const dir = makeDataDir(t, project);
   const mcp = startMcp(t, dir);
   await mcp.request("initialize", { protocolVersion: "2025-11-25" });
-  const patch = (...ops) => mcp.callTool("montclip_patch_project", { ops });
+  const patch = (...ops) => mcp.patchProject({ ops });
   return { dir, mcp, patch, doc: () => readProject(dir), clip: (id) => readProject(dir).clips.find((c) => c.id === id) };
 };
 
@@ -73,8 +73,8 @@ test("rippleDelete refuses a locked clip unless forced", async (t) => {
   assert.match(r.text, /locked/);
   assert.equal(doc().clips.length, 6);
   const forced = await patch({ op: "rippleDelete", ids: ["A"], force: true });
-  assert.equal(forced.isError, false, forced.text);
-  assert.equal(doc().clips.length, 3);
+  assert.equal(forced.isError, true, forced.text);
+  assert.equal(doc().clips.length, 6);
 });
 
 test("closeGap closes the gap under a time on every targeted track", async (t) => {

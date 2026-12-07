@@ -259,6 +259,11 @@ function startMcp(t, dataDir, env = {}) {
     },
     /* Convenience: call a tool and return its text payload. `content` is the
        full block list for tools that answer with more than text (images). */
+    // Plan against the revision observed by this test client. Tests of missing
+    // or stale baselines use the raw callTool method directly.
+    patchProject(args) {
+      return api.callTool("montclip_patch_project", { baseRevision: readProject(dataDir).revision ?? 0, ...args });
+    },
     async callTool(name, args = {}) {
       const res = await api.request("tools/call", { name, arguments: args });
       assert.ok(res.result, `tools/call ${name} returned no result: ${JSON.stringify(res)}`);
