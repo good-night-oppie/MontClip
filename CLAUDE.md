@@ -601,7 +601,7 @@ These are quick looks. For real grading use `props.grade` (see "Color" below).
 | `bgColor` `bgOpacity` | "#000", 0 | rounded pill behind each line |
 | `textAnim` | "none" | typewriter · word-pop · word-slide · karaoke · **highlight** (every word shown; the one being said in `highlightColor`) · **letter-pop** (per-character entrance; Arabic/Indic auto-fallback to per-word clusters so joined letters shape correctly) · **wave** (looping per-character ride; same shaping fallback) · **bounce** (looping per-word hop) · **shake** (looping jitter) · **clip-reveal** (wipe-mask sweep, per line) · **zoom-in** (scale + opacity settle) · **font-cut** (rhythmically swaps typeface, then settles — see `fontCutSet`) · **rise-mask** (line rises from behind its baseline, lower-third reveal) |
 | `wordRate` | 0.15 | seconds per word (typewriter: /4, letter-pop: /3 per character); also staggers `clip-reveal`/`zoom-in`/`rise-mask` per line |
-| `wordTimes` | — | `[[start, end], …]`, one pair per word (seconds from the clip's start): word-pop, word-slide, karaoke and highlight follow these instead of `wordRate` — a caption timed to speech. If the text is edited to another number of words they are spread over the clip. See "Captions" |
+| `wordTimes` · `words` | — | `wordTimes`: `[[start, end], …]`, one pair per word/token (seconds from the clip's start); `words`: `[{w, s, e}, …]` keeping exact CJK/Emoji/English token boundaries. `word-pop`, `word-slide`, `karaoke` and `highlight` follow these on complete Unicode codepoint/grapheme boundaries in `drawFrame(t)`. Editing `props.text` without supplying matching `words` clears stale `words` and `wordTimes` automatically and degrades speech-timed caption `textAnim` to `"none"`. See "Captions" |
 | `highlightColor` | "#ffd166" | the colour of the word being said in `highlight` |
 | `caption` · `captionStyle` | — | set on caption clips (see "Captions"): how they are found, replaced and exported |
 | `textPath` | — | set the title along a path: one shape item (`path`, `line`, `ellipse`, `rect`, `polygon`, `star`) whose outline is the baseline; more lines follow on parallel curves below it. See "Motion paths, motion blur and text on a path" |
@@ -986,10 +986,17 @@ any title.
 
 A new caption starts at a pause of 0.6 s or more, after a sentence, after a comma
 once it has three words, or when it would run too long (lines, words or seconds).
-Lines are as long as fit the canvas at the style's size: sizes follow the
-canvas's shorter side, so a 9:16 reel gets narrower captions than a 16:9 video.
-Each caption stays about a quarter of a second after its last word, never into
-the next one, and starts and ends on whole frames.
+Lines are broken by weighted CJK/ASCII/Emoji display width (`maxWeightedWidth`,
+default `18.0`: CJK Hanzi, fullwidth punctuation/symbols and Emoji count as `1.0`,
+ASCII letters, digits, spaces and punctuation count as `0.5`): ① sentence/clause
+punctuation and speech pauses break first; ② lines exceeding `18.0` back off to
+the nearest word or whitespace boundary without splitting English words or numbers;
+③ extreme unbroken single tokens wrap on full Unicode codepoint/grapheme boundaries
+without splitting UTF-16 surrogate pairs. Each caption stays about a quarter of a
+second after its last word, never into the next one, and starts and ends on whole
+frames. Editing a caption's text without providing matching `words` clears stale
+`words` / `wordTimes` anchors and degrades speech-driven caption animation to whole-cue
+display over `[start, start + duration]`.
 
 They go on the video lane captions are already on; otherwise on the top video
 lane when nothing is there while they run, else on a new lane above it. Making
@@ -1011,7 +1018,8 @@ colour sits under **Animation**, and a note says its words follow the speech.
 - `{}` or `{style:"highlight"}` makes captions from every clip with sound
   (transcribing what has no transcript yet, as `montclip_transcribe` does), and
   answers with where they went and the first few. `clipIds`, `from` / `to` limit
-  it; `lines`, `words` and `size` (a scale on the style's size) adjust it;
+  it; `lines`, `words`, `maxWeightedWidth` (default `18.0`, finite positive number)
+  and `size` (a scale on the style's size) adjust it;
   `track` picks the lane; `replace:false` keeps the captions already there.
 - `{export:"srt"}` or `{export:"vtt"}` writes the captions that show (not disabled,
   not on a disabled track) to `exports/<project name>.srt` or `.vtt`, adding a number
