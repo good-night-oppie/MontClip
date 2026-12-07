@@ -39,7 +39,7 @@ const CODE = [
 
 const EXPORTS = [
   "sourceEditTracks", "placeSourceWindowClips", "punchTrackRange", "insertSourceAtPlayhead",
-  "replaceSourceAtPlayhead", "deleteSelected", "rippleDeleteSelected", "closeGapAtPlayhead",
+  "replaceSourceAtPlayhead", "deleteSelected", "rippleDeleteSelected", "duplicateSelectedToOverlay", "closeGapAtPlayhead",
   "splitAtPlayhead", "relinkClips", "toggleClipsDisabled", "toggleClipsLocked",
   "toggleLinkSelected", "linkRefusal", "isGroupLocked", "isEditTarget", "clipRenders",
   "rippleTrim", "rollEdit", "slipClip", "slideClip", "liftExtract", "adjacentClip",
@@ -52,19 +52,35 @@ const DEFAULT_TRACKS = ["V3", "V2", "V1", "A1", "A2", "A3"];
    `locked` and `untargeted` switch lanes off, lock them, or drop them from
    edit targeting. `selected` seeds the selection. */
 function world({
-  trackIds = DEFAULT_TRACKS, disabled = [], locked = [], untargeted = [],
+  trackIds = DEFAULT_TRACKS, disabled = [], locked = [], hidden = [], untargeted = [],
   clips = [], selected = [], time = 0, media = [{ id: "m1", kind: "video", duration: 60 }],
   inPoint = null, outPoint = null,
 } = {}) {
   const project = { clips, media, inPoint, outPoint };
   const TRACKS = trackIds.map((id) => ({ id, kind: id[0] === "A" ? "audio" : "video" }));
   const state = {
-    disabledTracks: new Set(disabled), lockedTracks: new Set(locked),
+    disabledTracks: new Set(disabled), lockedTracks: new Set(locked), hiddenTracks: new Set(hidden),
     untargetedTracks: new Set(untargeted),
     selIds: new Set(selected), time, playing: false, dirtyTimeline: false,
     source: { mediaId: null, fromClipId: null, playing: false },
   };
   const calls = { toast: [], applyWindow: 0, undo: 0 };
+  const undoStack = [], redoStack = [];
+  const snapNow = () => JSON.stringify({
+    clips: project.clips,
+    markers: project.markers || [],
+    comps: project.comps || [],
+    tracks: TRACKS.map((t) => ({ id: t.id, kind: t.kind })),
+  });
+  const applySnap = (json) => {
+    const s = JSON.parse(json);
+    project.clips = s.clips;
+    if (s.tracks) {
+      TRACKS.length = 0;
+      for (const tr of s.tracks) TRACKS.push({ id: tr.id, kind: tr.kind });
+      project.tracks = s.tracks.map((tr) => ({ id: tr.id, kind: tr.kind }));
+    }
+  };
   let n = 0;
   let sourceWindow = () => null;
   const env = {
@@ -88,8 +104,8 @@ function world({
     ensureWave() {}, reconcileAudioChannels() {}, pause() {}, pauseSource() {},
     ensurePlayheadVisible() {}, toastSourceWindowMissing() {},
     defaultPanForChannel: MontClipEdit.defaultPanForChannel,
-    MontClipEdit, shiftKF: MontClipEdit.shiftKF, undoSnapshot: () => null,
-    pushUndo: () => { calls.undo++; },
+    MontClipEdit, shiftKF: MontClipEdit.shiftKF, undoSnapshot: snapNow,
+    pushUndo: (snap) => { calls.undo++; undoStack.push(snap || snapNow()); redoStack.length = 0; },
     toast: (msg) => { calls.toast.push(msg); },
     applySourceWindowToClip: () => { calls.applyWindow++; },
     sourceInsertWindow: () => sourceWindow(),
@@ -98,7 +114,9 @@ function world({
   const fns = new Function(...names, `${CODE}\nreturn { ${EXPORTS.join(", ")} };`)(
     ...names.map((k) => env[k]));
   return {
-    ...fns, project, state, calls,
+    ...fns, project, TRACKS, state, calls,
+    undo() { if (!undoStack.length) return; const s = undoStack.pop(); redoStack.push(snapNow()); applySnap(s); },
+    redo() { if (!redoStack.length) return; const s = redoStack.pop(); undoStack.push(snapNow()); applySnap(s); },
     setWindow: (fn) => { sourceWindow = fn; },
     byId: (id) => project.clips.find((c) => c.id === id),
   };

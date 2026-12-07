@@ -57,6 +57,7 @@ const FRAMES_DIR = path.join(ANALYSIS_DIR, "frames");
 /* Proxies (light copies of heavy footage the editor plays while editing).
    A regenerable cache too, so also inside analysis/. */
 const PROXIES_DIR = path.join(ANALYSIS_DIR, "proxies");
+const IDEMPOTENCY_FILE = path.join(ANALYSIS_DIR, "idempotency-ledger.json");
 const PROJECT_FILE = path.join(DATA_DIR, "project.json");
 const LIBRARY_SUBDIRS = ["sfx", "elements", "svg", "fonts", "presets", "templates"];
 
@@ -147,8 +148,216 @@ function writeSaved(kind, id, data) {
   return file;
 }
 
+/* Async streaming SHA-256 for media import/relink tool surfaces (never called inside patch gates).
+ * Bounded 256-entry LRU cache keyed by:
+ *   (fs.realpath, st.size, st.mtimeNs, st.ctimeNs, sha256(first 4 KiB + last 4 KiB))
+ * Boundary behavior:
+ *   - Uses BigInt nanosecond timestamps (mtimeNs + ctimeNs) plus 4 KiB head/tail content sampling so even
+ *     coarse-mtime filesystems or same-second, same-byte-length in-place overwrites invalidate stale entries
+ *     whenever header/trailer bytes or metadata timestamps change.
+ *   - Files <= 8 KiB are hashed directly from the single sample read with zero extra stream open.
+ *   - Files > 8 KiB stream in 64 KiB chunks via fs.createReadStream so multi-GB recordings keep O(1) heap
+ *     and never block the Node event loop. */
+const HASH_CACHE_MAX = 256;
+const HASH_SAMPLE_BYTES = 4096;
+const hashFileCache = new Map();
+
+async function readExactRange(fh, buf, offset, length, position) {
+  let done = 0;
+  while (done < length) {
+    const { bytesRead } = await fh.read(buf, offset + done, length - done, position + done);
+    if (!bytesRead) break;
+    done += bytesRead;
+  }
+  return done;
+}
+
+async function hashFile(file) {
+  const real = await fs.promises.realpath(file);
+  const st = await fs.promises.stat(real, { bigint: true });
+  if (!st.isFile()) throw new Error("hashFile requires a regular file");
+  const sizeNum = Number(st.size);
+  let sampleHex = "";
+  let directDigest = null;
+  const fh = await fs.promises.open(real, "r");
+  try {
+    if (sizeNum <= HASH_SAMPLE_BYTES * 2) {
+      const all = Buffer.allocUnsafe(sizeNum);
+      const n = sizeNum > 0 ? await readExactRange(fh, all, 0, sizeNum, 0) : 0;
+      const slice = n === sizeNum ? all : all.subarray(0, n);
+      directDigest = crypto.createHash("sha256").update(slice).digest("hex");
+      sampleHex = directDigest.slice(0, 32);
+    } else {
+      const sampleBuf = Buffer.allocUnsafe(HASH_SAMPLE_BYTES * 2);
+      const nHead = await readExactRange(fh, sampleBuf, 0, HASH_SAMPLE_BYTES, 0);
+      const nTail = await readExactRange(fh, sampleBuf, HASH_SAMPLE_BYTES, HASH_SAMPLE_BYTES, sizeNum - HASH_SAMPLE_BYTES);
+      sampleHex = crypto.createHash("sha256")
+        .update(sampleBuf.subarray(0, nHead))
+        .update(sampleBuf.subarray(HASH_SAMPLE_BYTES, HASH_SAMPLE_BYTES + nTail))
+        .digest("hex")
+        .slice(0, 32);
+    }
+  } finally {
+    await fh.close();
+  }
+  const cacheKey = `${real}\0${st.size.toString()}\0${st.mtimeNs.toString()}\0${st.ctimeNs.toString()}\0${sampleHex}`;
+  if (hashFileCache.has(cacheKey)) {
+    const cached = hashFileCache.get(cacheKey);
+    hashFileCache.delete(cacheKey);
+    hashFileCache.set(cacheKey, cached);
+    return cached;
+  }
+  const digest = directDigest !== null ? directDigest : await new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const rs = fs.createReadStream(real, { highWaterMark: 65536 });
+    rs.on("data", (chunk) => hash.update(chunk));
+    rs.on("error", reject);
+    rs.on("end", () => resolve(hash.digest("hex")));
+  });
+  if (hashFileCache.size >= HASH_CACHE_MAX) {
+    const oldest = hashFileCache.keys().next().value;
+    if (oldest !== undefined) hashFileCache.delete(oldest);
+  }
+  hashFileCache.set(cacheKey, digest);
+  return digest;
+}
+
+function normCase(p) {
+  return process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+}
+
+function isStrictlyInside(rootDir, targetPath) {
+  const rel = path.relative(normCase(rootDir), normCase(targetPath));
+  return Boolean(rel) && rel !== "." && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+/** Synchronous lexical + lstat + realpath check that `relPath` stays strictly inside `rootDir`
+ *  with no symlink or Windows directory junction anywhere along `rootDir` or its descendants. */
+function resolveSafeUnderRoot(rootDir, relPath, { dataDir } = {}) {
+  if (typeof relPath !== "string" || !relPath || relPath.includes("\0")) return null;
+  const normRel = relPath.replace(/\\/g, "/");
+  if (normRel.startsWith("/") || /^[A-Za-z]:/.test(normRel)) return null;
+  const parts = normRel.split("/").filter(Boolean);
+  if (!parts.length || parts.some((seg) => seg === "." || seg === "..")) return null;
+  const rootResolved = path.resolve(rootDir);
+  const candidate = path.resolve(rootResolved, ...parts);
+  if (!isStrictlyInside(rootResolved, candidate)) return null;
+  try {
+    if (fs.lstatSync(rootResolved).isSymbolicLink()) return null;
+    const realRoot = fs.realpathSync(rootResolved);
+    if (dataDir) {
+      const realData = fs.realpathSync(path.resolve(dataDir));
+      if (normCase(realRoot) !== normCase(realData) && !isStrictlyInside(realData, realRoot)) return null;
+    }
+    let cur = rootResolved;
+    for (const seg of parts) {
+      cur = path.join(cur, seg);
+      if (fs.lstatSync(cur).isSymbolicLink()) return null;
+    }
+    const realFile = fs.realpathSync(candidate);
+    if (!isStrictlyInside(realRoot, realFile)) return null;
+    return fs.statSync(realFile).isFile() ? realFile : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Async dual-side fs.promises.realpath validation for /api/media/relink targets.
+ *  Never echoes any host absolute path or system username in its error fields. */
+async function resolveControlledMediaPath(mediaDir, rawInput, { dataDir } = {}) {
+  if (typeof rawInput !== "string" || !rawInput.trim() || rawInput.includes("\0")) {
+    return { ok: false, status: 400, code: "INVALID_MEDIA_PATH", message: "A relative media path under /media/ is required" };
+  }
+  const raw = rawInput.trim();
+  if (/[?#]/.test(raw) || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || raw.startsWith("//") || raw.startsWith("\\\\") || raw.includes(":")) {
+    return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+  }
+  let decoded;
+  try { decoded = decodeURIComponent(raw); }
+  catch { return { ok: false, status: 400, code: "INVALID_MEDIA_PATH", message: "Malformed media path encoding" }; }
+  if (!decoded || decoded.includes("\0") || decoded.includes(":") || decoded.startsWith("//") || decoded.startsWith("\\\\")) {
+    return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+  }
+  const slash = decoded.replace(/\\/g, "/");
+  let rel;
+  if (slash.startsWith("/")) {
+    if (!slash.startsWith("/media/")) {
+      return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+    }
+    rel = slash.slice("/media/".length);
+  } else {
+    rel = slash.startsWith("media/") ? slash.slice("media/".length) : slash;
+  }
+  const rawSegments = rel.split("/");
+  if (!rel || rawSegments.some((seg) => !seg || seg === "." || seg === "..")) {
+    return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+  }
+  const rootResolved = path.resolve(mediaDir);
+  const candidate = path.resolve(rootResolved, ...rawSegments);
+  if (!isStrictlyInside(rootResolved, candidate)) {
+    return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+  }
+  let realRoot;
+  try {
+    const rootLstat = await fs.promises.lstat(rootResolved);
+    if (rootLstat.isSymbolicLink()) {
+      return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+    }
+    realRoot = await fs.promises.realpath(rootResolved);
+    if (dataDir) {
+      const realData = await fs.promises.realpath(path.resolve(dataDir));
+      if (normCase(realRoot) !== normCase(realData) && !isStrictlyInside(realData, realRoot)) {
+        return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+      }
+    }
+  } catch {
+    return { ok: false, status: 404, code: "MEDIA_FILE_NOT_FOUND", message: "Project media directory is unavailable" };
+  }
+
+  let cur = rootResolved;
+  for (let i = 0; i < rawSegments.length; i++) {
+    cur = path.join(cur, rawSegments[i]);
+    let lst;
+    try { lst = await fs.promises.lstat(cur); }
+    catch (err) {
+      if (err && err.code === "ENOENT") {
+        return { ok: false, status: 404, code: "MEDIA_FILE_NOT_FOUND", message: "Target media file does not exist in the project media directory" };
+      }
+      return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+    }
+    if (lst.isSymbolicLink()) {
+      return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+    }
+    const realCur = await fs.promises.realpath(cur);
+    if (!isStrictlyInside(realRoot, realCur)) {
+      return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+    }
+  }
+
+  let realTarget, st;
+  try {
+    realTarget = await fs.promises.realpath(candidate);
+    st = await fs.promises.stat(realTarget);
+  } catch {
+    return { ok: false, status: 404, code: "MEDIA_FILE_NOT_FOUND", message: "Target media file does not exist in the project media directory" };
+  }
+  if (!isStrictlyInside(realRoot, realTarget)) {
+    return { ok: false, status: 403, code: "MEDIA_PATH_OUTSIDE_ROOT", message: "Target media path must stay inside the project media directory" };
+  }
+  if (!st.isFile()) {
+    return { ok: false, status: 400, code: "INVALID_MEDIA_PATH", message: "Target media path must name a file" };
+  }
+  return {
+    ok: true,
+    file: realTarget,
+    size: st.size,
+    src: "/media/" + rawSegments.map(encodeURIComponent).join("/"),
+  };
+}
+
 module.exports = {
   APP_DIR, DATA_DIR, SPLIT,
   MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE,
-  LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
+  LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, IDEMPOTENCY_FILE, ensureDirs, readSaved, writeSaved,
+  hashFile, isStrictlyInside, resolveSafeUnderRoot, resolveControlledMediaPath,
 };

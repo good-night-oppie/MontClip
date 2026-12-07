@@ -120,7 +120,7 @@ test('the page builds the card from the model, gates export, and re-detects with
 });
 
 /* End to end with the real bundled binaries: no ffmpeg anywhere → "install" one into a PATH folder → 「重新检测」 (no
-   restart, under 3 s) → choose a path → restart → still found. The bundled folder is hidden with MONTCLIP_FFMPEG_DIR. */
+   restart, under 3 s) → choose a path → restart → still found. The bundled folder is hidden with MONTCLIP_TEST_NO_VENDOR. */
 test('server: missing → re-detect after installing → chosen path survives a restart', async (t) => {
   const { makeDataDir, seedProject, startServer } = require('./helpers');
   if (!FF.available('ffmpeg') || !FF.available('ffprobe')) return t.skip('bundled ffmpeg not installed');
@@ -129,7 +129,7 @@ test('server: missing → re-detect after installing → chosen path survives a 
   const exe = (n) => n + (process.platform === 'win32' ? '.exe' : '');
   const put = (dir, n) => { const to = path.join(dir, exe(n)); try { fs.linkSync(FF.path(n), to); } catch { fs.copyFileSync(FF.path(n), to); } fs.chmodSync(to, 0o755); };
   const dir = makeDataDir(t, seedProject({ revision: 1 }));
-  const env = { MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_FFMPEG_DIR: empty, MONTCLIP_FFMPEG: '', MONTCLIP_FFPROBE: '', PATH: pathDir, Path: pathDir,
+  const env = { MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_TEST_NO_VENDOR: '1', MONTCLIP_FFMPEG_DIR: '', MONTCLIP_FFMPEG: '', MONTCLIP_FFPROBE: '', PATH: pathDir, Path: pathDir,
     MONTCLIP_EXTERNAL_FFMPEG_SETTINGS: '', MONTCLIP_EXTERNAL_FFMPEG: '' };
   let { base, stop } = await startServer(t, dir, env);
   const get = async () => (await fetch(base + '/api/ffmpeg')).json();
@@ -509,7 +509,7 @@ test('server (POSIX): no bundled build and only FFmpeg 5.1 → tooOld, with the 
   const w = tmp(t), bin = path.join(w, 'bin'); fs.mkdirSync(bin);
   for (const n of ['ffmpeg', 'ffprobe']) fs.writeFileSync(path.join(bin, n), '#!/bin/sh\necho "ffmpeg version 5.1.9-0+deb12u1 Copyright"\n', { mode: 0o755 });
   const dir = makeDataDir(t, seedProject({ revision: 1 })), gone = path.join(w, 'gone');
-  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_FFMPEG: path.join(gone, 'ffmpeg'), MONTCLIP_FFPROBE: path.join(gone, 'ffprobe'),
+  const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: '1', MONTCLIP_TEST_NO_VENDOR: '1', MONTCLIP_FFMPEG_DIR: '', MONTCLIP_FFMPEG: '', MONTCLIP_FFPROBE: '',
     PATH: bin, Path: bin, MONTCLIP_EXTERNAL_FFMPEG_SETTINGS: '', MONTCLIP_EXTERNAL_FFMPEG: '' });
   const st = await (await fetch(base + '/api/ffmpeg')).json();
   a.equal(st.state, 'tooOld'); a.equal(st.ffmpeg.version, '5.1.9'); a.equal(st.ffmpeg.why, 'version'); a.equal(st.ffmpeg.ok, false);

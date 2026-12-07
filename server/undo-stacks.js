@@ -7,6 +7,7 @@
    newer document can turn the difference into an undo step of its own. A disposable cache: deleting
    the folder only loses the undo history. */
 "use strict";
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -20,9 +21,11 @@ function createUndoStacks({ dir }) {
   };
   const write = (f, doc) => {
     fs.mkdirSync(dir, { recursive: true });
-    const tmp = f + "." + process.pid + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(doc));
-    fs.renameSync(tmp, f);
+    const tmp = `${f}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(doc));
+      fs.renameSync(tmp, f);
+    } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch {} throw e; }
   };
   const steps = (a) => (Array.isArray(a) ? a.filter((s) => typeof s === "string").slice(-MAX_STEPS) : []);
   return {

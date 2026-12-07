@@ -45,3 +45,20 @@ cut, or refuse atomically when source handles or continuity cannot be preserved.
 Explicitly unlinked audio stays independent; mixed-source links already lost in
 older files are not guessed from overlap. See the [timeline edit contract](../CLAUDE.md#timeline-edit-ops-montclip_patch_project)
 and [#285 validation evidence](validation/issue285/README.md).
+
+In-place overlay duplication (`duplicateToOverlay` in `edit-ops.js` and
+`montclip_patch_project`, plus the timeline toolbar and clip menu) copies visual
+clips to an upper available `V*` track at the exact same `start`, `in` and
+`duration` without lengthening project duration, as one undoable step. Writes
+targeting `lockedTracks` or protected `hiddenTracks` fail atomically with
+`LOCKED` and leave `project.json` and `revision` untouched. Same-named
+heterogeneous imports store distinct `mediaId`, non-colliding `/media/` paths
+and `sha256` digests (never resolved by bare name), and `POST /api/media/relink`
+validates containment with dual-side `fs.realpath` before saving atomically via
+`server/project-save.js` with `baseRevision` `409` conflict protection (#396).
+
+### Batch Undo and Stale-Plan Guard (#386)
+
+- Assistant multi-operation batches (`montclip_patch_project`, `PUT /api/project` `{ops, baseRevision?, batchId?}`, and multi-step `actor: "ai"` runs) record as one Undo/Redo unit in the editor without confirmation dialogs, while manual edits stay single-step.
+- Passing `baseRevision` when the open project has changed rejects the entire batch atomically (HTTP 409, zero partial writes in memory or on disk) and returns plain-language streamer copy without exposing internal `revision` or `CAS` terms.
+- Project writes, undo/redo saves, and rollbacks go through the project save channel (`projects.saveOpen` / `projects.saveScoped`), verifying `projectId`, `revision` concurrency, and unique atomic `.tmp` files.

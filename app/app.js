@@ -536,8 +536,10 @@ function removeTimelineTrack(trackId) {
     project.disabledTracks = [...state.disabledTracks].sort();
   }
   state.lockedTracks.delete(trackId);
+  state.hiddenTracks.delete(trackId);
   state.untargetedTracks.delete(trackId);
   project.lockedTracks = [...state.lockedTracks].sort();
+  project.hiddenTracks = [...state.hiddenTracks].sort();
   project.untargetedTracks = [...state.untargetedTracks].sort();
   if (Array.isArray(state.soloRestore)) {
     state.soloRestore = state.soloRestore.filter((id) => id !== trackId);
@@ -577,6 +579,16 @@ function showTrackCtxMenu(clientX, clientY, track) {
     });
   }
   menu.appendChild(btn);
+  const hideBtn = document.createElement("button");
+  hideBtn.type = "button";
+  hideBtn.className = "ctx-item";
+  const isHiddenProt = state.hiddenTracks.has(track.id);
+  hideBtn.textContent = uiText(isHiddenProt ? "own.track-unhide-protect" : "own.track-hide-protect");
+  hideBtn.addEventListener("click", () => {
+    hideTrackCtxMenu();
+    toggleTrackHiddenProtected(track.id);
+  });
+  menu.appendChild(hideBtn);
   document.body.appendChild(menu);
   trackCtxMenu = menu;
   const pad = 6;
@@ -608,17 +620,24 @@ function showClipCtxMenu(clientX, clientY, c) {
     return btn;
   };
   const anyEnabled = group.some((x) => x.disabled !== true);
-  const anyUnlocked = group.some((x) => x.locked !== true);
+  const selfLocked = group.some((x) => x.locked === true);
+  const hidTrk = group.find((x) => isTrackHiddenProtected(x.track))?.track || null;
+  const lckTrk = group.find((x) => isTrackExplicitlyLocked(x.track))?.track || null;
   const locked = group.some(isClipLocked);
-  item(anyEnabled ? uiText("own.clip-disable") : "Enable clip", "Shift+E", toggleClipsDisabled,
-    locked ? "Locked — unlock to change" : null);
-  item(anyUnlocked ? uiText("own.clip-lock") : "Unlock clip", "", toggleClipsLocked);
+  const blockedHint = hidTrk ? uiText("own.toast-blocked-hidden", { id: hidTrk })
+    : lckTrk ? uiText("own.toast-blocked-track", { id: lckTrk })
+    : (locked ? uiText("own.toast-blocked-clip") : null);
+  item(anyEnabled ? uiText("own.clip-disable") : "Enable clip", "Shift+E", toggleClipsDisabled, blockedHint);
+  item(selfLocked ? uiText("own.clip-unlock-hint") : uiText("own.clip-lock"), "", toggleClipsLocked,
+    !selfLocked && (hidTrk || lckTrk) ? blockedHint : null);
   if (group.some((x) => x.kind === "audio")) {
-    item("Crossfade with neighbours", "Shift+D", () => crossfadeSelected(), locked ? "Locked — unlock to change" : null);
-    item("Auto-duck under other tracks", "", () => autoDuckClips(selectedClips()), locked ? "Locked — unlock to change" : null);
+    item("Crossfade with neighbours", "Shift+D", () => crossfadeSelected(), blockedHint);
+    item("Auto-duck under other tracks", "", () => autoDuckClips(selectedClips()), blockedHint);
   }
   if (group.some((x) => x.kind === "audio" || x.kind === "video"))
     item("Find silences", "", () => findSilences(selectedClips()));
+  if (selectedClips().some((x) => x.kind !== "audio"))
+    item(uiText("own.clip-dup-overlay"), "", () => duplicateSelectedToOverlay());
   if (selectedClips().some((x) => isVisualClip(x) && x.kind !== "null"))
     item(uiText("own.clip-parent-null"), "", parentSelectionToNull, locked ? "Locked — unlock to change" : null);
   item(uiText("term.precompose"), "", precomposeSelection, locked ? "Locked — unlock to change" : null);
@@ -715,6 +734,7 @@ const project = {
   outPoint: null, // timeline work-area OUT (seconds), or null
   disabledTracks: [], // track ids (V4…A3) hidden from preview/export when listed
   lockedTracks: [],     // track ids no edit may change (UI and MCP patch)
+  hiddenTracks: [],     // track ids both hidden from output and write-protected
   untargetedTracks: [], // track ids edits skip (split, insert, ripple, close gap…)
   exportFrame: null, // optional {x,y,w,h} delivery crop inside width×height canvas
   encodeProfile: null, // optional fast-export profile id (overrides browser setting)
@@ -763,6 +783,7 @@ const state = {
   binTab: "project",     // project | elements | sfx | svg | shapes
   disabledTracks: new Set(), // mirror of project.disabledTracks for fast lookup
   lockedTracks: new Set(),   // mirror of project.lockedTracks
+  hiddenTracks: new Set(),   // mirror of project.hiddenTracks
   untargetedTracks: new Set(), // mirror of project.untargetedTracks
   tool: "select",            // timeline edit tool: select | ripple | roll | slip | slide
   soloId: null,              // track id when solo is active, else null
@@ -776,7 +797,7 @@ function normalizeDisabledTracks(raw) {
   return [...new Set(arr.filter((id) => TRACK_IDS.has(id)))].sort();
 }
 function isTrackEnabled(id) {
-  return !state.disabledTracks.has(id);
+  return !state.disabledTracks.has(id) && !(state.hiddenTracks && state.hiddenTracks.has(id));
 }
 /* ── Track targeting, locks and clip enable ──
    Three independent switches, Premiere-style:
@@ -788,7 +809,41 @@ function isTrackEnabled(id) {
    A clip can also be locked or disabled on its own. A linked A/V group with
    any locked member counts as locked as a whole, so sync lock never splits it. */
 function isTrackTargeted(id) { return !state.untargetedTracks.has(id); }
-function isTrackLocked(id) { return state.lockedTracks.has(id); }
+function isTrackExplicitlyLocked(id) { return state.lockedTracks.has(id); }
+function isTrackHiddenProtected(id) { return !!(state.hiddenTracks && state.hiddenTracks.has(id)); }
+function isTrackWriteBlocked(id) { return isTrackExplicitlyLocked(id) || isTrackHiddenProtected(id); }
+function isTrackLocked(id) { return isTrackWriteBlocked(id); }
+function sayUi(key, vars, fallback) {
+  return typeof uiText === "function" ? uiText(key, vars) : fallback;
+}
+function toastTrackBlocked(id) {
+  if (isTrackHiddenProtected(id)) {
+    toast(sayUi("own.toast-blocked-hidden", { id }, `Locked (hidden & protected track ${id}) — click the shield button on the track header to unprotect before editing`));
+  } else {
+    toast(sayUi("own.toast-blocked-track", { id }, `Locked — click the lock button on track ${id} to unlock before editing`));
+  }
+}
+function syncAddedVideoTracks(addedIds) {
+  if (!Array.isArray(addedIds) || !addedIds.length) return;
+  for (const tid of addedIds) {
+    if (!TRACKS.some((t) => t.id === tid)) {
+      const tr = typeof makeTrack === "function" ? makeTrack(tid, "video") : { id: tid, kind: "video" };
+      TRACKS.push(tr);
+    }
+  }
+  TRACKS.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "video" ? -1 : 1;
+    const na = parseInt(a.id.slice(1), 10) || 0, nb = parseInt(b.id.slice(1), 10) || 0;
+    return a.kind === "video" ? nb - na : na - nb;
+  });
+  if (typeof syncTrackIds === "function") syncTrackIds();
+  if (typeof applyTrackHeights === "function") applyTrackHeights();
+  if (typeof serializeTracks === "function") project.tracks = serializeTracks();
+  if (typeof buildTrackDOM === "function") {
+    buildTrackDOM();
+    syncAllTrackDisabledUI();
+  }
+}
 /* Timeline edit ops (split, ripple, insert, trims, crossfade…) live in
    edit-ops.js, shared with the MCP server so an agent's patch op and the
    editor's shortcut run the same code. The wrappers below add undo,
@@ -806,6 +861,7 @@ const EDIT = MontClipEdit.create({
     if (m.kind === "video" && c) reconcileAudioChannels(c, true);
   },
   defaultProps: () => DEFAULT_PROPS,
+  onAddTracks: (ids) => syncAddedVideoTracks(ids),
 });
 const {
   isEditTarget, isClipLocked, isGroupLocked, withoutLocked, editTargetTracks, withLinked, relinkClips,
@@ -818,22 +874,48 @@ function clipRenders(c) {
   if (c._comp) return c._on !== false && (c.kind !== "audio" || isTrackEnabled(c.track));
   return isTrackEnabled(c.track) && c.disabled !== true;
 }
-function toastLocked(partial = false) {
-  toast(partial ? "Locked clips were left untouched — unlock them to edit"
-    : "Locked — unlock the clip or its track to edit");
+function toastLocked(partial = false, targetTrack = null) {
+  if (partial) {
+    toast(sayUi("own.toast-blocked-partial", null, "Locked clips were left untouched — unlock them to edit"));
+    return;
+  }
+  const sel = typeof selectedClips === "function" ? withLinked(selectedClips()) : [];
+  const hidId = (targetTrack && isTrackHiddenProtected(targetTrack)) ? targetTrack
+    : (sel.find((c) => isTrackHiddenProtected(c.track))?.track || null);
+  if (hidId) { toastTrackBlocked(hidId); return; }
+  const lckId = (targetTrack && isTrackExplicitlyLocked(targetTrack)) ? targetTrack
+    : (sel.find((c) => isTrackExplicitlyLocked(c.track))?.track || null);
+  if (lckId) { toastTrackBlocked(lckId); return; }
+  toast(sayUi("own.toast-blocked-clip", null, "Locked — unlock the clip or its track to edit"));
 }
 function syncTrackDisabledUI(id) {
   const on = isTrackEnabled(id);
+  const manualOff = state.disabledTracks.has(id);
+  const hiddenProt = isTrackHiddenProtected(id);
+  const explicitLock = isTrackExplicitlyLocked(id);
   const solo = state.soloId === id;
   const head = els.trackHeaders.querySelector(`.track-head[data-track="${id}"]`);
   const row = els.tracks.querySelector(`.track[data-track="${id}"]`);
   if (head) {
-    head.classList.toggle("disabled", !on);
+    head.classList.toggle("disabled", manualOff);
+    head.classList.toggle("hidden-protected", hiddenProt);
     head.classList.toggle("solo", solo);
     const btn = head.querySelector(".track-toggle");
     if (btn) {
-      btn.setAttribute("aria-pressed", on ? "true" : "false");
-      btn.title = on ? "Disable track" : "Enable track";
+      btn.setAttribute("aria-pressed", manualOff ? "false" : "true");
+      btn.title = hiddenProt && !manualOff
+        ? sayUi("own.track-eye-under-protect", null, "Output hidden by track protection (click shield to unprotect)")
+        : (!manualOff ? "Disable track" : "Enable track");
+    }
+    const pBtn = head.querySelector(".track-protect-btn");
+    if (pBtn) {
+      const pTitle = hiddenProt
+        ? sayUi("own.track-unhide-protect", null, "Protected & hidden: click to unprotect")
+        : sayUi("own.track-hide-protect", null, "Hide & protect track (hide output and block edits)");
+      pBtn.setAttribute("aria-pressed", hiddenProt ? "true" : "false");
+      pBtn.setAttribute("aria-label", pTitle);
+      pBtn.classList.toggle("active", hiddenProt);
+      pBtn.title = pTitle;
     }
     const sBtn = head.querySelector(".track-solo");
     if (sBtn) {
@@ -842,9 +924,9 @@ function syncTrackDisabledUI(id) {
       sBtn.title = solo ? "Unsolo track" : "Solo track (mute all others)";
     }
   }
-  const locked = isTrackLocked(id), targeted = isTrackTargeted(id);
+  const targeted = isTrackTargeted(id);
   if (head) {
-    head.classList.toggle("locked", locked);
+    head.classList.toggle("locked", explicitLock);
     head.classList.toggle("untargeted", !targeted);
     const tBtn = head.querySelector(".track-id");
     if (tBtn) {
@@ -855,15 +937,20 @@ function syncTrackDisabledUI(id) {
     }
     const lBtn = head.querySelector(".track-lock");
     if (lBtn) {
-      lBtn.setAttribute("aria-pressed", locked ? "true" : "false");
-      lBtn.classList.toggle("on", locked);
-      lBtn.title = locked ? "Unlock track" : "Lock track — nothing on it can be edited or moved";
+      const lTitle = explicitLock
+        ? sayUi("own.track-unlock-title", null, "Unlock track")
+        : sayUi("own.track-lock-title", null, "Lock track — nothing on it can be edited or moved");
+      lBtn.setAttribute("aria-pressed", explicitLock ? "true" : "false");
+      lBtn.setAttribute("aria-label", lTitle);
+      lBtn.classList.toggle("on", explicitLock);
+      lBtn.title = lTitle;
     }
   }
   if (row) {
     row.classList.toggle("disabled", !on);
+    row.classList.toggle("hidden-protected", hiddenProt);
     row.classList.toggle("solo", solo);
-    row.classList.toggle("locked", locked);
+    row.classList.toggle("locked", explicitLock || hiddenProt);
   }
   syncMixerStrip(id);
 }
@@ -911,6 +998,22 @@ function toggleTrackLocked(id) {
   state.dirtyTimeline = true; // clips on the lane redraw with the lock hatch
   renderInspector();
   scheduleSave();
+}
+function toggleTrackHiddenProtected(id, { silent = false } = {}) {
+  if (!TRACK_IDS.has(id)) return;
+  const enabling = !state.hiddenTracks.has(id);
+  if (enabling) state.hiddenTracks.add(id);
+  else state.hiddenTracks.delete(id);
+  project.hiddenTracks = [...state.hiddenTracks].sort();
+  syncAllTrackDisabledUI();
+  state.dirtyTimeline = true;
+  renderInspector();
+  scheduleSave();
+  if (!silent) {
+    toast(enabling
+      ? sayUi("own.toast-track-protect-on", { id }, `Protected & hid track ${id}`)
+      : sayUi("own.toast-track-protect-off", { id }, `Unprotected track ${id}`));
+  }
 }
 function toggleTrackTargeted(id) {
   if (!TRACK_IDS.has(id)) return;
@@ -1896,6 +1999,7 @@ function sanitizeLoaded(data) {
 }
 function applyProject(data, opts = {}) {
   data = sanitizeLoaded(data);
+  if (typeof stopLoudestPreview === "function" && loudestPreview) stopLoudestPreview();
   if (state.compCtx && !opts.ctx && SeqLib.activeId(data) !== SeqLib.activeId(state.compCtx.root)) {
     // another sequence was opened (an agent, another tab): the comp was opened from the old one
     state.compCtx = null;
@@ -1966,8 +2070,10 @@ function applyProject(data, opts = {}) {
   }
   state.disabledTracks = new Set(disabledTracks);
   project.lockedTracks = normalizeDisabledTracks(data.lockedTracks);
+  project.hiddenTracks = normalizeDisabledTracks(data.hiddenTracks);
   project.untargetedTracks = normalizeDisabledTracks(data.untargetedTracks);
   state.lockedTracks = new Set(project.lockedTracks);
+  state.hiddenTracks = new Set(project.hiddenTracks);
   state.untargetedTracks = new Set(project.untargetedTracks);
   state.soloId = null;
   state.soloRestore = null;
@@ -2139,8 +2245,12 @@ async function flushSaveBeforeSwitch() {
   return false;
 }
 /** One clip as saved: only the fields the editor knows (unknown runtime fields stay out). */
-function serializeClip({ id, mediaId, kind, compId, track, start, in: inn, duration, name, props, keyframes, transitionIn, transitionOut, linkedId, linkGroup, locked, disabled, unlinked, fx, parent }) {
-  const clipOut = { id, mediaId, kind, track, start, in: inn, duration, name, props, keyframes, transitionIn, transitionOut };
+function serializeClip({ id, mediaId, kind, compId, track, start, in: inn, duration, name, props, keyframes, transitionIn, transitionOut, linkedId, linkGroup, locked, disabled, unlinked, fx, parent, words }) {
+  const cleaned = kind === "text" && props && typeof MontClipCaptions !== "undefined" && MontClipCaptions.cleanSerializedTextClip
+    ? MontClipCaptions.cleanSerializedTextClip({ kind, start, duration, words, props })
+    : { props, words: undefined };
+  const clipOut = { id, mediaId, kind, track, start, in: inn, duration, name, props: cleaned.props, keyframes, transitionIn, transitionOut };
+  if (cleaned.words) clipOut.words = cleaned.words;
   if (compId) clipOut.compId = compId;
   if (fx?.length) clipOut.fx = fx;
   if (linkGroup) clipOut.linkGroup = linkGroup;
@@ -2156,7 +2266,9 @@ function serializeClip({ id, mediaId, kind, compId, track, start, in: inn, durat
 function projectJSON() {
   if (!state.compCtx) return projectJSONHere();
   const root = commitCompCtx();
-  return { ...root, revision: project.revision };
+  const out = { ...root, revision: project.revision };
+  delete out.lastBatchId;
+  return out;
 }
 /** project.danmaku as the editor keeps it: the list as it is — every field of every entry, whichever shape — as a
  *  JSON copy; null when it is not a list, is empty, or is larger than any recording's danmaku (400000 entries). */
@@ -2202,8 +2314,10 @@ function projectJSONHere() {
   const collections = MediaLib.normalizeCollections(project.collections, out.media);
   if (collections.length) out.collections = collections;
   const locked = normalizeDisabledTracks(project.lockedTracks);
+  const hidden = normalizeDisabledTracks(project.hiddenTracks);
   const untargeted = normalizeDisabledTracks(project.untargetedTracks);
   if (locked.length) out.lockedTracks = locked;
+  if (hidden.length) out.hiddenTracks = hidden;
   if (untargeted.length) out.untargetedTracks = untargeted;
   const ef = getExportFrame();
   if (ef) out.exportFrame = ef;
@@ -2332,6 +2446,7 @@ async function syncFromServer(force) {
     // so Ctrl+Z takes it back first instead of replaying an older step over it.
     const before = !state.compCtx && SeqLib.activeId(data) === SeqLib.activeId(project) ? undoSnapshot() : null;
     const mediaBefore = project.media;
+    const extraBefore = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
     let clash = false;
     if (runtime.saveTimer) { // unsaved local edit vs. external write: external wins, tell the user
       clearTimeout(runtime.saveTimer); runtime.saveTimer = null;
@@ -2340,7 +2455,9 @@ async function syncFromServer(force) {
       clash = true;
     }
     applyProject(data);
-    const step = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media);
+    const extraAfter = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
+    const batchId = !clash && typeof data.lastBatchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(data.lastBatchId) ? data.lastBatchId : null;
+    const step = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media, extraBefore, extraAfter, batchId);
     if (step) { pushUndo(step, { noEvent: true }); persistUndoSoon(); }
     if (clash) toast(step ? "The project was changed from outside while you were editing. Ctrl+Z puts your version back."
       : "Project was updated externally — your last change may need redoing.");
@@ -2442,14 +2559,17 @@ let decodeCtx = null;
 function getDecodeCtx() {
   return decodeCtx || (decodeCtx = new (window.AudioContext || window.webkitAudioContext)());
 }
-/* A recording with several audio streams (#177): the exported sound — what plays, the waveform, the stems, the export
-   mix, normalize and auto-duck — is always track 0, the browser's own decode. Analysis — silences, beats, highlights,
-   and on the server songs, loudness and the transcript — listens to the track the entry picks (m.audioTrack, media-lib.js
-   audioTrackOf), so picking the microphone never strips the game and the music out of the video (JJ on #177). Another
-   stream comes from the server (/api/audio-window), whole. Keyed by file and stream: picking another stream reads it
-   afresh, and going back finds the first one again. */
+/* A recording with several audio streams (#177, #397): every reader of the sound — what plays, the waveform, the stems,
+   the export mix, normalize and auto-duck, and the analysis (silences, beats, highlights, and on the server songs,
+   loudness and the transcript) — reads the one track the entry picks (m.audioTrack, media-lib.js audioTrackOf; 0 by
+   default, which an OBS recording usually has everything mixed into). Another stream comes from the server
+   (/api/audio-window), whole. Keyed by file and stream: picking another stream reads it afresh, and going back finds
+   the first one again. */
+/** The one track every reader of this file's sound uses (#397): the preview's decoder, the waveform, the export mix and
+ *  the analysis all name it through this function, so their answers cannot drift apart (#425 review). */
+function pickedTrack(m) { return MediaLib.audioTrackOf(m); }
 function audioKey(m) {
-  const t = MediaLib.audioTrackOf(m);
+  const t = pickedTrack(m);
   return t ? `${m.src}#a${t}` : m.src;
 }
 /** The audio key of the entry that plays this src (the src itself when none does). */
@@ -2457,13 +2577,13 @@ function srcAudioKey(src) {
   const m = project.media.find((x) => x.src === src);
   return m ? audioKey(m) : src;
 }
-/** The exported sound (track 0), sample 0 at its media time 0; `{analysis:true}`: the track the entry picks for listening.
+/** The sound of the entry's chosen track (media-lib.js audioTrackOf), sample 0 at its media time 0.
  *  decodeAudioData starts where the decoded sound starts, which for a file whose timestamps don't start at 0 is not media
  *  time 0 (media-lib.js probeClock: the 1024 samples of AAC priming ahead of a recording that starts at 3600 s, 21 ms) —
  *  m.audioOffset says by how much, and track 0's buffer is cut or padded to it (#161). Another stream comes from
  *  /api/audio-window, already on the container's clock, so it is not moved. */
-function getAudioBuffer(m, { analysis = false } = {}) {
-  const src = m.src, track = analysis ? MediaLib.audioTrackOf(m) : 0;
+function getAudioBuffer(m) {
+  const src = m.src, track = pickedTrack(m);
   const off = !track && Number.isFinite(m.audioOffset) ? m.audioOffset : 0;
   const key = track ? `${src}#a${track}` : off ? src + "#" + off : src;
   let p = runtime.audioBufs.get(key);
@@ -2503,17 +2623,21 @@ const EXPORT_JOB_PAGE = typeof location !== "undefined" && new URLSearchParams(l
    the pre-seek of the next cut (EXPORT_PREFETCH_S, VIDEO_PREFETCH_SEC), so a player is there, loaded, before its clip. */
 const EXPORT_PLAYER_LEAD_S = 3;
 function exportPlayerNeeded(c, t) { return !EXPORT_JOB_PAGE || (c.start <= t + EXPORT_PLAYER_LEAD_S && clipEnd(c) > t); }
+/** Where a file's waveform peaks are kept: per file and per track (#425), so picking another track never draws the
+ *  previous one's peaks — the waveform is the sound the export writes. */
+function waveKey(m) { const t = pickedTrack(m); return t ? `${m.id}#a${t}` : m.id; }
 function ensureWave(m) {
   // the export page draws no timeline: decoding a whole file for its waveform only competed with the export
   // (a 2-hour recording: 5 GB read and 4.5 GB in the tab, europa 2026-11-04)
   if (EXPORT_JOB_PAGE) return;
   // Also decode peaks from video files when their audio is placed on an A track
   if (m.kind !== "audio" && m.kind !== "video") return;
-  const have = runtime.wavePeaks.get(m.id), src = m.src;   // the exported sound: track 0
+  const key = waveKey(m), src = m.src;   // the entry's own track, like the export
+  const have = runtime.wavePeaks.get(key);
   if (have && (have instanceof Float32Array || have.src === src)) return;
-  runtime.wavePeaks.set(m.id, { src, pending: true });
+  runtime.wavePeaks.set(key, { src, pending: true });
   getAudioBuffer(m).then((buf) => {
-    if (runtime.wavePeaks.get(m.id)?.src !== src) return;   // the entry points at another file now (relink, another project)
+    if (runtime.wavePeaks.get(key)?.src !== src) return;   // the entry points at another file now (relink, another project)
     const n = Math.max(1, Math.ceil(buf.duration * WAVE_PEAKS_PER_SEC));
     const step = buf.length / n;
     const channels = [];
@@ -2535,13 +2659,15 @@ function ensureWave(m) {
       for (const p of channels) if (p[i] > mx) mx = p[i];
       max[i] = mx;
     }
-    runtime.wavePeaks.set(m.id, { src, channels, max });
+    runtime.wavePeaks.set(key, { src, channels, max });
     if (m.channels == null) m.channels = buf.numberOfChannels;
     state.dirtyTimeline = true;
-  }).catch(() => { if (runtime.wavePeaks.get(m.id)?.src === src) runtime.wavePeaks.delete(m.id); });
+  }).catch(() => { if (runtime.wavePeaks.get(key)?.src === src) runtime.wavePeaks.delete(key); });
 }
 function wavePeaksFor(c) {
-  const w = runtime.wavePeaks.get(c.mediaId);
+  const m = getMedia(c.mediaId);
+  if (!m) return null;
+  const w = runtime.wavePeaks.get(waveKey(m));
   if (!w) return null;
   // Legacy: bare Float32Array
   if (w instanceof Float32Array) return w;
@@ -2739,7 +2865,7 @@ async function importFiles(fileList) {
     const kind = mediaKindFromFile(file);
     if (!kind) { skipped++; continue; }
     const flv = /\.flv$/i.test(file.name);
-    let src, originalSrc, preparation, gaps, flvImport = null, transient = false;
+    let src, originalSrc, preparation, gaps, sha256, flvImport = null, transient = false;
     // 「正在导入… n%」 in the bin while the server copies and tidies it (the desktop FLV import has its own dialog)
     const ticket = state.connected && !(flv && globalThis.montclipFlv) ? importingStart(file.name) : null;
     try {
@@ -2754,7 +2880,7 @@ async function importFiles(fileList) {
         try {
           const res = await uploadWithProgress(file, ticket, (sent) => importingSet(ticket, { sent }));
           if (!res.ok) throw refused(res.status, res.json);
-          ({src, originalSrc, preparation, gaps} = res.json);
+          ({src, originalSrc, preparation, gaps, sha256} = res.json);
         } catch (error) {
           if (!flv) { src = URL.createObjectURL(file); transient = true; }
           else {
@@ -2777,6 +2903,7 @@ async function importFiles(fileList) {
         src = URL.createObjectURL(file); transient = true;
       }
       const m = { id: "m_" + uid(), name: file.name, kind, src, transient, folderId };
+      if (sha256) m.sha256 = sha256;
       if (originalSrc) Object.assign(m, {originalSrc, preparation});
       // where the recording broke, for the timeline's marks (faint: a small drop; labelled: a break that was converted)
       const marks = MediaLib.normalizeGaps(gaps);
@@ -3581,6 +3708,41 @@ function showMediaInfo(m, x, y) {
 /* 「主播的声音在哪条轨」 (#177): a recording with several audio streams lists them — number, channels, the name OBS
    wrote — each with a few seconds to listen to. The one picked is what songs, loudness, the transcript and the export
    read (MediaLib.audioTrackOf); picking is one undo step. Wording: drafts for JJ (own.at-*). */
+/** A recording with several sound streams whose pick is not the first one (#397 / #425, Deja's decision C): the browser's
+ *  <video>/<audio> plays the file's own stream, so the clip's element is muted rather than playing a sound the streamer did
+ *  not choose — a wrong sound is worse than none. Muting the element is the whole change: the playback path and the Web
+ *  Audio graph stay as they are, and the export (which reads the picked track) is untouched. */
+function previewPlaysAnotherTrack(m) {
+  return !!(m && Array.isArray(m.audioTracks) && m.audioTracks.length > 1 && MediaLib.audioTrackOf(m) !== 0);
+}
+/** Mute or unmute one clip's element for the rule above (its own element only; nothing else in the graph moves). */
+function applyPreviewTrackMute(id, el) {
+  if (!el) return;
+  const c = getClip(id), m = c && getMedia(c.mediaId);
+  const mute = previewPlaysAnotherTrack(m);
+  if (el.muted !== mute) el.muted = mute;
+}
+/** The elements already made keep their own muted state (#425): after a pick (or an undo of one) they are brought in line. */
+function syncPreviewTrackMute() { for (const [id, el] of runtime.clipEls) applyPreviewTrackMute(id, el); }
+/** The line beside the track picker, always visible while another track is picked (Deja's C; wording from JJ's fallback). */
+function trackPreviewNotice(m) {
+  const el = document.createElement("p");
+  el.className = "bin-track-notice";
+  el.dataset.mediaId = m.id;
+  el.hidden = !previewPlaysAnotherTrack(m);
+  el.textContent = el.hidden ? "" : uiText("own.at-preview-muted");
+  return el;
+}
+/** The open pickers of this file take the line's change at once (a pick, an undo of one). */
+function refreshTrackNotice(m) {
+  if (typeof document === "undefined" || !document.querySelectorAll) return;
+  for (const el of document.querySelectorAll(".bin-track-notice")) {
+    if (el.dataset.mediaId !== m.id) continue;
+    const on = previewPlaysAnotherTrack(m);
+    el.hidden = !on;
+    el.textContent = on ? uiText("own.at-preview-muted") : "";
+  }
+}
 /** 「3 条音轨 · 用第 1 条」 on a file with several audio tracks (nothing on one track); while the songs and loudness
  *  are read again for a new track it says so. */
 function trackBadgeHtml(m) {
@@ -3606,6 +3768,7 @@ function audioTrackPicker(m) {
   box.innerHTML = `<div class="bin-pop-label"></div><div class="bin-pop-hint"></div>`;
   box.querySelector(".bin-pop-label").textContent = uiText("own.at-title");
   box.querySelector(".bin-pop-hint").textContent = uiText("own.at-hint");
+  box.appendChild(trackPreviewNotice(m));   // always beside the radios while another track is picked (#425 C)
   const redo = runtime.captionRedo;
   if (redo && redo.mediaId === m.id && redo.track === cur) {
     const b = document.createElement("button");
@@ -3663,7 +3826,7 @@ async function listenAudioTrack(m, track, btn) {
     await audio.play();
   } catch { stopTrackListen(); toast(uiText("own.at-listen-failed")); } finally { btn.disabled = false; }
 }
-/** Pick the track the sound is analysed from (the exported sound stays track 0). One undo step. The songs and the
+/** Pick the track the whole editor reads — analysis, the waveform, the export. One undo step. The songs and the
  *  loudness are read again from it in the background; the captions are redone from it when nobody edited them,
  *  else the streamer is offered 〔按这条轨重做字幕〕 (captionsEdited). */
 function setAudioTrack(m, track) {
@@ -3671,6 +3834,11 @@ function setAudioTrack(m, track) {
   pushUndo(JSON.stringify({ clips: project.clips, markers: project.markers || [], comps: project.comps || [], media: project.media, seqClips: otherSequenceClips() }), { capability: "montclip_audio_track", args: { mediaId: m.id, track } });
   const hadSongs = !!(project.songs && project.songs[m.id]);
   if (track) m.audioTrack = track; else delete m.audioTrack;
+  // the waveform and the channel count belong to the picked track (#425): read them again, never show the old track's
+  delete m.channels;
+  ensureWave(m);
+  syncPreviewTrackMute();   // the clips already playing this file follow the pick (#425 C: the preview is muted, not wrong)
+  refreshTrackNotice(m);
   runtime.trackNotice = (runtime.trackNotice || []).filter((id) => id !== m.id);   // picked: the import notice has done its job
   runtime.captionRedo = null;
   if (hadSongs) { delete project.songs[m.id]; if (!Object.keys(project.songs).length) delete project.songs; }
@@ -3719,6 +3887,7 @@ function noteTrackUndo(before) {
   const back = project.media.find((m) => before.has(m.id) && before.get(m.id) !== MediaLib.audioTrackOf(m));
   if (!back) return;
   runtime.captionRedo = null; paintCaptionRedo(); renderBin();
+  syncPreviewTrackMute(); refreshTrackNotice(back);
   toast(uiText("own.at-undone", { n: MediaLib.audioTrackOf(back) + 1 }));
 }
 /** By 〔听写所选〕 in the Transcript tab: JJ's sentence and 〔按这条轨重做字幕〕 while edited captions wait for a redo
@@ -3871,7 +4040,7 @@ function reloadMediaSource(m, oldSrc) {
   for (const [id, el] of runtime.clipEls)
     if (el._fcSrc === m.src || (oldSrc && el._fcSrc === oldSrc) || (proxySrc && el._fcSrc === proxySrc)) releaseClipEl(id);
   runtime.mediaAux.delete(m.id);
-  runtime.wavePeaks.delete(m.id);
+  for (const k of [...runtime.wavePeaks.keys()]) if (k === m.id || k.startsWith(m.id + "#a")) runtime.wavePeaks.delete(k);
   if (state.source.mediaId === m.id) { const sm = m; clearSource(); loadSourceFromMedia(sm); }
   seekMediaWhilePaused();   // fresh players start at 0 — park them on the playhead
   loadMediaMetadata(m).then(() => {
@@ -3896,7 +4065,7 @@ async function setMediaSource(m, src, mode, name, quiet = false) {
   mediaOffline.delete(m.id);
   reloadMediaSource(m, oldSrc);
   try { await loadMediaMetadata(m); } catch { }
-  let msg = mode === "replace" ? `Replaced ${m.name}` : `Relinked ${m.name}`;
+  let msg = mode === "replace" ? `Replaced ${m.name}` : sayUi("own.toast-relinked", { name: m.name }, `Relinked ${m.name}`);
   if (mode === "relink" && oldDur > 0 && m.duration > 0 && Math.abs(oldDur - m.duration) > 0.1)
     msg += ` — but it is ${fmt(m.duration)} long, the original was ${fmt(oldDur)}: is it the same footage?`;
   if (mode === "replace" && m.duration > 0) {
@@ -4086,7 +4255,11 @@ async function openRelinkDialog(list) {
       const opt = (v, label) => { const o = document.createElement("option"); o.value = v; o.textContent = label; sel.appendChild(o); };
       opt("", uiText(options.length || cur ? "own.rl-leave" : "own.rl-not-found"));
       if (cur && !options.some((o) => o.src === cur.src)) opt(cur.src, cur.label);
-      for (const o of options) opt(o.src, `${decodeURIComponent(o.path || o.src)} · ${MediaLib.fmtSize(o.size)} (${MediaLib.relinkWhyKeys(o.why).map((k) => uiText("own." + k)).join("")})`);
+      for (const o of options) {
+        const diffWarn = o.name === m.name && ((m.sha256 && o.sha256 && m.sha256 !== o.sha256) || (m.size > 0 && o.size > 0 && o.size !== m.size))
+          ? ` · ${uiText("own.rl-diff-warn")}` : "";
+        opt(o.src, `${decodeURIComponent(o.path || o.src)} · ${MediaLib.fmtSize(o.size)} (${MediaLib.relinkWhyKeys(o.why).map((k) => uiText("own." + k)).join("")})${diffWarn}`);
+      }
       sel.value = cur ? cur.src : "";
       sel.addEventListener("change", () => {
         const o = options.find((x) => x.src === sel.value);
@@ -4148,7 +4321,9 @@ async function openRelinkDialog(list) {
     for (const m of list) {
       const opts = optsOf(m);
       cands.set(m.id, opts);
-      if (opts[0] && opts[0].score >= 100 && !pick.get(m.id)) { pick.set(m.id, { src: opts[0].src, label: opts[0].name }); pre++; }
+      const safePre = opts[0] && !(m.sha256 && opts[0].sha256 && m.sha256 !== opts[0].sha256) &&
+        !(m.size > 0 && opts[0].size > 0 && (Math.max(m.size, opts[0].size) / Math.min(m.size, opts[0].size) > 1.2));
+      if (opts[0] && opts[0].score >= 100 && safePre && !pick.get(m.id)) { pick.set(m.id, { src: opts[0].src, label: opts[0].name }); pre++; }
     }
     status.textContent = pre ? uiText("own.rl-pre", { pre, n: list.length }) : "";
     render();
@@ -5089,6 +5264,20 @@ function initProjectsUi() {
 function undoSnapshot() {
   return JSON.stringify({ clips: project.clips, markers: project.markers || [], comps: project.comps || [] });
 }
+function timelineExtraSnapshot() {
+  const out = {};
+  if (typeof serializeTracks === "function") out.tracks = serializeTracks();
+  else if (Array.isArray(project.tracks)) out.tracks = JSON.parse(JSON.stringify(project.tracks));
+  for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "hiddenTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
+    if (project[k] !== undefined) out[k] = JSON.parse(JSON.stringify(project[k]));
+  }
+  return out;
+}
+function withBatchId(snap, batchId) {
+  if (typeof snap !== "string" || !batchId || !/^[A-Za-z0-9_.:-]{1,128}$/.test(batchId)) return snap;
+  try { const o = JSON.parse(snap); if (o && typeof o === "object" && !Array.isArray(o)) { o.batchId = batchId; return JSON.stringify(o); } } catch {}
+  return snap;
+}
 /** Record an undo step — `snap` lets an edit snapshot first and record only
  *  once it knows it changed something. */
 function pushUndo(snap = undoSnapshot(), { eventId = null, capability = "manual_edit", args = {}, noEvent = false } = {}) {
@@ -5098,6 +5287,33 @@ function pushUndo(snap = undoSnapshot(), { eventId = null, capability = "manual_
     catch { eventId = null; }   // a step is never refused for its log entry
   }
   if (eventId) snap = withEventId(snap, eventId);
+  let batchId = null;
+  if (typeof snap === "string" && snap.includes('"batchId":')) {
+    try { const parsed = JSON.parse(snap); if (parsed && typeof parsed.batchId === "string") batchId = parsed.batchId; } catch {}
+  }
+  if (!batchId && eventId) {
+    const ev = eventLog().get(eventId);
+    if (ev && ev.actor === "ai" && typeof ev.runId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(ev.runId)) { batchId = ev.runId; try { const o = JSON.parse(snap); if (o && typeof o === "object" && !Array.isArray(o)) { const eid = o.eventId; delete o.eventId; o.batchId = batchId; snap = eid ? withEventId(JSON.stringify(o), eid) : JSON.stringify(o); } } catch {} }
+  }
+  if (batchId && runtime.undo.length) {
+    try {
+      const prev = JSON.parse(runtime.undo.at(-1));
+      if (prev && typeof prev === "object" && !Array.isArray(prev) && prev.batchId === batchId) {
+        const cur = JSON.parse(snap);
+        const ids = Array.isArray(prev.batchEvents) ? prev.batchEvents.slice() : (prev.eventId ? [prev.eventId] : []);
+        if (eventId && !ids.includes(eventId)) ids.push(eventId);
+        if (ids.length) prev.batchEvents = ids;
+        for (const k of ["media", "timelineExtra", "rangeState", "seqClips"]) {
+          if (prev[k] === undefined && cur && cur[k] !== undefined) prev[k] = cur[k];
+        }
+        const firstId = prev.eventId;
+        if (firstId) { delete prev.eventId; runtime.undo[runtime.undo.length - 1] = withEventId(JSON.stringify(prev), firstId); }
+        else runtime.undo[runtime.undo.length - 1] = JSON.stringify(prev);
+        runtime.redo.length = 0;
+        return;
+      }
+    } catch {}
+  }
   runtime.undo.push(snap);
   if (runtime.undo.length > 100) runtime.undo.shift();
   runtime.redo.length = 0;
@@ -5120,7 +5336,55 @@ function restoreSnapshot(json) {
   else if (Array.isArray(snap.clipsOnly)) project.clips = snap.clipsOnly;   // a gesture's clips-only step with its event id
   else {
     project.clips = snap.clips; project.markers = snap.markers; if (snap.comps) project.comps = snap.comps;
+    if (Object.hasOwn(snap, "tracks")) {
+      applyTracksFromProject(snap.tracks);
+      project.tracks = snap.tracks ? serializeTracks() : null;
+      buildTrackDOM();
+      syncAllTrackDisabledUI();
+    }
     if (snap.rangeState) Object.assign(project, snap.rangeState);
+    if (snap.timelineExtra && typeof snap.timelineExtra === "object") {
+      if (Object.hasOwn(snap.timelineExtra, "tracks")) {
+        const v = snap.timelineExtra.tracks;
+        if (typeof applyTracksFromProject === "function") {
+          applyTracksFromProject(v);
+          if (typeof ensureTracksCoverClips === "function") ensureTracksCoverClips();
+          if (typeof serializeTracks === "function") project.tracks = serializeTracks();
+        } else {
+          project.tracks = Array.isArray(v) ? JSON.parse(JSON.stringify(v)) : [];
+        }
+      }
+      for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "hiddenTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
+        if (Object.hasOwn(snap.timelineExtra, k) && snap.timelineExtra[k] !== undefined) {
+          project[k] = JSON.parse(JSON.stringify(snap.timelineExtra[k]));
+        } else if (k === "disabledTracks" || k === "lockedTracks" || k === "hiddenTracks" || k === "untargetedTracks" || k === "captionOmissions" || k === "buses") {
+          project[k] = [];
+        } else if (k === "inPoint" || k === "outPoint" || k === "master" || k === "danmaku") {
+          project[k] = null;
+        } else {
+          project[k] = "#000000";
+        }
+      }
+      const normTrackList = (arr) => typeof normalizeDisabledTracks === "function" ? normalizeDisabledTracks(arr)
+        : (Array.isArray(arr) ? [...new Set(arr.filter((x) => typeof x === "string"))].sort() : []);
+      project.disabledTracks = normTrackList(project.disabledTracks);
+      project.lockedTracks = normTrackList(project.lockedTracks);
+      project.hiddenTracks = normTrackList(project.hiddenTracks);
+      project.untargetedTracks = normTrackList(project.untargetedTracks);
+      if (typeof state !== "undefined" && state) {
+        state.disabledTracks = new Set(project.disabledTracks);
+        state.lockedTracks = new Set(project.lockedTracks);
+        state.hiddenTracks = new Set(project.hiddenTracks);
+        state.untargetedTracks = new Set(project.untargetedTracks);
+        state.soloId = null;
+        state.soloRestore = null;
+        state.dirtyTimeline = true;
+      }
+      if (typeof runtime !== "undefined" && runtime && runtime.audio && typeof syncAudioGraphTracks === "function") syncAudioGraphTracks();
+      if (typeof buildTrackDOM === "function") buildTrackDOM();
+      if (typeof updateWorkArea === "function") updateWorkArea();
+      if (typeof syncAllTrackDisabledUI === "function") syncAllTrackDisabledUI();
+    }
     if (snap.media) {
       const before = new Map(project.media.map((m) => [m.id, m.src]));
       project.media = snap.media;
@@ -5131,26 +5395,51 @@ function restoreSnapshot(json) {
   }
   runtime.compGen = (runtime.compGen || 0) + 1;
 }
-/** The current state to step back to, carrying the media list when `snap` does
- *  (removing, relinking or replacing media), so redo puts it back too. */
+/** The current state to step back to, carrying media / timelineExtra / batch metadata when `snap` does,
+ *  so a single Undo or Redo puts the entire batch back at once. */
 function counterSnapshot(snap) {
-  if (snap.includes('"rangeState":')) return JSON.stringify({ ...JSON.parse(undoSnapshot()), ...(JSON.parse(snap).agentApplyId ? {agentApplyId:JSON.parse(snap).agentApplyId} : {}), rangeState: {
-    inPoint: project.inPoint ?? null, outPoint: project.outPoint ?? null, captionOmissions: project.captionOmissions || [],
-  } });
-  if (!snap.includes('"media":')) return undoSnapshot();
-  return JSON.stringify({ clips: project.clips, markers: project.markers || [], comps: project.comps || [], media: project.media,
-    ...(hasSeqClips(snap) ? { seqClips: otherSequenceClips() } : {}) });
+  if (typeof snap !== "string" || !snap.startsWith("{")) return undoSnapshot();
+  const special = snap.includes('"tracks":') || snap.includes('"rangeState":') || snap.includes('"media":') || snap.includes('"timelineExtra":')
+    || snap.includes('"batchId":') || snap.includes('"batchEvents":') || snap.includes('"outside":') || snap.includes('"agentApplyId":');
+  if (!special) return undoSnapshot();
+  let parsed = null;
+  try { parsed = JSON.parse(snap); } catch { return undoSnapshot(); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undoSnapshot();
+  const out = {};
+  if (parsed.outside === true) out.outside = true;
+  if (typeof parsed.batchId === "string") out.batchId = parsed.batchId;
+  if (Array.isArray(parsed.batchEvents)) out.batchEvents = parsed.batchEvents;
+  if (parsed.agentApplyId) out.agentApplyId = parsed.agentApplyId;
+  Object.assign(out, JSON.parse(undoSnapshot()));
+  if (Object.hasOwn(parsed, "tracks")) out.tracks = project.tracks ? serializeTracks() : null;
+  if (parsed.rangeState) {
+    out.rangeState = { inPoint: project.inPoint ?? null, outPoint: project.outPoint ?? null, captionOmissions: project.captionOmissions || [] };
+  }
+  if (parsed.timelineExtra && typeof parsed.timelineExtra === "object") {
+    const extra = { tracks: typeof serializeTracks === "function" ? serializeTracks() : JSON.parse(JSON.stringify(project.tracks || [])) };
+    for (const k of ["buses", "master", "inPoint", "outPoint", "captionOmissions", "lockedTracks", "hiddenTracks", "disabledTracks", "untargetedTracks", "danmaku", "background"]) {
+      if (project[k] !== undefined) extra[k] = JSON.parse(JSON.stringify(project[k]));
+    }
+    out.timelineExtra = extra;
+  }
+  if (parsed.media !== undefined) out.media = project.media;
+  if (parsed.seqClips !== undefined && typeof otherSequenceClips === "function") out.seqClips = otherSequenceClips();
+  return JSON.stringify(out);
 }
 /** The undo step for an edit made outside this tab (an agent, another tab): the timeline as it was
  *  (`before`), marked so undo can say what it took back — or null when the open timeline didn't change.
- *  When the edit removed media, the step carries the media list as it was too, so the clips it puts
- *  back find their files (and redo, whose counter-snapshot then carries media, takes them out again). */
-function outsideEditStep(before, after, mediaBefore = null, mediaAfter = null) {
-  if (before === after || snapshotKey(before) === snapshotKey(after)) return null;
-  const now = new Set((mediaAfter || []).map((m) => m.id));
-  const lost = (mediaBefore || []).some((m) => !now.has(m.id));
-  const snap = lost ? before.slice(0, -1) + ',"media":' + JSON.stringify(mediaBefore) + "}" : before;
-  return '{"outside":true,' + snap.slice(1);
+ *  Carries media or timelineExtra when the edit changed them (added, removed or modified), and batchId
+ *  when part of a multi-call assistant turn so one Undo/Redo steps across the whole batch. */
+function outsideEditStep(before, after, mediaBefore = null, mediaAfter = null, extraBefore = null, extraAfter = null, batchId = null) {
+  const clipsChanged = before !== after && snapshotKey(before) !== snapshotKey(after);
+  const mediaChanged = (mediaBefore != null || mediaAfter != null) && stableJson(mediaBefore || []) !== stableJson(mediaAfter || []);
+  const extraChanged = extraBefore != null && extraAfter != null && stableJson(extraBefore) !== stableJson(extraAfter);
+  if (!clipsChanged && !mediaChanged && !extraChanged) return null;
+  let tail = before.slice(1);
+  if (mediaChanged) tail = tail.slice(0, -1) + ',"media":' + JSON.stringify(mediaBefore || []) + "}";
+  if (extraChanged) tail = tail.slice(0, -1) + ',"timelineExtra":' + JSON.stringify(extraBefore) + "}";
+  const prefix = '{"outside":true' + (batchId ? ',"batchId":' + JSON.stringify(batchId) : "") + ",";
+  return prefix + tail;
 }
 /** An undo snapshot to compare by: loading a page relinks each picture to its audio stems under fresh linkGroup ids
  *  (edit-ops.js relinkClips), so which clips share a group counts, not the group's name. Without this a reload, or an
@@ -5180,7 +5469,7 @@ function stableJson(v) {
   }
   return JSON.stringify(v);
 }
-const isOutsideStep = (snap) => typeof snap === "string" && snap.startsWith('{"outside":true,');
+const isOutsideStep = (snap) => typeof snap === "string" && (snap.startsWith('{"outside":true,') || (snap.includes('"outside":true') && (() => { try { return JSON.parse(snap).outside === true; } catch { return false; } })()));
 /* Editor events (agent-events.js): each undo step carries the id of its event at the start of its snapshot. */
 /** The project's event log; without agent-events.js (a page or test without it) a log that keeps nothing. */
 function eventLog() {
@@ -5189,7 +5478,7 @@ function eventLog() {
   const none = () => { throw new Error("EVENT_LOG_UNAVAILABLE"); };
   return { append: none, move: none, get: () => null, settle() {}, list: () => [], toJSON: () => undefined, undoPlan: () => ({ ok: false, code: "RUN_EMPTY" }) };
 }
-function eventIdOf(snap) { const m = typeof snap === "string" && /^{"eventId":"([A-Za-z0-9_-]{1,128})"/.exec(snap); return m ? m[1] : null; }
+function eventIdOf(snap) { const m = typeof snap === "string" && /^\{"eventId":"([A-Za-z0-9_-]{1,128})"/.exec(snap); return m ? m[1] : null; }
 function withEventId(snap, id) {
   if (typeof snap !== "string" || eventIdOf(snap)) return snap;
   if (snap.startsWith("[")) return '{"eventId":' + JSON.stringify(id) + ',"clipsOnly":' + snap + "}";   // a gesture's clips-only step
@@ -5204,9 +5493,29 @@ function undoEvent(id) {
 }
 /** Undo a whole run (every applied step of one AI run) at once, while they are the newest undo steps. */
 function undoRun(runId) {
-  const plan = eventLog().undoPlan(runId, runtime.undo.map(eventIdOf));
+  const expanded = [];
+  for (const s of runtime.undo) {
+    let ids = null;
+    if (typeof s === "string" && s.includes('"batchEvents":')) {
+      try { const p = JSON.parse(s); if (Array.isArray(p.batchEvents) && p.batchEvents.length) ids = p.batchEvents; } catch {}
+    }
+    if (ids) expanded.push(...ids);
+    else expanded.push(eventIdOf(s));
+  }
+  const plan = eventLog().undoPlan(runId, expanded);
   if (!plan.ok) return plan;
-  for (let i = 0; i < plan.events.length; i++) undo();
+  const target = new Set(plan.events);
+  while (runtime.undo.length) {
+    const top = runtime.undo.at(-1);
+    let topIds = [eventIdOf(top)].filter(Boolean);
+    if (typeof top === "string" && top.includes('"batchEvents":')) {
+      try { const p = JSON.parse(top); if (Array.isArray(p.batchEvents) && p.batchEvents.length) topIds = p.batchEvents; } catch {}
+    }
+    if (!topIds.length || !topIds.every((x) => target.has(x))) break;
+    for (const x of topIds) target.delete(x);
+    undo();
+    if (!target.size) break;
+  }
   return plan;
 }
 function undo() {
@@ -5215,28 +5524,53 @@ function undo() {
   // the assistant's reframe: back to the sequence it was made from, the copy deleted (no redo)
   const rf = typeof snap === "string" && snap.includes('"agentReframeBack":') ? agentReframeBackOf(snap) : null;
   if (rf) { if (undoAgentReframe(snap, rf)) { runtime.redo.length = 0; if (id) moveEvent(id, "undone"); } return; }
-  runtime.redo.push(id ? withEventId(counterSnapshot(snap), id) : counterSnapshot(snap));
-  if (id) moveEvent(id, "undone");
+  let batchIds = null;
+  if (typeof snap === "string" && snap.includes('"batchEvents":')) {
+    try { const p = JSON.parse(snap); if (Array.isArray(p.batchEvents)) batchIds = p.batchEvents; } catch {}
+  }
+  const counter = counterSnapshot(snap);
+  runtime.redo.push(id ? withEventId(counter, id) : counter);
+  if (batchIds && batchIds.length) { for (const eid of batchIds) moveEvent(eid, "undone"); }
+  else if (id) moveEvent(id, "undone");
   const tracksBefore = typeof trackPicks === "function" ? trackPicks() : null;
   restoreSnapshot(snap);
   pruneSelection();
   scheduleSave(); renderInspector();
-  if (isOutsideStep(snap)) toast(uiText("own.undo-outside"));
+  if (typeof isOutsideStep === "function" && isOutsideStep(snap)) toast(uiText("own.undo-outside"));
   if (tracksBefore) noteTrackUndo(tracksBefore);   // a track change undone (VV on #177): say which track is in use again
 }
 function redo() {
   if (!runtime.redo.length) return;
   const snap = runtime.redo.pop(), of = eventIdOf(snap);
-  // a redone step is a new event (events only move forward); it points at the one it redoes
+  let batchIds = null;
+  if (typeof snap === "string" && snap.includes('"batchEvents":')) {
+    try { const p = JSON.parse(snap); if (Array.isArray(p.batchEvents) && p.batchEvents.length) batchIds = p.batchEvents; } catch {}
+  }
+  // a redone step is a new event (events only move forward); for a batch, record one redo event per step in order
   let id = null;
-  if (of) try { id = eventLog().append({ id: crypto.randomUUID(), runId: eventLog().get(of)?.runId || crypto.randomUUID(), step: 1, capability: "redo", args: { of },
-    actor: "streamer", risk: "undoable", state: "applied", revisionBefore: project.revision ?? null, revisionAfter: null, at: new Date().toISOString() }).id; } catch { id = null; }
-  runtime.undo.push(id ? withEventId(counterSnapshot(snap), id) : counterSnapshot(snap));
+  let nextCounter = counterSnapshot(snap);
+  if (batchIds && batchIds.length) {
+    const redoneIds = [];
+    const runId = (of && eventLog().get(of)?.runId) || crypto.randomUUID();
+    for (let i = 0; i < batchIds.length; i++) {
+      try {
+        redoneIds.push(eventLog().append({ id: crypto.randomUUID(), runId, step: i + 1, capability: "redo", args: { of: batchIds[i] },
+          actor: "streamer", risk: "undoable", state: "applied", revisionBefore: project.revision ?? null, revisionAfter: null, at: new Date().toISOString() }).id);
+      } catch {}
+    }
+    id = redoneIds[0] || null;
+    if (redoneIds.length) {
+      try { const c = JSON.parse(nextCounter); c.batchEvents = redoneIds; nextCounter = JSON.stringify(c); } catch {}
+    }
+  } else if (of) {
+    try { id = eventLog().append({ id: crypto.randomUUID(), runId: eventLog().get(of)?.runId || crypto.randomUUID(), step: 1, capability: "redo", args: { of },
+      actor: "streamer", risk: "undoable", state: "applied", revisionBefore: project.revision ?? null, revisionAfter: null, at: new Date().toISOString() }).id; } catch { id = null; }
+  }
+  runtime.undo.push(id ? withEventId(nextCounter, id) : nextCounter);
   restoreSnapshot(snap);
   pruneSelection();
   scheduleSave(); renderInspector();
 }
-
 /** A command for this tab from outside it (POST /api/ui/command — an agent in Cindy, the transcript panel):
  *  undo / redo run the tab's own undo stack, seek moves the playhead, state only reports. The answer goes back
  *  on /api/ui/command/result; the first tab to answer wins. */
@@ -5483,7 +5817,7 @@ function addClipFromMedia(m, trackId, at) {
   trackId = trackId || defaultTrackFor(kind);
   const tr = TRACKS.find((t) => t.id === trackId);
   if (!tr || (kind === "audio") !== (tr.kind === "audio")) trackId = defaultTrackFor(kind);
-  if (isTrackLocked(trackId)) { toast(`${trackId} is locked — unlock it to add clips`); return null; }
+  if (isTrackLocked(trackId)) { toastTrackBlocked(trackId); return null; }
   // nothing could read its length (a recording cut off before it was saved): never placed at a made-up 5 s (europa P3)
   if (MediaLib.cannotCut(m)) { toast(uiText("own.media-cannot-cut", { name: m.name })); return null; }
   pushUndo();
@@ -5919,7 +6253,7 @@ function openMediaPicker(anchor, c) {
 }
 function closeMediaPicker() { if (runtime.mediaMenu) runtime.mediaMenu.close(); }
 function addTitle() {
-  if (isTrackLocked("V2")) { toast("V2 is locked — unlock it to add a title"); return; }
+  if (isTrackLocked("V2")) { toastTrackBlocked("V2"); return; }
   pushUndo();
   const c = {
     id: "c_" + uid(), mediaId: null, kind: "text", track: "V2",
@@ -5933,7 +6267,7 @@ function addTitle() {
   selectClip(c.id); scheduleSave();
 }
 function addAdjust() {
-  if (isTrackLocked("V3")) { toast("V3 is locked — unlock it to add an adjustment layer"); return; }
+  if (isTrackLocked("V3")) { toastTrackBlocked("V3"); return; }
   pushUndo();
   const c = {
     id: "c_" + uid(), mediaId: null, kind: "adjust", track: "V3",
@@ -5962,6 +6296,35 @@ function rippleDeleteSelected() {
   setSelection([]);
   state.dirtyTimeline = true;
   scheduleSave(); renderInspector();
+}
+/** Copy selected visual clip(s) in-place onto an upper available video overlay track
+ *  as a single undoable step without lengthening total project duration. */
+function duplicateSelectedToOverlay(targetTrack) {
+  const explicitTrack = typeof targetTrack === "string" && targetTrack ? targetTrack : undefined;
+  const sel = selectedClips().filter((c) => c.kind !== "audio");
+  if (!sel.length) {
+    toast("Select a visual clip to duplicate to an overlay track");
+    return null;
+  }
+  const tracksBefore = TRACKS.map((t) => ({ id: t.id, kind: t.kind }));
+  const baseSnap = undoSnapshot();
+  const snapObj = baseSnap ? JSON.parse(baseSnap) : { clips: JSON.parse(JSON.stringify(project.clips)), markers: JSON.parse(JSON.stringify(project.markers || [])), comps: JSON.parse(JSON.stringify(project.comps || [])) };
+  const snapWithTracks = JSON.stringify({ ...snapObj, tracks: project.tracks ? JSON.parse(JSON.stringify(project.tracks)) : tracksBefore });
+  const r = EDIT.duplicateToOverlay(sel, explicitTrack ? { track: explicitTrack } : {});
+  if (r.error) {
+    if (r.code === "LOCKED") toastLocked(false, explicitTrack || null);
+    else toast(r.error);
+    return null;
+  }
+  pushUndo(r.addedTracks.length ? snapWithTracks : (baseSnap || JSON.stringify(snapObj)));
+  setSelection(r.created.map((c) => c.id));
+  state.dirtyTimeline = true;
+  if (typeof rebuildClips === "function") rebuildClips();
+  scheduleSave(); renderInspector();
+  const destTracks = [...new Set(r.created.map((c) => c.track))].join(", ");
+  const srcTracks = [...new Set(sel.map((c) => c.track))].join(", ");
+  toast(sayUi("own.toast-dup-overlay", { to: destTracks, from: srcTracks }, `Duplicated to overlay track ${destTracks} (from ${srcTracks})`));
+  return r;
 }
 const GAP_EPS = MontClipEdit.GAP_EPS;
 /* Sync-safe close (EDIT.closeGapAt): every targeted track must have a gap at
@@ -6193,6 +6556,7 @@ function playLimited() {
    clip once per frame can reuse it instead of triggering a second full scan). */
 function playStopAt(dur) {
   const d = Math.max(dur ?? projDur(), 0);
+  if (typeof loudestPreview !== "undefined" && loudestPreview && loudestPreview.kind === "timeline") return Math.min(d, loudestPreview.to);
   if (!playLimited()) return d;
   const { end } = playRange();
   if (state.time > end + 1e-4) return d;
@@ -6288,15 +6652,22 @@ function buildTrackDOM() {
   els.tracks.innerHTML = "";
   for (const t of TRACKS) {
     const on = isTrackEnabled(t.id);
+    const manualOff = state.disabledTracks.has(t.id);
+    const hiddenProt = isTrackHiddenProtected(t.id);
     const solo = state.soloId === t.id;
     const h = document.createElement("div");
-    h.className = "track-head" + (on ? "" : " disabled") + (solo ? " solo" : "");
+    h.className = "track-head" + (manualOff ? " disabled" : "") + (hiddenProt ? " hidden-protected" : "") + (solo ? " solo" : "");
     h.dataset.track = t.id;
     h.style.height = t.h + "px";
+    const pTitle = hiddenProt
+      ? sayUi("own.track-unhide-protect", null, "Protected & hidden: click to unprotect")
+      : sayUi("own.track-hide-protect", null, "Hide & protect track (hide output and block edits)");
     h.innerHTML =
-      `<button type="button" class="track-toggle" aria-pressed="${escapeHtml(on)}" ` +
-      `title="${on ? "Disable track" : "Enable track"}" style="color:${t.color}">` +
+      `<button type="button" class="track-toggle" aria-pressed="${escapeHtml(!manualOff)}" ` +
+      `title="${!manualOff ? "Disable track" : "Enable track"}" style="color:${t.color}">` +
       `${trackToggleIcon(t.kind)}</button>` +
+      `<button type="button" class="track-protect-btn${hiddenProt ? " active" : ""}" aria-pressed="${escapeHtml(hiddenProt)}" ` +
+      `aria-label="${escapeHtml(pTitle)}" title="${escapeHtml(pTitle)}"><svg class="track-ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.5L2.5 3.8v4.1c0 3.5 2.3 6.5 5.5 7.6 3.2-1.1 5.5-4.1 5.5-7.6V3.8L8 1.5zm-.6 7.6L5.6 7.3l-.9.9 2.7 2.7 4.1-4.1-.9-.9-3.2 3.2z"/></svg></button>` +
       `<button type="button" class="track-id">${escapeHtml(t.id)}</button>` +
       `<button type="button" class="track-lock" aria-pressed="false">${TRACK_LOCK_ICON}</button>` +
       `<button type="button" class="track-solo${solo ? " on" : ""}" aria-pressed="${escapeHtml(solo)}" ` +
@@ -6305,6 +6676,11 @@ function buildTrackDOM() {
       ev.preventDefault();
       ev.stopPropagation();
       toggleTrackEnabled(t.id);
+    });
+    h.querySelector(".track-protect-btn").addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleTrackHiddenProtected(t.id);
     });
     h.querySelector(".track-solo").addEventListener("click", (ev) => {
       ev.preventDefault();
@@ -8173,16 +8549,33 @@ const selectedClips = () => project.clips.filter((c) => state.selIds.has(c.id));
 /* Enable / lock / link toggles at the top of the inspector. They stay live
    while the clip is locked — this is where you unlock it. */
 function clipStatusBar(c) {
-  const locked = isGroupLocked(c), disabled = c.disabled === true;
+  const group = withLinked([c]);
+  const selfLocked = group.some((x) => x.locked === true);
+  const hidTrk = group.find((x) => isTrackHiddenProtected(x.track))?.track || null;
+  const lckTrk = group.find((x) => isTrackExplicitlyLocked(x.track))?.track || null;
+  const disabled = c.disabled === true;
   const linked = !!(c.linkGroup || c.linkedId);
   const canLink = !linked && (c.kind === "video" || c.kind === "audio") && c.unlinked === true;
   const b = (cmd, on, label, title, extra = "") =>
     `<button type="button" class="clip-flag${on ? " on" : ""}" data-clip-cmd="${escapeHtml(cmd)}" aria-pressed="${escapeHtml(on)}" title="${escapeHtml(shortcutTitle(title))}"${extra}>${escapeHtml(label)}</button>`;
+  let lockLabel, lockTitle;
+  if (selfLocked) {
+    lockLabel = sayUi("own.clip-locked-state", null, "Locked");
+    lockTitle = sayUi("own.clip-unlock-hint", null, "Click to unlock clip");
+  } else if (hidTrk) {
+    lockLabel = sayUi("own.clip-protected-by-track", { id: hidTrk }, `Protected (${hidTrk})`);
+    lockTitle = sayUi("own.toast-blocked-hidden", { id: hidTrk }, "Track is hidden & protected");
+  } else if (lckTrk) {
+    lockLabel = sayUi("own.clip-locked-by-track", { id: lckTrk }, `Track locked (${lckTrk})`);
+    lockTitle = sayUi("own.toast-blocked-track", { id: lckTrk }, "Track is locked");
+  } else {
+    lockLabel = sayUi("own.clip-unlocked-state", null, "Unlocked");
+    lockTitle = sayUi("own.clip-lock-hint", null, "Click to lock — nothing can move or change it");
+  }
   return `<div class="clip-flags">` +
     b("disable", disabled, disabled ? "Disabled" : "Enabled",
       disabled ? "Hidden from preview and export — click to enable (Shift+E)" : "Click to disable: hide from preview and export without deleting (Shift+E)") +
-    b("lock", locked, locked ? "Locked" : "Unlocked",
-      locked ? (c.locked === true ? "Click to unlock" : `Locked by track ${c.track} or a linked clip`) : "Click to lock — nothing can move or change it") +
+    b("lock", selfLocked, lockLabel, lockTitle, (!selfLocked && (hidTrk || lckTrk)) ? " disabled" : "") +
     ((linked || canLink) ? b("link", linked, linked ? "Linked" : "Unlinked",
       linked ? "Video and audio move together — click to unlink (Ctrl/Cmd+L)" : "Click to relink with its audio (select both, Ctrl/Cmd+L)") : "") +
     `</div>`;
@@ -8649,7 +9042,7 @@ function renderInspector(lite) {
       ${row("Animation", `<select data-k="textAnim">${TEXT_ANIMS.map((a) => `<option ${a === p.textAnim ? "selected" : ""}>${escapeHtml(a)}</option>`).join("")}</select>`, "", "textAnim")}
       ${p.textAnim === "highlight" ? row("Highlight", `<input type="color" data-k="highlightColor" value="${escapeHtml(p.highlightColor || "#ffd166")}" title="The colour of the word being said">`, "", "highlightColor") : ""}
       ${Array.isArray(p.wordTimes) && p.wordTimes.length ? `<div class="insp-note">${p.caption ? "Caption: its" : "Its"} ${p.wordTimes.length} words follow the speech${
-        String(p.text || "").split(/\s+/).filter(Boolean).length === p.wordTimes.length ? ", so Word rate doesn't apply"
+        (typeof MontClipCaptions !== "undefined" && MontClipCaptions.hasValidClipWords ? MontClipCaptions.hasValidClipWords(c) : String(p.text || "").split(/\s+/).filter(Boolean).length === p.wordTimes.length) ? ", so Word rate doesn't apply"
           : " — the text now has another number of words, so they are spread over the clip; Add captions again to re-time them"}.</div>`
         : slider("wordRate", 0.05, 0.6, 0.01, p.wordRate, "s")}
     </div>`;
@@ -8723,7 +9116,19 @@ function renderInspector(lite) {
         state.dirtyTimeline = true; inspPropGen++;
         if (k === "matte") renderInspector();
       }
-      else { c.props[k] = v; if (k === "text") state.dirtyTimeline = true; }
+      else {
+        const prevText = k === "text" && c.props ? c.props.text : undefined;
+        c.props[k] = v;
+        if (k === "text") {
+          if (typeof MontClipCaptions !== "undefined" && MontClipCaptions.reconcileClipWords) {
+            MontClipCaptions.reconcileClipWords(c, prevText, { props: { text: v } });
+            const animSel = els.inspector.querySelector('[data-k="textAnim"]');
+            if (animSel && c.props.textAnim && animSel.value !== c.props.textAnim) animSel.value = c.props.textAnim;
+            if (!c.props.wordTimes) els.inspector.querySelector(".insp-note")?.remove();
+          }
+          state.dirtyTimeline = true;
+        }
+      }
       const valEl = els.inspector.querySelector(`[data-val="${k}"]`);
       if (valEl) valEl.textContent = input.value + (valEl.dataset.unit || "");
       scheduleSave();
@@ -8861,6 +9266,7 @@ function renderInspector(lite) {
   }
   els.inspector.querySelectorAll("[data-clip-cmd]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (btn.disabled) return;
       const cmd = btn.dataset.clipCmd;
       if (!state.selIds.has(c.id)) selectClip(c.id);
       if (cmd === "disable") toggleClipsDisabled();
@@ -9877,6 +10283,7 @@ function getClipEl(c) {
   // a proxy is smaller than the original: fit "none" (native pixels) scales it back up
   el._fcScale = src !== m.src && m.height > 0 ? (proxyOf(m)?.height || m.height) / m.height : 1;
   runtime.clipEls.set(c.id, el);
+  applyPreviewTrackMute(c.id, el);   // a file whose picked track isn't the first one: muted, never the wrong sound (#425 C)
   hookAudio(c, el);
   return el;
 }
@@ -10547,13 +10954,13 @@ function setDuckKeys(c, keys) {
 }
 /** Timeline spans with sound on the voice clips (each measured after its
  *  channel routing, scaled by its clip gain and static volume). */
-async function voiceRegions(voices, threshold, minLen, heard, { analysis = false } = {}) {
+async function voiceRegions(voices, threshold, minLen, heard) {
   const lists = [];
   for (const v of voices) {
     const m = getMedia(v.mediaId);
     if (!m) continue;
     let buf;
-    try { buf = await getAudioBuffer(m, { analysis }); } catch { continue; }   // silences listen to the picked track; auto-duck to the exported one
+    try { buf = await getAudioBuffer(m); } catch { continue; }   // the entry's track, the one the export uses (#397)
     heard?.add(v.id);   // read and measured: its quiet is real quiet, not a file that failed to decode
     const a = clamp(Math.floor(v.in * buf.sampleRate), 0, buf.length);
     const b = clamp(Math.ceil(mediaTimeAt(v, clipEnd(v)) * buf.sampleRate), a, buf.length);
@@ -10614,7 +11021,7 @@ async function findSilences(clips, opts = silenceOptions()) {
   state.silenceBusy = true;   // the Inspector shows Listening… with Cancel meanwhile
   renderInspector();
   let sound;
-  try { sound = await voiceRegions(groups.flat(), opts.threshold, MontClipSilence.MIN_SOUND, heard, { analysis: true }); }
+  try { sound = await voiceRegions(groups.flat(), opts.threshold, MontClipSilence.MIN_SOUND, heard); }
   finally { if (gen === silenceGen) state.silenceBusy = false; }
   if (gen !== silenceGen) return;   // a newer Find took over, or Cancel
   renderInspector();   // Listening… → Find again, whatever comes next
@@ -11115,7 +11522,7 @@ function buildTranscriptPage() {
     const st = q("[data-tr-cap-style]").value;
     try { list = MontClipCaptions.parse(await f.text()); } catch (e) { toast(e.message); return; }
     const m = MontClipCaptions.metrics(st, project.width, project.height);
-    placeCaptions(MontClipCaptions.fit(list, m.chars, m.lines), st, `from ${f.name}`);
+    placeCaptions(MontClipCaptions.fit(list, { maxWeightedWidth: m.maxWeightedWidth, lines: m.lines }), st, `from ${f.name}`);
   });
   q("[data-tr-cut-sel]").addEventListener("click", cutTranscriptSelection);
   // a gap's time (trGapsHtml): click or Enter
@@ -11288,8 +11695,8 @@ function paintTranscriptMarks() {
   E.foot.classList.toggle("hidden", !s);
   if (s) {
     const w = trState.words;
-    const txt = MontClipTranscribe.text(w, s.i, s.j);
-    E.selText.textContent = uiText(s.j === s.i ? "own.tr-selection-one" : "own.tr-selection", { n: s.j - s.i + 1, s: (w[s.j].e - w[s.i].s).toFixed(1), text: txt.length > 60 ? txt.slice(0, 57) + "…" : txt });
+    const txt = MontClipTranscribe.text(w, s.i, s.j), txtCps = Array.from(txt);
+    E.selText.textContent = uiText(s.j === s.i ? "own.tr-selection-one" : "own.tr-selection", { n: s.j - s.i + 1, s: (w[s.j].e - w[s.i].s).toFixed(1), text: txtCps.length > 60 ? txtCps.slice(0, 57).join("") + "…" : txt });
   }
 }
 function cutTranscriptSelection() {
@@ -11365,7 +11772,7 @@ function addCaptionsFromTranscript(styleKey) {
   const words = trState.words;
   if (!words.length) { toast("Transcribe the clips first — captions are made from their words"); return; }
   const m = C.metrics(styleKey, project.width, project.height);
-  placeCaptions(C.cues(words, { chars: m.chars, lines: m.lines, words: m.words, maxDur: m.maxDur, fps: projectFps() }), styleKey, "");
+  placeCaptions(C.cues(words, { maxWeightedWidth: m.maxWeightedWidth, lines: m.lines, words: m.words, maxDur: m.maxDur, fps: projectFps() }), styleKey, "");
 }
 /** Put caption cues on the timeline (replacing the captions there), as one undo step. */
 function placeCaptions(list, styleKey, from) {
@@ -11527,6 +11934,104 @@ function keepHighlightRanges(ranges) {
   applyProject(plan.project); pushUndo(snap); setSelection([]); setTime(0); scheduleSave(); renderTranscript(true);
   return plan;
 }
+/* ── Loudest 6s candidate preview (#387) ── */
+let loudestPreview = null;
+let loudestPreviewGen = 0;
+function setLoudestBtnState(btn, on) {
+  if (!btn) return;
+  btn.classList.toggle("on", !!on);
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+  const isAs = btn.getAttribute("data-as-act") === "loudest";
+  btn.textContent = uiText(on ? (isAs ? "own.as-loudest-stop" : "own.hl-loudest-stop") : (isAs ? "own.as-loudest" : "own.hl-loudest"));
+}
+function clearAutoListenAudio(a) {
+  if (!a) return;
+  if (a._asStopAt) { a.removeEventListener("timeupdate", a._asStopAt); a._asStopAt = null; }
+  if (a._asLoaded) { a.removeEventListener("loadedmetadata", a._asLoaded); a._asLoaded = null; }
+}
+function stopLoudestPreview(opts = {}) {
+  loudestPreviewGen++;
+  const cur = loudestPreview;
+  if (!cur) return;
+  loudestPreview = null;
+  if (cur.timer) clearInterval(cur.timer);
+  setLoudestBtnState(cur.btn, false);
+  if (cur.kind === "audio" && AUTO.el) {
+    const cardEl = [...AUTO.el.querySelectorAll("[data-as-card]")].find((el) => el.getAttribute("data-as-card") === cur.cardId);
+    const liveBtn = cardEl && cardEl.querySelector('[data-as-act="loudest"]');
+    if (liveBtn && liveBtn !== cur.btn) setLoudestBtnState(liveBtn, false);
+  }
+  if (cur.kind === "timeline") {
+    if (cur.prevSettings) {
+      state.workAreaPlay = cur.prevSettings.limit;
+      if (state.previewRate !== cur.prevSettings.rate) setPreviewRate(cur.prevSettings.rate);
+    }
+    if (!opts.fromPause && state.playing) pause();
+  } else if (cur.kind === "audio" && cur.audio) {
+    if (cur.onLoaded) cur.audio.removeEventListener("loadedmetadata", cur.onLoaded);
+    if (!cur.audio.paused) cur.audio.pause();
+  }
+}
+function startLoudestPreview(win, btn, dialog) {
+  if (!win) return;
+  if (loudestPreview && loudestPreview.btn === btn) { stopLoudestPreview(); return; }
+  stopLoudestPreview();
+  const gen = ++loudestPreviewGen;
+  const prevSettings = { limit: state.workAreaPlay, rate: state.previewRate };
+  const projectId = runtime.projectId;
+  state.workAreaPlay = false;
+  if (state.previewRate !== 1) setPreviewRate(1);
+  setTime(win.from);
+  const cur = { kind: "timeline", from: win.from, to: win.to, peak: win.peak, btn, dialog, projectId, prevSettings, timer: null };
+  loudestPreview = cur;
+  setLoudestBtnState(btn, true);
+  play();
+  if (loudestPreview !== cur) return;
+  cur.timer = setInterval(() => {
+    if (loudestPreview !== cur || gen !== loudestPreviewGen) { clearInterval(cur.timer); return; }
+    if ((dialog && (!dialog.isConnected || !dialog.open)) || runtime.projectId !== projectId) { stopLoudestPreview(); return; }
+    if (state.time >= win.to - 1e-4) { setTime(win.to); stopLoudestPreview(); return; }
+    if (!state.playing) stopLoudestPreview({ fromPause: true });
+  }, 25);
+}
+function autoLoudestWindow(c) {
+  const rec = c && autoRec(c.mediaId);
+  return rec && rec.loudness ? MontClipHighlightCandidates.loudestWindow(rec.loudness, c.s, c.e) : null;
+}
+function autoLoudestToggle(c, btn) {
+  const win = autoLoudestWindow(c);
+  if (!win || !AUTO.el) return;
+  if (loudestPreview && loudestPreview.kind === "audio" && loudestPreview.cardId === c.id) { stopLoudestPreview(); return; }
+  const m = autoMedia(c.mediaId), a = AUTO.el.querySelector("[data-as-audio]") || AUTO.el.querySelector("audio");
+  if (!m || !a) return;
+  stopLoudestPreview();
+  clearAutoListenAudio(a);
+  if (!a.paused) a.pause();
+  if (state.playing) pause();
+  const gen = ++loudestPreviewGen, projectId = runtime.projectId;
+  if (a.getAttribute("src") !== m.src) { a.preload = "metadata"; a.src = m.src; a.setAttribute("src", m.src); if (typeof a.load === "function") a.load(); }
+  setPlayerStart(a, playerStart(m, m.src));
+  const cur = { kind: "audio", cardId: c.id, from: win.from, to: win.to, peak: win.peak, btn, audio: a, projectId, started: false, onLoaded: null, timer: null };
+  loudestPreview = cur;
+  setLoudestBtnState(btn, true);
+  const go = () => {
+    if (loudestPreview !== cur || gen !== loudestPreviewGen) return;
+    a.currentTime = win.from;
+    const p = a.play();
+    cur.started = !a.paused;
+    if (p && typeof p.then === "function") p.then(() => { if (loudestPreview === cur) cur.started = true; }, () => { if (loudestPreview === cur) stopLoudestPreview(); });
+  };
+  if (a.readyState >= 1) go();
+  else { cur.onLoaded = go; a.addEventListener("loadedmetadata", go, { once: true }); if (typeof a.load === "function" && a.networkState === 0) a.load(); }
+  cur.timer = setInterval(() => {
+    if (loudestPreview !== cur || gen !== loudestPreviewGen) { clearInterval(cur.timer); return; }
+    const st = autoState();
+    if (!AUTO.el || !AUTO.el.open || runtime.projectId !== projectId || st.step !== "review") { stopLoudestPreview(); return; }
+    if (cur.started && (a.currentTime >= win.to - 0.02 || a.ended)) { a.pause(); a.currentTime = win.to; stopLoudestPreview(); return; }
+    if (cur.started && a.paused) stopLoudestPreview();
+  }, 25);
+}
+/* ── end Loudest 6s candidate preview (#387) ── */
 async function showHighlightCandidates() {
   if (state.exporting || state.gesture || state.compCtx) { toast(uiText("own.hl-busy")); return; }
   const say = (key, vars) => escapeHtml(uiText(key, vars));
@@ -11543,7 +12048,7 @@ async function showHighlightCandidates() {
   back.addEventListener("click", () => { pause(); back.hidden = true; dialog.showModal(); });
   let folding = false;
   document.body.append(dialog, back); dialog.showModal();
-  dialog.addEventListener("close", () => { if (folding) { folding = false; return; } dialog.remove(); back.remove(); });
+  dialog.addEventListener("close", () => { if (folding) { folding = false; return; } stopLoudestPreview(); dialog.remove(); back.remove(); });
   const status = dialog.querySelector("[data-hl-status]"), list = dialog.querySelector("[data-hl-list]"), keep = dialog.querySelector("[data-hl-keep]");
   const signature = JSON.stringify(projectJSON()), projectId = runtime.projectId;
   const current = () => dialog.isConnected && JSON.stringify(projectJSON()) === signature && runtime.projectId === projectId;
@@ -11563,15 +12068,19 @@ async function showHighlightCandidates() {
     card.className = "hl-card"; card.dataset.hlCard = String(i); card.dataset.hlRange = c.from + "-" + c.to;
     // m:ss.t and the length (VV, #52: 00:09:05 read as nine minutes five seconds)
     const when = MontClipHighlightCandidates.clock(c.from) + "–" + MontClipHighlightCandidates.clock(c.to) + uiText("own.hl-dur", { s: MontClipHighlightCandidates.seconds(c.to - c.from) });
+    const loudWin = MontClipHighlightCandidates.loudestWindow(sig.loudness, c.from, c.to);
     card.innerHTML = `<label><input type="checkbox" data-hl-pick> <strong>${escapeHtml(when)}</strong></label>
-      ${c.text ? `<p class="hl-text">${escapeHtml(c.text.length > 120 ? c.text.slice(0, 120) + "…" : c.text)}</p>` : ""}
+      ${c.text ? `<p class="hl-text">${escapeHtml(Array.from(c.text).length > 120 ? Array.from(c.text).slice(0, 120).join("") + "…" : c.text)}</p>` : ""}
       <ul>${c.reasons.map((r) => { const t = highlightReasonText(r); return `<li data-hl-reason="${escapeHtml(r.signal)}" title="${escapeHtml(t.title)}">${escapeHtml(t.text)}</li>`; }).join("")}</ul>
-      <button type="button" class="btn tiny" data-hl-jump>${say("own.hl-jump")}</button>`;
-    card.querySelector("[data-hl-jump]").addEventListener("click", () => { folding = true; dialog.close(); back.hidden = false; pause(); setTime(c.from); play(); });
+      <div class="hl-actions">${loudWin ? `<button type="button" class="btn tiny" data-hl-loudest aria-pressed="false">${say("own.hl-loudest")}</button>` : ""}<button type="button" class="btn tiny" data-hl-jump>${say("own.hl-jump")}</button></div>`;
+    const loudBtn = loudWin ? card.querySelector("[data-hl-loudest]") : null;
+    if (loudBtn) loudBtn.addEventListener("click", () => startLoudestPreview(loudWin, loudBtn, dialog));
+    card.querySelector("[data-hl-jump]").addEventListener("click", () => { stopLoudestPreview(); folding = true; dialog.close(); back.hidden = false; pause(); setTime(c.from); play(); });
     card.querySelector("[data-hl-pick]").addEventListener("change", (e) => { e.target.checked ? picked.add(i) : picked.delete(i); keep.disabled = !picked.size; });
     list.append(card);
   });
   keep.addEventListener("click", () => {
+    stopLoudestPreview();
     if (!current()) { status.textContent = uiText("own.hl-changed"); return; }
     const ranges = [...picked].map((i) => cards[i]).sort((x, y) => x.from - y.from).map((c) => ({ from: c.from, to: c.to }));
     try { keepHighlightRanges(ranges); dialog.close(); toast(uiText("own.hl-kept", { n: ranges.length })); }
@@ -11622,7 +12131,7 @@ function autoPlaceCaptions(placed, at0, end) {
   const words = T.layout(entries).filter((w) => w.s >= at0 - 1e-6 && w.e <= end + 1e-6);
   if (!words.length && !sung.length) return 0;
   const style = (typeof transcribeSettings === "function" && transcribeSettings().captionStyle) || C.DEFAULT_STYLE, mt = C.metrics(style, project.width, project.height);
-  const cues = (words.length ? C.cues(words, { chars: mt.chars, lines: mt.lines, words: mt.words, maxDur: mt.maxDur, fps: projectFps() }).filter((q) => q.start >= at0 - 1e-6) : [])
+  const cues = (words.length ? C.cues(words, { maxWeightedWidth: mt.maxWeightedWidth, lines: mt.lines, words: mt.words, maxDur: mt.maxDur, fps: projectFps() }).filter((q) => q.start >= at0 - 1e-6) : [])
     .concat(sung).sort((x, y) => x.start - y.start);
   if (!cues.length) return 0;
   const lane = C.trackFor({ ...project, tracks: serializeTracks() }, at0, end);
@@ -11791,10 +12300,11 @@ function autoBuild() {
   AUTO.el = d;
   d.querySelector("[data-as-close]").addEventListener("click", () => d.close());
   d.addEventListener("cancel", (e) => { e.preventDefault(); d.close(); });
-  d.addEventListener("close", () => { const a = d.querySelector("[data-as-audio]"); a.pause(); });
+  d.addEventListener("close", () => { stopLoudestPreview(); const a = d.querySelector("[data-as-audio]"); clearAutoListenAudio(a); a.pause(); });
   // the editor's shortcuts listen on window: none of them may act on the timeline behind the dialog
   d.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && !isTypingTarget(document.activeElement)) { e.preventDefault(); autoUndo(); }
+    if (e.key === " " && loudestPreview && !isTypingTarget(document.activeElement) && (!e.target || e.target.tagName !== "BUTTON")) { e.preventDefault(); stopLoudestPreview(); }
     // Tab stays in the dialog: past the last control it comes back to the first, and the other way round (VV, #96)
     if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) {
       const f = [...d.querySelectorAll('button, input, select, textarea, summary, [href], [tabindex]:not([tabindex="-1"])')]
@@ -11815,6 +12325,7 @@ function autoBuild() {
 function autoRender(step) {
   const st = autoState(), d = AUTO.el;
   if (!d) return;
+  if (step !== "review") stopLoudestPreview();
   st.step = step;
   // 「第 2 步，共 4 步：找高光」: one page is one step, and a page back changes the number with it (#283)
   const sl = MontClipAutoSlices.stepLine(step), line = d.querySelector("[data-as-stepline]");
@@ -11829,6 +12340,10 @@ function autoRender(step) {
   body.dataset.step = step;
   // 整场一览 is not among them: it follows the window width until the streamer opens or closes it (autoOverviewHtml, st.ovOpen)
   if (same) { body.querySelectorAll("details").forEach((x, i) => { if (open[i] && !x.matches("[data-as-ov]")) x.open = true; }); body.scrollTop = top; } else body.scrollTop = 0;
+  if (loudestPreview && loudestPreview.kind === "audio") {
+    if (!st.clips.some((x) => x.id === loudestPreview.cardId)) stopLoudestPreview();
+    else loudestPreview.btn = d.querySelector(`[data-as-card="${CSS.escape(loudestPreview.cardId)}"] [data-as-act="loudest"]`);
+  }
   autoFooter();
   // the focus stays in the dialog when it is drawn again: the same button if it is still there, else the dialog (VV on
   // 12f4f21: it fell to the page, so Ctrl+Z went to the timeline behind the dialog instead of undoing the card)
@@ -12099,6 +12614,7 @@ function autoCardHtml(c, i) {
   const song = c.kind === "song", why = MontClipAutoSlices.cardReasons(c).map((r) => highlightReasonText(r).text).join(" · ");
   // v12: the subtitle line is the tooltip of 〔按歌词校准字幕〕 (once the card can use it)
   const subs = song && autoState().subs && autoSubMode() === "local" && autoSubCount(c) != null ? autoSay("as-sub-line", { n: autoSubCount(c) }) : "";
+  const loudWin = autoLoudestWindow(c), loudOn = !!(loudestPreview && loudestPreview.kind === "audio" && loudestPreview.cardId === c.id);
   // a song card is 「{time} 那段 · 可能在唱歌」 until songs.js reaches the naming gate (Deja; auto-slices.js)
   return `<article class="as-clip${c.on ? "" : " off"}" data-as-card="${escapeHtml(c.id)}">
     <div class="as-clip-h"><input type="checkbox" data-as-act="toggle"${c.on ? " checked" : ""} aria-label="${autoSay("as-tick")}">
@@ -12107,6 +12623,7 @@ function autoCardHtml(c, i) {
         ${c.added ? `<p class="as-why"><b>${autoSay("as-added-why")}</b></p>` : c.changedFrom ? `<p class="as-why"><b>${autoSay("as-marked-why")}</b></p>` : why ? `<p class="as-why">${autoSay("as-why")}<b>${escapeHtml(why)}</b></p>` : ""}${autoHabitLineHtml(c)}</div></div>
     ${c.on ? `<div class="as-trim">${autoEdgeHtml(c, "s")}${autoEdgeHtml(c, "e")}</div>` : `<p class="as-small">${autoSay("as-tick-to-adjust")}</p>`}
     <div class="as-actions"><button type="button" class="btn tiny as-play" data-as-act="play">${autoSay("as-play")}</button>
+      ${loudWin ? `<button type="button" class="btn tiny${loudOn ? " on" : ""}" data-as-act="loudest" aria-pressed="${loudOn ? "true" : "false"}">${autoSay(loudOn ? "as-loudest-stop" : "as-loudest")}</button>` : ""}
       <button type="button" class="btn tiny" data-as-act="fine">${autoSay("as-fine")}</button>
       ${song && autoLyricsAvailable(c) ? `<button type="button" class="btn tiny" data-as-act="lyrics" data-as-lyrics${subs ? " data-as-sub-line" : ""} title="${escapeHtml(c.lyricCues ? autoSay("as-lyrics-again-title", { n: c.lyricN || 0 }) : [subs, autoSongKey("as-lyrics") !== "as-lyrics" ? autoSay(autoSongKey("as-lyrics")) : ""].filter(Boolean).join("\n"))}">${c.lyricCues ? autoSay("as-lyrics-again", { n: c.lyricN || 0 }) : autoSay("as-lyrics")}</button>` : ""}
       <button type="button" class="as-drop" data-as-act="drop">${autoSay("as-drop")}</button></div></article>`;
@@ -12416,6 +12933,7 @@ function autoClick(e) {
     const msg = uiText(`own.as-moved-${w === "s" ? "start" : "end"}-${d > 0 ? "later" : "earlier"}`, { name: autoName(c), d: Math.abs(d) });
     autoToastKept(msg, autoKeepMove(c, w, (w === "s" ? c.s : c.e) - was)); return;
   }
+  if (act === "loudest") { autoLoudestToggle(c, b); return; }
   if (act === "listen") { autoListen(c, b.dataset.asW); return; }
   if (act === "play") { autoPreview(c); return; }
   if (act === "drop") {
@@ -12474,20 +12992,26 @@ function autoDragStart(e) {
 }
 /* hear 8 seconds at a start or an end; preview a whole card */
 function autoListen(c, w) {
-  const m = autoMedia(c.mediaId), a = AUTO.el.querySelector("[data-as-audio]");
-  if (!m) return;
+  const m = autoMedia(c.mediaId), a = AUTO.el && (AUTO.el.querySelector("[data-as-audio]") || AUTO.el.querySelector("audio"));
+  if (!m || !a) return;
+  stopLoudestPreview();
+  clearAutoListenAudio(a);
   const from = w === "s" ? c.s : Math.max(c.s, c.e - 8), to = w === "s" ? Math.min(c.e, c.s + 8) : c.e;
   if (state.playing) pause();
-  if (a.getAttribute("src") !== m.src) a.src = m.src;
+  if (a.getAttribute("src") !== m.src) { a.preload = "metadata"; a.src = m.src; a.setAttribute("src", m.src); if (typeof a.load === "function") a.load(); }
   setPlayerStart(a, playerStart(m, m.src));
-  const stopAt = () => { if (a.currentTime >= to) { a.pause(); a.removeEventListener("timeupdate", stopAt); } };
+  const stopAt = () => { if (a.currentTime >= to) { a.pause(); a.removeEventListener("timeupdate", stopAt); if (a._asStopAt === stopAt) a._asStopAt = null; } };
+  a._asStopAt = stopAt;
   a.addEventListener("timeupdate", stopAt);
-  const go = () => { a.currentTime = from; a.play().catch(() => {}); };
-  a.readyState >= 1 ? go() : a.addEventListener("loadedmetadata", go, { once: true });
+  const go = () => { if (a._asLoaded === go) a._asLoaded = null; a.currentTime = from; a.play().catch(() => {}); };
+  if (a.readyState >= 1) go();
+  else { a._asLoaded = go; a.addEventListener("loadedmetadata", go, { once: true }); if (typeof a.load === "function" && a.networkState === 0) a.load(); }
 }
 function autoPreview(c) {
   const m = autoMedia(c.mediaId);
   if (!m) return;
+  stopLoudestPreview();
+  if (AUTO.el) { const a = AUTO.el.querySelector("[data-as-audio]"); clearAutoListenAudio(a); if (a && !a.paused) a.pause(); }
   if (state.playing) pause();
   const d = document.createElement("dialog");
   d.className = "as-preview";
@@ -12909,7 +13433,7 @@ async function findBeats(c) {
   renderInspector();
   toast("Listening for the beat…");
   try {
-    const buf = await getAudioBuffer(m, { analysis: true });
+    const buf = await getAudioBuffer(m);
     await new Promise((res) => setTimeout(res, 0));   // let "Listening…" paint and Cancel land before the analysis runs
     if (gen !== beatsGen) return;
     const a0 = clamp(Math.floor((c.in || 0) * buf.sampleRate), 0, buf.length);
@@ -14038,6 +14562,7 @@ function play() {
 function pause() {
   if (state.audioHold) setAudioHold(false);
   state.playing = false;
+  if (typeof stopLoudestPreview === "function" && loudestPreview) stopLoudestPreview({ fromPause: true });
   syncPlayButton();
   for (const el of runtime.clipEls.values()) { if (!el.paused) el.pause(); }
   if (state.exporting) finishExport(false);
@@ -16916,7 +17441,7 @@ async function readHighlightSource(c, cancelled, onFrame) {
   const done = () => ({ id: c.id, len: c.duration * sp, pic, aud, speed: sp });
   if (cancelled() || !media || media.audioChannels === 0 || +media.duration > HL_AUDIO_MAX_SECS) return done();
   try {
-    const buf = await getAudioBuffer(media, { analysis: true });
+    const buf = await getAudioBuffer(media);
     const a0 = Math.max(0, Math.floor((c.in || 0) * buf.sampleRate));
     const a1 = Math.min(buf.length, Math.ceil(((c.in || 0) + c.duration * sp) * buf.sampleRate));
     if (a1 > a0) {
@@ -18466,7 +18991,10 @@ function drawTextOnPath(c, p, local) {
   ctx2d.scale(sc, sc);
   const m = Motion.itemMatrix(it);
   ctx2d.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
-  const anim = TEXT_ANIMS.includes(p.textAnim) ? p.textAnim : "none";
+  let anim = TEXT_ANIMS.includes(p.textAnim) ? p.textAnim : "none";
+  if (p.caption && ["karaoke", "highlight", "word-pop"].includes(anim) && typeof MontClipCaptions !== "undefined" && MontClipCaptions.hasValidClipWords && !MontClipCaptions.hasValidClipWords({ start: c?.start, duration: c?.duration, props: p })) {
+    anim = "none";
+  }
   const rate = clamp(+p.wordRate || 0.15, 0.03, 2);
   let fam = p.font || "Segoe UI";
   if (anim === "font-cut") {   // swap the typeface rhythmically, then settle
@@ -18490,10 +19018,31 @@ function drawTextOnPath(c, p, local) {
   // Lay out every line along the path (line i sits i line-heights below it), glyph by glyph,
   // remembering the glyph's word and line so the animations can group them.
   const lines = textSourceString(p).split("\n");
+  const pathSegInfo = typeof MontClipCaptions !== "undefined" && MontClipCaptions.lineSegments ? MontClipCaptions.lineSegments(lines, p) : null;
   const glyphs = [];   // {g, w, d (centre along the path), line, word, ci (letter index), gi}
   const lineRuns = [];   // {from, to} along the path, per line
   let wi = 0, ci = 0, gi = 0;
   lines.forEach((ln, line) => {
+    const segs = pathSegInfo ? pathSegInfo.lines[line] : null;
+    if (segs) {
+      const flatGs = [];
+      for (const seg of segs) {
+        for (const g of graphemeSegments(seg.text)) flatGs.push({ g, space: seg.space, word: seg.space ? -1 : seg.wi });
+      }
+      const ws = flatGs.map((q) => ctx2d.measureText(q.g).width);
+      const total = ws.reduce((a, b) => a + b, 0) + ls * Math.max(0, flatGs.length - 1);
+      const base = (+p.pathOffset || 0) / 100 * track(line).length;
+      let d = p.pathAlign === "center" ? base - total / 2 : p.pathAlign === "end" ? base - total : base;
+      lineRuns.push({ from: d, to: d + total });
+      flatGs.forEach((q, j) => {
+        glyphs.push({ g: q.g, w: ws[j], d: d + ws[j] / 2, line, word: q.word >= 0 ? q.word : 0, ci: q.space ? -1 : ci, gi, space: q.space });
+        if (!q.space) ci++;
+        gi++;
+        d += ws[j] + ls;
+      });
+      wi = pathSegInfo.wordCount;
+      return;
+    }
     const gs = graphemeSegments(ln), ws = gs.map((g) => ctx2d.measureText(g).width);
     const total = ws.reduce((a, b) => a + b, 0) + ls * Math.max(0, gs.length - 1);
     const base = (+p.pathOffset || 0) / 100 * track(line).length;
@@ -18855,7 +19404,9 @@ function graphemeSegments(text) {
   const hit = _graphemeCache.get(key);
   if (hit) return hit;
   let segs;
-  if (typeof Intl !== "undefined" && Intl.Segmenter) {
+  if (typeof MontClipCaptions !== "undefined" && MontClipCaptions.graphemeUnits) {
+    segs = MontClipCaptions.graphemeUnits(key);
+  } else if (typeof Intl !== "undefined" && Intl.Segmenter) {
     if (!_graphemeSeg) _graphemeSeg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
     segs = [..._graphemeSeg.segment(key)].map((s) => s.segment);
   } else {
@@ -18948,8 +19499,36 @@ function textSourceString(p) {
 function wrapTextToWidth(ctx, text, maxW) {
   const out = [];
   const width = Math.max(1, maxW);
+  const splitFits = (tok) => {
+    if (ctx.measureText(tok).width <= width) return [tok];
+    const gs = graphemeSegments(tok), parts = [];
+    let cur = "";
+    for (const g of gs) {
+      const trial = cur + g;
+      if (cur && ctx.measureText(trial).width > width) { parts.push(cur); cur = g; }
+      else cur = trial;
+    }
+    if (cur) parts.push(cur);
+    return parts;
+  };
   for (const para of String(text).split("\n")) {
     if (!para) { out.push(""); continue; }
+    if (typeof MontClipCaptions !== "undefined" && MontClipCaptions.segmentLineTokens) {
+      const segs = MontClipCaptions.segmentLineTokens(para);
+      if (!segs.some((s) => !s.space)) { out.push(""); continue; }
+      let line = "", pendingSpace = "";
+      for (const seg of segs) {
+        if (seg.space) { if (line) pendingSpace = " "; continue; }
+        for (const piece of splitFits(seg.text)) {
+          const trial = line ? line + pendingSpace + piece : piece;
+          if (!line || ctx.measureText(trial).width <= width) line = trial;
+          else { out.push(line); line = piece; }
+          pendingSpace = "";
+        }
+      }
+      out.push(line);
+      continue;
+    }
     const words = para.split(/\s+/).filter(Boolean);
     if (!words.length) { out.push(""); continue; }
     let line = words[0];
@@ -19059,7 +19638,10 @@ function drawText(c, p, local) {
   } else {
     y0 = -((nLines - 1) * lh) / 2;
   }
-  const anim = TEXT_ANIMS.includes(p.textAnim) ? p.textAnim : "none";
+  let anim = TEXT_ANIMS.includes(p.textAnim) ? p.textAnim : "none";
+  if (p.caption && ["karaoke", "highlight", "word-pop"].includes(anim) && typeof MontClipCaptions !== "undefined" && MontClipCaptions.hasValidClipWords && !MontClipCaptions.hasValidClipWords({ start: c?.start, duration: c?.duration, props: p })) {
+    anim = "none";
+  }
   const rate = clamp(+p.wordRate || 0.15, 0.03, 2);
   const align = p.align === "left" || p.align === "right" ? p.align : "center";
   const lineWidths = rawLines.map((ln) => ctx2d.measureText(ln).width);
@@ -19248,31 +19830,41 @@ function drawText(c, p, local) {
     });
     return;
   }
-  // word-based animations: lay words out manually, per-line, honoring alignment + direction
-  const spaceW = ctx2d.measureText(" ").width;
-  const nWords = rawLines.reduce((n, ln) => n + ln.split(/\s+/).filter(Boolean).length, 0);
+  // word-based animations: lay tokens out per-line (codepoint-safe for CJK, Emoji & English), honoring alignment + direction
+  const segLayout = typeof MontClipCaptions !== "undefined" && MontClipCaptions.lineSegments
+    ? MontClipCaptions.lineSegments(rawLines, p)
+    : {
+        lines: (() => {
+          let idx = 0;
+          return rawLines.map((ln) => ln.split(/(\s+)/).filter(Boolean).map((s) => (/\s/.test(s) ? { text: s, space: true, wi: -1 } : { text: s, space: false, wi: idx++ })));
+        })(),
+        wordCount: rawLines.reduce((n, ln) => n + ln.split(/\s+/).filter(Boolean).length, 0),
+      };
+  const nWords = segLayout.wordCount;
   const clk = wordClock(c, p, nWords, rate);
-  let wi = 0;
-  rawLines.forEach((ln, i) => {
+  segLayout.lines.forEach((segs, i) => {
+    if (!segs.length) return;
     const y = y0 + i * lh;
     const rtl = lineDirs[i] === "rtl";
-    const words = ln.split(/\s+/).filter(Boolean);
-    const widths = words.map((w) => ctx2d.measureText(w).width);
-    const wordsW = widths.reduce((a, b) => a + b, 0);
-    const gapN = Math.max(0, words.length - 1);
-    // After justify, ln already has expanded spaces — recreate that gap so word anims stay spread
-    const total = justify && gapN
-      ? lineWidths[i]
-      : wordsW + spaceW * gapN;
-    const gap = gapN ? (total - wordsW) / gapN : spaceW;
+    const widths = segs.map((seg) => ctx2d.measureText(seg.text).width);
+    const spaceCount = segs.reduce((n, seg) => n + (seg.space ? 1 : 0), 0);
+    const naturalTotal = widths.reduce((a, b) => a + b, 0);
+    const total = justify && spaceCount ? lineWidths[i] : naturalTotal;
+    const extraPerSpace = justify && spaceCount ? Math.max(0, (total - naturalTotal) / spaceCount) : 0;
     let x = runOrigin(lineCx(i), total, rtl);
-    words.forEach((word, j) => {
-      const w = widths[j];
+    segs.forEach((seg, si) => {
+      const w = widths[si] + (seg.space ? extraPerSpace : 0);
+      if (seg.space) {
+        x += rtl ? -w : w;
+        return;
+      }
+      const word = seg.text, wi = seg.wi;
       const cx = rtl ? x - w / 2 : x + w / 2;
-      const u = clamp((local - clk(wi)[0]) / 0.25, 0, 1);
+      const [wStart, wEnd] = clk(wi);
+      const u = clamp((local - wStart) / 0.25, 0, 1);
       if (anim === "highlight") { // every word shown; the one being said lit and lifted a little
         const on = wordIsCurrent(clk, wi, nWords, local);
-        const s = on ? 1 + 0.03 * backOut(clamp((local - clk(wi)[0]) / 0.15, 0, 1)) : 1;
+        const s = on ? 1 + 0.03 * backOut(clamp((local - wStart) / 0.15, 0, 1)) : 1;
         ctx2d.save();
         ctx2d.translate(cx, y);
         if (s !== 1) ctx2d.scale(s, s);
@@ -19294,11 +19886,31 @@ function drawText(c, p, local) {
       } else if (anim === "shake") { // continuous nervous jitter
         paint(word, cx + Math.sin(local * 31 + wi * 7.3) * size * 0.035,
                     y + Math.cos(local * 27 + wi * 3.1) * size * 0.035, 1, rtl);
-      } else { // karaoke: everything visible dim, spoken words at full strength
-        paint(word, cx, y, u >= 1 ? 1 : 0.3 + u * 0.7, rtl);
+      } else { // karaoke: everything visible dim, spoken codepoint/grapheme prefix at full strength
+        const ku = clamp((local - wStart) / Math.max(0.05, wEnd > wStart ? wEnd - wStart : 0.25), 0, 1);
+        const gs = graphemeSegments(word);
+        if (ku <= 0 || gs.length <= 1) {
+          paint(word, cx, y, ku >= 1 ? 1 : 0.3 + ku * 0.7, rtl);
+        } else if (ku >= 1) {
+          paint(word, cx, y, 1, rtl);
+        } else {
+          paint(word, cx, y, 0.3, rtl);
+          const scaled = ku * gs.length, fullCount = Math.floor(scaled), frac = scaled - fullCount;
+          if (fullCount > 0) {
+            const lit = gs.slice(0, fullCount).join("");
+            const litW = ctx2d.measureText(lit).width;
+            paint(lit, typewriterX(cx, w, litW, rtl), y, 1, rtl);
+          }
+          if (frac > 1e-3 && fullCount < gs.length) {
+            const pre = fullCount > 0 ? gs.slice(0, fullCount).join("") : "";
+            const preW = pre ? ctx2d.measureText(pre).width : 0;
+            const curG = gs[fullCount], curW = ctx2d.measureText(curG).width;
+            const gcx = rtl ? (cx + w / 2 - preW - curW / 2) : (cx - w / 2 + preW + curW / 2);
+            paint(curG, gcx, y, frac * 0.7, rtl);
+          }
+        }
       }
-      x += rtl ? -(w + gap) : (w + gap);
-      wi++;
+      x += rtl ? -w : w;
     });
   });
 }
@@ -21114,7 +21726,8 @@ function exportCheckPlan(t0, t1) {
     const a = Math.max(c.start, t0), b = Math.min(clipEnd(c), t1);
     const m = getMedia(c.mediaId);
     if (b - a < 0.05 || !m || !isLocalSrc(m.src) || !(clipAudioGain(evalProps(c, (a + b) / 2)) > 0.001)) continue;
-    audio.push({ src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))) });
+    // the source's own track: the check must read the stream the export mixed, or a lost sound looks like a silent file (#425)
+    audio.push({ src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))), audioTrack: pickedTrack(m) });
   }
   return { video, audio };
 }
@@ -21256,7 +21869,8 @@ function exportSilentSegments(results) {
   }
   const round = (v) => Math.round(v * 1000) / 1000;
   return [...seg.values()].filter((s) => s.quiet).map(({ r }) => r).sort((x, y) => x.t - y.t)
-    .map((r) => ({ n: r.n ?? null, t: round(r.t), src: r.src, at: round(Math.max(0, r.m0)), dur: round(Math.min(30, r.m1 - r.m0)) }));
+    .map((r) => ({ n: r.n ?? null, t: round(r.t), src: r.src, at: round(Math.max(0, r.m0)), dur: round(Math.min(30, r.m1 - r.m0)),
+      audioTrack: pickedTrack(getMedia(r.c.mediaId) || {}) }));
 }
 /** → {buf, at, m0, m1}: an AudioBuffer of clip c's audio for timeline a…b, the media time its first sample is at, and the
  *  part of the file the clip plays (m0…m1). With a server only that part is read (/api/audio-window): a window that
@@ -21267,9 +21881,10 @@ async function exportAudioSource(m, c, a, b, windows = new Map()) {
   if (state.connected && !isCrossOriginSrc(m.src)) {
     const from = Math.max(0, Math.floor((m0 - AUDIO_WINDOW_PAD) * 1000) / 1000), to = Math.ceil((m1 + AUDIO_WINDOW_PAD) * 1000) / 1000;
     if (to - from <= 3600) {
-      // track 0 whatever the entry picks for analysis: the export keeps the whole sound (JJ on #177)
-      const key = `${m.src}|${from}|${to}`;
-      if (!windows.has(key)) windows.set(key, fetch(`/api/audio-window?src=${encodeURIComponent(m.src)}&from=${from}&to=${to}&track=0`)
+      // the entry's track (the one every reader uses, #397): the export is the sound the streamer picked, never a mix
+      const track = pickedTrack(m);
+      const key = `${m.src}|${track}|${from}|${to}`;
+      if (!windows.has(key)) windows.set(key, fetch(`/api/audio-window?src=${encodeURIComponent(m.src)}&from=${from}&to=${to}&track=${track}`)
         .then((r) => (r.ok ? r.arrayBuffer() : r.json().catch(() => ({})).then((j) => Promise.reject(new Error(`audio window ${r.status}${j && j.error ? ": " + j.error : ""}`)))))
         .then((ab) => getDecodeCtx().decodeAudioData(ab)));
       const buf = await windows.get(key), short = exportWindowShort(buf, from, m1, m.duration);
@@ -22754,6 +23369,7 @@ $("btnSplit").addEventListener("click", splitAtPlayhead);
 $("btnCloseGap").addEventListener("click", closeGapAtPlayhead);
 $("btnLift").addEventListener("click", () => liftExtract(false));
 $("btnExtract").addEventListener("click", () => liftExtract(true));
+$("btnDupOverlay")?.addEventListener("click", () => duplicateSelectedToOverlay());
 $("btnNextGap").addEventListener("click", goToNextGap);
 $("btnTrimIO").addEventListener("click", trimToWorkArea);
 $("btnWorkAreaPlay").addEventListener("click", () => {
