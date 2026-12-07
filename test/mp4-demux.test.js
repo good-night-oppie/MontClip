@@ -164,8 +164,16 @@ test("real files match ffprobe's packet list", { skip: !hasFfmpeg() && "bundled 
   };
   for (const [name, args] of Object.entries(files)) {
     const f = path.join(dir, name);
-    try { execFileSync(require("../server/ffmpeg-path").path("ffmpeg"), ["-v", "error", "-y", ...src, ...args, f], { stdio: "ignore" }); }
-    catch { continue; }   // #436 allowed: this catch means "this ffmpeg lacks the encoder", not "no ffmpeg"
+    try {
+      execFileSync(require("./ffmpeg-here").bin("ffmpeg"), ["-v", "error", "-y", ...src, ...args, f], { stdio: "pipe" });
+    } catch (e) {
+      /* #436: skip a sample only when this ffmpeg does not have the encoder (the LGPL build has no x264 /
+         x265, a machine may have no nvenc / qsv). Everything else — a wrong path, a crash, a full disk —
+         is a real failure and must be seen, with the first 200 characters of ffmpeg's own words. */
+      const stderr = String((e && e.stderr) || "") + String((e && e.message) || "");
+      if (e && e.status !== 0 && /Unknown encoder|Encoder not found|Error selecting an encoder|Unrecognized option|not supported|No such filter/i.test(stderr)) continue;
+      throw new Error(name + ": ffmpeg failed for a reason that is not a missing encoder: " + stderr.slice(0, 200));
+    }
     const buf = new Uint8Array(fs.readFileSync(f));
     const moov = M.boxes(buf).find((b) => b.type === "moov");
     const mv = M.parseMovie(buf.subarray(moov.start, moov.end));
