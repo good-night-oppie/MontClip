@@ -58,6 +58,12 @@ function canEncode(codec) {
   const { spawnSync } = require("node:child_process");
   const r = spawnSync(bin("ffmpeg"), ["-hide_banner", "-v", "error", "-f", "lavfi",
     "-i", "testsrc2=s=64x64:r=5:d=0.2", "-c:v", codec, "-f", "null", "-"], { stdio: "ignore" });
+  /* A probe that could not start says nothing about the encoder: spawnSync reports EACCES, EMFILE, a bad
+     interpreter and so on as `error`, with `status` null. Only "no such program" means "not available here". */
+  if (r.error) {
+    if (r.error.code === "ENOENT") return false;
+    throw r.error;
+  }
   return r.status === 0;
 }
 
