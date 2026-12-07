@@ -1,0 +1,198 @@
+/* motion.js — the declarative motion-graphic schema (#400).
+ *
+ * What is checked here, in the order the promises were made:
+ *  1. a spec is data — nothing in it becomes code, and nothing is eval'd;
+ *  2. bad parameters are refused with a readable sentence and nothing is drawn
+ *     (no "fall back to the default" path: a subtly wrong graphic is worse than
+ *      a refusal);
+ *  3. the same spec at the same tick draws the same thing, twice over — compared
+ *     as whole call lists, which is the pixel hash in a machine without canvas;
+ *  4. time is integer ticks only. This file contains no seconds and no "/ 120000".
+ */
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const M = require("../motion-schema");
+
+const TICKS = 120000;   // the project's tick rate (#395); used to build fixtures, not to convert
+
+/** A canvas stand-in that records what was asked of it. Two identical lists mean
+ *  the frame is identical: every value that reaches the screen comes through here. */
+function recorder() {
+  const calls = [];
+  const ctx = {
+    fillStyle: "", strokeStyle: "", font: "", textBaseline: "", textAlign: "",
+    fillRect: (x, y, w, h) => calls.push(["fillRect", x, y, w, h, ctx.fillStyle]),
+    fillText: (s, x, y) => calls.push(["fillText", s, x, y, ctx.fillStyle, ctx.font, ctx.textBaseline]),
+    save: () => calls.push(["save"]), restore: () => calls.push(["restore"])
+  };
+  return { ctx, calls };
+}
+
+const blocks = (over = {}) => ({
+  schema: "montclip.motion", version: 1, component: "blocks",
+  params: { count: 5, x: 100, y: 600, w: 40, h: 200, gapX: 10, duration: 2 * TICKS, stagger: TICKS / 10, easing: "out", ...over }
+});
+
+const lowerThird = (over = {}) => ({
+  schema: "montclip.motion", version: 1, component: "lowerThird",
+  params: { text: "今天聊的是剪辑", x: 80, y: 800, w: 900, h: 120, fontPx: 48, duration: 3 * TICKS, inTicks: TICKS / 2, outTicks: TICKS / 2, slidePx: 200, easing: "out", ...over }
+});
+
+/* ── 1. data, not code ───────────────────────────────────────────────────── */
+
+test("a spec cannot carry code: no parameter accepts a function, and none is evaluated", () => {
+  const v = M.validate(blocks({ count: () => 5 }));
+  assert.equal(v.ok, false);
+  assert.match(M.describeErrors(v), /count: must be a whole number/);
+
+  // A string that looks like an expression stays a string: text is drawn verbatim.
+  const lt = lowerThird({ text: "alert(1)" });
+  const { ctx, calls } = recorder();
+  M.draw(ctx, lt, { ticks: TICKS, W: 1920, H: 1080 });
+  assert.deepEqual(calls.filter((c) => c[0] === "fillText")[0][1], "alert(1)");
+});
+
+test("every parameter a component does not have is refused by name", () => {
+  const v = M.validate(blocks({ evalScript: "1" }));
+  assert.equal(v.ok, false);
+  assert.match(M.describeErrors(v), /params\.evalScript: "evalScript" is not a parameter of blocks/);
+});
+
+/* ── 2. refusal is readable, and refusal paints nothing ──────────────────── */
+
+test("a missing required parameter says which one, and nothing is drawn", () => {
+  const spec = blocks();
+  delete spec.params.count;
+  const v = M.validate(spec);
+  assert.equal(v.ok, false);
+  assert.match(M.describeErrors(v), /params\.count: count is required/);
+
+  const { ctx, calls } = recorder();
+  const r = M.draw(ctx, spec, { ticks: TICKS, W: 1920, H: 1080 });
+  assert.equal(r.drew, false);
+  assert.equal(calls.length, 0, "a refused layer must not half-paint the frame");
+});
+
+test("out-of-range and malformed values are refused, not clamped", () => {
+  for (const [patch, re] of [
+    [{ count: 0 }, /count: must be between 1 and 64/],
+    [{ count: 65 }, /count: must be between 1 and 64/],
+    [{ count: 2.5 }, /count: must be a whole number/],
+    [{ color: "red" }, /color: must be a #rrggbb colour/],
+    [{ easing: "bounce" }, /easing: must be one of linear, in, out, inOut/],
+    [{ w: -10 }, /w: must be between 1 and 100000/]
+  ]) {
+    const v = M.validate(blocks(patch));
+    assert.equal(v.ok, false, JSON.stringify(patch));
+    assert.match(M.describeErrors(v), re);
+  }
+});
+
+test("a wrong schema or version is refused before any parameter is looked at", () => {
+  const b = blocks();
+  assert.match(M.describeErrors(M.validate({ ...b, schema: "other" })), /schema must be "montclip\.motion"/);
+  assert.match(M.describeErrors(M.validate({ ...b, version: 2 })), /version must be 1/);
+  assert.match(M.describeErrors(M.validate(null)), /must be an object/);
+});
+
+/* ── 3. the same tick draws the same frame ───────────────────────────────── */
+
+test("drawing the same spec at the same tick twice gives the same calls", () => {
+  for (const spec of [blocks(), lowerThird()]) {
+    for (const frac of [0, 0.13, 0.5, 0.87, 1]) {
+      const ticks = Math.round(spec.params.duration * frac);
+      const a = recorder(), b = recorder();
+      M.draw(a.ctx, spec, { ticks, W: 1920, H: 1080 });
+      M.draw(b.ctx, spec, { ticks, W: 1920, H: 1080 });
+      assert.deepEqual(a.calls, b.calls, `${spec.component} at ${ticks}`);
+    }
+  }
+});
+
+test("integers stay integers: no fractional pixel ever reaches the canvas", () => {
+  const spec = blocks({ stagger: TICKS / 3 });   // deliberately not a whole tick
+  for (let t = 0; t < spec.params.duration; t += 997) {
+    const { ctx, calls } = recorder();
+    M.draw(ctx, spec, { ticks: t, W: 1920, H: 1080 });
+    for (const c of calls) for (const v of c.slice(1)) {
+      assert.equal(typeof v !== "number" || Number.isInteger(v), true, `${spec.component} at ${t}: ${JSON.stringify(c)}`);
+    }
+  }
+});
+
+test("ease() is integer in, integer out, and 0 / 1000 are fixed points", () => {
+  for (const k of M.EASINGS) {
+    assert.equal(M.ease(k, 0), 0, k);
+    assert.equal(M.ease(k, 1000), 1000, k);
+    for (let p = 0; p <= 1000; p += 37) assert.equal(Number.isInteger(M.ease(k, p)), true, `${k} at ${p}`);
+  }
+  // out is monotonically non-decreasing: a bar never shrinks while growing
+  let prev = -1;
+  for (let p = 0; p <= 1000; p += 10) { const v = M.ease("out", p); assert.ok(v >= prev, `out at ${p}`); prev = v; }
+});
+
+/* ── 4. the layer's own life ─────────────────────────────────────────────── */
+
+test("outside its life a layer draws nothing and says why", () => {
+  const spec = blocks();
+  const { ctx, calls } = recorder();
+  assert.equal(M.draw(ctx, spec, { ticks: -1, W: 1920, H: 1080 }).drew, false);
+  const r = M.draw(ctx, spec, { ticks: spec.params.duration, W: 1920, H: 1080 });
+  assert.equal(r.drew, false);
+  assert.match(r.reason, /outside the layer's life/);
+  assert.equal(calls.length, 0);
+});
+
+test("startTicks shifts the layer, and does not change what is drawn relative to it", () => {
+  const spec = lowerThird();
+  const a = recorder(), b = recorder();
+  M.draw(a.ctx, spec, { ticks: 2 * TICKS, W: 1920, H: 1080 });
+  M.draw(b.ctx, spec, { ticks: 2 * TICKS + 5 * TICKS, startTicks: 5 * TICKS, W: 1920, H: 1080 });
+  assert.deepEqual(a.calls, b.calls);
+});
+
+/* ── 5. no second time base ──────────────────────────────────────────────── */
+
+test("this file holds no seconds conversion of its own", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "motion-schema.js"), "utf8");
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  assert.doesNotMatch(code, /120000/, "the tick rate belongs to #395, not here");
+  assert.doesNotMatch(code, /\btoTicks\b|\bfromTicks\b/, "conversion is the caller's job");
+});
+
+/* ── 6. the mount point: one subtraction, in ticks, at the seam ───────────── */
+
+test("drawLayer takes ticks and does the layer-relative subtraction itself", () => {
+  const spec = lowerThird();
+  const a = recorder(), b = recorder();
+  // two seconds into the clip, from two different clip starts
+  M.drawLayer(a.ctx, spec, { nowTicks: 2 * TICKS, clipStartTicks: 0, W: 1920, H: 1080 });
+  M.drawLayer(b.ctx, spec, { nowTicks: 9 * TICKS, clipStartTicks: 7 * TICKS, W: 1920, H: 1080 });
+  assert.deepEqual(a.calls, b.calls);
+  assert.ok(a.calls.length > 0);
+});
+
+test("drawLayer refuses anything that is not whole ticks, instead of rounding it", () => {
+  const spec = blocks();
+  const { ctx, calls } = recorder();
+  const r = M.drawLayer(ctx, spec, { nowTicks: 1.5, clipStartTicks: 0, W: 1920, H: 1080 });
+  assert.equal(r.drew, false);
+  assert.match(r.reason, /integer ticks/);
+  assert.equal(calls.length, 0);
+
+  const r2 = M.drawLayer(ctx, spec, { nowTicks: NaN, clipStartTicks: 0, W: 1920, H: 1080 });
+  assert.equal(r2.drew, false);
+  assert.equal(calls.length, 0);
+});
+
+test("a layer that has not started yet draws nothing, and says so", () => {
+  const spec = blocks();
+  const { ctx, calls } = recorder();
+  const r = M.drawLayer(ctx, spec, { nowTicks: 5 * TICKS, clipStartTicks: 9 * TICKS, W: 1920, H: 1080 });
+  assert.equal(r.drew, false);
+  assert.match(r.reason, /outside the layer's life/);
+  assert.equal(calls.length, 0);
+});
