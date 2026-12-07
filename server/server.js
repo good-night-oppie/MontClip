@@ -990,6 +990,22 @@ function stopExportSweep() {
 /* The files /api/export/end made since this server started, until the desktop app claims one (after its Save dialog
    saved it): only these may lose their copy in exports/ (QQ, 0a2c13b). */
 const freshExports = new Set();
+const Idempotency = require("./idempotency");
+const idempotency = Idempotency.createIdempotencyLedger({ dataDir: DATA_DIR });
+const sanitizeHttp = (v) => Idempotency.sanitizeReceipt(v, { dataDir: DATA_DIR });
+const singleJobCallbacks = new Map();
+const segmentedJobs = new Map();
+const inFlightExports = new Map();
+const inFlightPatches = new Map();
+
+function viewSegmentedJob(sj) {
+  if (!sj) return null;
+  return sanitizeHttp({
+    id: sj.id, project: sj.project, session: sj.session, kind: "export", status: sj.status, via: sj.via,
+    range: null, preview: false, profile: sj.profile, preset: sj.preset, time: null, progress: sj.progress,
+    src: sj.src, result: sj.result, error: sj.error, code: sj.code, created: sj.created, updated: sj.updated, memUnknown: null,
+  });
+}
 
 /* Agent-requested exports: handed to an open editor tab over SSE, or to a
    headless browser the server starts (export-jobs.js). */
@@ -1010,6 +1026,7 @@ const exportJobs = createExportJobs({
   // a job that failed or was cancelled stops its encode now: ffmpeg and the half-finished file did wait for the
   // 10-minute idle sweep, while a retry was already writing the next file (P11, europa 2026-11-05)
   onEnd: (j) => { for (const [id, s] of [...exportSessions]) if (s.job === j.id) cleanupExport(id); },
+  onSettled: (j) => { const cb = singleJobCallbacks.get(j.id); singleJobCallbacks.delete(j.id); if (cb) cb(j); },
   // an export is done when its file is in exports/ under its own name (the .part is renamed only after ffmpeg exits)
   finished: (src) => {
     let name = "";
@@ -1416,42 +1433,133 @@ async function handleRequest(req, res) {
     return;
   }
   if (p === "/api/project/patch" && req.method === "POST") {
-    const { evaluatePatch, failure } = require("./patch-transaction");
+    const { evaluatePatch, needsBaseRevision, failure } = require("./patch-transaction");
     const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
     try {
       const args = JSON.parse((await readBody(req)).toString("utf8"));
+      Idempotency.assertNoForbiddenFields(args);
+      const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
+      if (hasKey) Idempotency.validateIdempotencyKey(args.idempotencyKey);
+      if (Object.hasOwn(args || {}, "dryRun") && typeof args.dryRun !== "boolean") {
+        sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", message: "dryRun must be boolean" });
+        return;
+      }
       const project = projects.peekActive();
       const current = readCurrent();
       if (!project || args.projectId !== project) {
-        sendJSON(res, 409, failure(current, "PROJECT_CHANGED", "Read the active project before retrying"));
+        sendJSON(res, 409, sanitizeHttp(failure(current, "PROJECT_CHANGED", "Read the active project before retrying")));
         return;
       }
-      const actions = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
-      const result = evaluatePatch(current, args, { allowedOps: actions });
-      if (!result.ok) { sendJSON(res, 409, result); return; }
-      if (result.toSave.length) throw new Error("Project patches cannot save library items");
-      let revision = result.currentRevision;
-      if (result.changed && !args.dryRun) {
-        result.document.revision = ++revision;
-        require("./project-save").saveProject(PROJECT_FILE, result.document, { guard() {
-          const latest = readCurrent();
-          if (project !== projects.peekActive() || (latest.revision || 0) !== result.currentRevision)
-            throw new Error("CONFLICT: project changed before save");
-          history.beforeAgent("Before agent edits");
-        } });
+      const sequenceId = require("../sequences").activeId(current) || "default";
+      const scope = hasKey && !args.dryRun
+        ? { projectId: project, sequenceId, surface: "http:/api/project/patch", idempotencyKey: args.idempotencyKey }
+        : null;
+      let digestInfo = null;
+      if (scope) {
+        const existing = idempotency.get(scope);
+        const required = existing ? existing.hasBaseRevision : needsBaseRevision(current);
+        try { digestInfo = Idempotency.patchRequestDigest(args, { required }); }
+        catch (err) {
+          const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
+          sendJSON(res, 409, sanitizeHttp(failure(current, c, err.message)));
+          return;
+        }
+        const sKey = Idempotency.scopeKeyOf(scope);
+        const inflight = inFlightPatches.get(sKey);
+        if (inflight) {
+          if (inflight.digest !== digestInfo.digest) {
+            sendJSON(res, 409, sanitizeHttp(failure(current, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters")));
+            return;
+          }
+          const shared = await inflight.promise;
+          sendJSON(res, 200, sanitizeHttp({ ...shared, replayed: true }));
+          return;
+        }
+        if (existing) {
+          if (existing.digest !== digestInfo.digest) {
+            sendJSON(res, 409, sanitizeHttp(failure(current, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters")));
+            return;
+          }
+          if ((current.revision ?? 0) !== existing.committedRevision) {
+            sendJSON(res, 409, sanitizeHttp(failure(current, "CONFLICT", "Project revision advanced past the committed receipt; re-read the timeline before retrying")));
+            return;
+          }
+          sendJSON(res, 200, sanitizeHttp({ ...existing.receipt, replayed: true }));
+          return;
+        }
       }
-      sendJSON(res, 200, { ok: true, revision, dryRun: !!args.dryRun, changes: result.changes, notes: result.notes });
+      const execute = async () => {
+        const actions = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
+        const result = evaluatePatch(current, args, { allowedOps: actions });
+        if (!result.ok) return { status: 409, body: sanitizeHttp(result) };
+        if (result.toSave.length) throw new Error("Project patches cannot save library items");
+        let revision = result.currentRevision;
+        if (result.changed && !args.dryRun) {
+          result.document.revision = ++revision;
+          require("./project-save").saveProject(PROJECT_FILE, result.document, { guard() {
+            const latest = readCurrent();
+            if (project !== projects.peekActive() || (latest.revision || 0) !== result.currentRevision)
+              throw new Error("CONFLICT: project changed before save");
+            history.beforeAgent("Before agent edits");
+          } });
+        }
+        const receipt = sanitizeHttp({
+          ok: true,
+          revision,
+          dryRun: !!args.dryRun,
+          ...(scope ? { replayed: false } : {}),
+          changes: result.changes,
+          notes: result.notes,
+        });
+        if (scope) {
+          idempotency.savePatch({
+            ...scope,
+            digest: digestInfo.digest,
+            hasBaseRevision: digestInfo.hasBaseRevision,
+            committedRevision: revision,
+            receipt,
+          });
+        }
+        return { status: 200, body: receipt };
+      };
+      if (scope) {
+        const sKey = Idempotency.scopeKeyOf(scope);
+        let settle;
+        const pShare = new Promise((r) => { settle = r; });
+        inFlightPatches.set(sKey, { digest: digestInfo.digest, promise: pShare });
+        try {
+          const out = await execute();
+          if (out.status === 200) settle(out.body);
+          else inFlightPatches.delete(sKey);
+          sendJSON(res, out.status, out.body);
+        } finally {
+          inFlightPatches.delete(sKey);
+        }
+      } else {
+        const out = await execute();
+        sendJSON(res, out.status, out.body);
+      }
     } catch (err) {
-      if (err.message.startsWith("CONFLICT:"))
-        sendJSON(res, 409, failure(readCurrent(), "CONFLICT", err.message));
-      else sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", message: "Unable to apply project patch" });
+      if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
+        sendJSON(res, err.status || 400, sanitizeHttp({ ok: false, code: err.code, message: err.message }));
+      } else if (err && typeof err.message === "string" && err.message.startsWith("CONFLICT:")) {
+        let cur = { revision: 0, clips: [] };
+        try { cur = readCurrent(); } catch {}
+        sendJSON(res, 409, sanitizeHttp(failure(cur, "CONFLICT", err.message)));
+      } else {
+        sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", message: "Unable to apply project patch" });
+      }
     }
     return;
   }
   if (p === "/api/project" && req.method === "PUT") {
     try {
       const body = await readBody(req);
-      const data = JSON.parse(body.toString("utf8")); // validate JSON
+      const rawData = JSON.parse(body.toString("utf8")); // validate JSON
+      Idempotency.assertNoForbiddenFields(rawData);
+      const hasPutKey = rawData && typeof rawData === "object" && !Array.isArray(rawData) && Object.hasOwn(rawData, "idempotencyKey") && rawData.idempotencyKey !== undefined;
+      if (hasPutKey) Idempotency.validateIdempotencyKey(rawData.idempotencyKey);
+      const data = hasPutKey ? (() => { const copy = { ...rawData }; delete copy.idempotencyKey; return copy; })() : rawData;
       /* Optimistic concurrency: a write whose revision isn't newer than what's
          on disk was based on a stale read (someone else — the UI or an external
          tool — saved in between). Reject it instead of clobbering their work.
@@ -1464,6 +1572,25 @@ async function handleRequest(req, res) {
         sendJSON(res, 409, { code: "PROJECT_CHANGED", error: "another project is open now", revision: cur.revision || 0, project: open });
         return;
       }
+      const putScope = hasPutKey
+        ? { projectId: open || "default", sequenceId: require("../sequences").activeId(cur) || "default", surface: "http:/api/project", idempotencyKey: rawData.idempotencyKey }
+        : null;
+      const putDigest = putScope ? Idempotency.sha256Hex(Idempotency.canonicalJSON(data)) : null;
+      if (putScope) {
+        const existingPut = idempotency.get(putScope);
+        if (existingPut) {
+          if (existingPut.digest !== putDigest) {
+            sendJSON(res, 409, { ok: false, code: "IDEMPOTENCY_CONFLICT", error: "idempotencyKey was already used with a different project document", revision: cur.revision || 0 });
+            return;
+          }
+          if ((cur.revision || 0) !== existingPut.committedRevision) {
+            sendJSON(res, 409, { ok: false, code: "CONFLICT", error: "project revision advanced past the committed receipt", revision: cur.revision || 0 });
+            return;
+          }
+          sendJSON(res, 200, sanitizeHttp({ ...existingPut.receipt, replayed: true }));
+          return;
+        }
+      }
       if ((data.revision || 0) <= (cur.revision || 0) && url.searchParams.get("force") !== "1") {
         sendJSON(res, 409, { code: "STALE_REVISION", error: "stale revision — project changed since it was read", revision: cur.revision || 0 });
         return;
@@ -1474,15 +1601,25 @@ async function handleRequest(req, res) {
         const latest = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
         if ((latest.revision || 0) >= (data.revision || 0)) throw new Error("stale revision");
       } });
-      sendJSON(res, 200, { ok: true, revision: data.revision });
+      const putReceipt = { ok: true, revision: data.revision, ...(putScope ? { replayed: false } : {}) };
+      if (putScope) {
+        idempotency.savePatch({
+          ...putScope, digest: putDigest, hasBaseRevision: true, committedRevision: data.revision || 0, receipt: putReceipt,
+        });
+      }
+      sendJSON(res, 200, putReceipt);
     } catch (e) {
+      if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY")) {
+        sendJSON(res, e.status || 400, sanitizeHttp({ ok: false, code: e.code, error: e.message }));
+        return;
+      }
       const conflicts = {
         "CONFLICT: another writer is saving this project": "WRITER_BUSY",
         "stale revision": "STALE_REVISION",
         "another project is open now": "PROJECT_CHANGED",
       };
       if (Object.hasOwn(conflicts, e.message)) sendJSON(res, 409, { code: conflicts[e.message], error: e.message });
-      else sendJSON(res, 400, { error: String(e) });
+      else sendJSON(res, 400, sanitizeHttp({ error: String(e) }));
     }
     return;
   }
@@ -1886,20 +2023,20 @@ async function handleRequest(req, res) {
      endpoints): another unfinished one answers 409 {code:"JOB_BUSY", busy:{id, kind, status, …}, error} with the
      cancel call in error. */
   if (p === "/api/export/request" && req.method === "POST") {
+    const getAnyExportJob = (jid) => {
+      if (segmentedJobs.has(jid)) return viewSegmentedJob(segmentedJobs.get(jid));
+      const g = exportJobs.get(jid);
+      return g ? sanitizeHttp(g) : null;
+    };
     try {
       let opts;
       try { opts = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
       catch { sendJSON(res, 400, { code: "BAD_BODY", error: "the body is not JSON — nothing was exported" }); return; }
-      /* #337: top-level start / end are the span; any other field it does not know is a 400 naming it, never a silent
-         export of the whole timeline (export-jobs.js exportRequestBody) */
       {
         const b = exportRequestBody(opts);
-        if (b.error) { sendJSON(res, 400, b.error); return; }
+        if (b.error) { sendJSON(res, 400, sanitizeHttp(b.error)); return; }
         opts = b.opts;
       }
-      /* E5a (MontClip#215): the job names the open project and the Cindy task that asked. The task is taken only from
-         the plugin worker's own request (X-MontClip-Session); a page's body or URL never names one (MontClip-Cindy#18).
-         A caller that names another project, or a switch before the job is queued, is EXPORT_PROJECT_CHANGED. */
       const session = embed && embed.worker(req) && opts.session != null ? opts.session : null;
       if (session !== null && (typeof session !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(session))) {
         sendJSON(res, 400, { error: "session must be the task's id (letters, digits, _ and -, at most 128)" }); return;
@@ -1912,62 +2049,360 @@ async function handleRequest(req, res) {
       };
       checkProject();
       exportJobs.assertWhere(opts.where);
-      if (opts.preview === true && opts.outputs) { sendJSON(res, 400, { error: "a preview is one quick file: pass profile or preset, not outputs" }); return; }
-      /* #325: an end past the timeline, or a preview longer than PREVIEW_MAX_SEC, is refused with the reason — not
-         rendered shorter under the seconds that were asked (the editor clamps to the timeline) */
-      {
-        let doc = {};
+      if (opts.preview === true && (opts.outputs || opts.segments)) {
+        sendJSON(res, 400, { error: "a preview is one quick file: pass profile or preset, not outputs or segments" }); return;
+      }
+      let doc = {};
         try { doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^﻿/, "")); } catch {}
+      if (Array.isArray(opts.segments)) {
+        for (const seg of opts.segments) {
+          const bad = checkExportSpan({ project: doc, range: { start: seg.start, end: seg.end }, preview: false, maxPreviewSec: PREVIEW_MAX_SEC });
+          if (bad) { sendJSON(res, 400, { code: bad.errorCode, error: bad.error }); return; }
+        }
+      } else {
         const bad = checkExportSpan({ project: doc, range: opts.range, preview: opts.preview === true, maxPreviewSec: PREVIEW_MAX_SEC });
         if (bad) { sendJSON(res, 400, { code: bad.errorCode, error: bad.error }); return; }
       }
       if (!HAS_FFMPEG) { sendJSON(res, 400, ffmpegMissingBody()); return; }
-      /* a sample with no encoding named is a look, not a deliverable: a light one (H.264 "web" at the picture's own size, so nothing is reframed)
-         where this computer can encode H.264, else ProRes 422, which every build can */
-      let sampleNote = null;
-      if (opts.preview === true && !opts.profile && !opts.preset && !opts.delivery && !opts.outputs) {
-        if (Delivery.encodersFor("h264", await deliveryEncoders()).length) { opts = { ...opts, preset: "web", delivery: { width: null, height: null } }; sampleNote = "sample: no encoding was named, so a light H.264 one (web preset, the picture's own size) is used; pass profile or preset to choose"; }
-        else { opts = { ...opts, profile: "prores422" }; sampleNote = "sample: no encoding was named and this computer has no H.264 encoder, so ProRes 422 is used (large, but short); pass profile or preset to choose"; }
-      }
-      if (opts.profile) resolveProfile(String(opts.profile));
-      if (opts.profile && (opts.preset || opts.delivery || opts.outputs)) { sendJSON(res, 400, { error: "pass a profile (raw ffmpeg args) or a preset / delivery spec / outputs, not both" }); return; }
-      // several files from one render: outputs:true = the project's checked batch outputs, or a list of specs
-      let deliveries = null, outNotes = [];
-      if (opts.outputs) {
-        let list = opts.outputs;
-        if (list === true) {
-          let proj = {};
-          try { proj = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
-          list = (Array.isArray(proj.outputs) ? proj.outputs : []).filter((o) => o && o.on !== false);
-          if (!list.length) { sendJSON(res, 400, { error: "the project has no checked batch outputs — pass outputs:[{preset…}, …], or add some with setProject {outputs}" }); return; }
+
+      const currentRevision = Number.isFinite(doc.revision) ? doc.revision : null;
+      const sequenceId = require("../sequences").activeId(doc) || "default";
+      const hasKey = typeof opts.idempotencyKey === "string";
+      const scope = hasKey
+        ? { projectId: exportProject || "default", sequenceId, surface: "export", idempotencyKey: opts.idempotencyKey }
+        : null;
+      const digest = scope ? Idempotency.exportRequestDigest(opts).digest : null;
+
+      if (scope) {
+        const sKey = Idempotency.scopeKeyOf(scope);
+        const inflight = inFlightExports.get(sKey);
+        if (inflight) {
+          if (inflight.digest !== digest) {
+            sendJSON(res, 409, { ok: false, code: "IDEMPOTENCY_CONFLICT", error: "idempotencyKey was already used with different export parameters" });
+            return;
+          }
+          const started = await inflight.promise;
+          const live = getAnyExportJob(started.id) || started;
+          sendJSON(res, 200, sanitizeHttp({ ...live, replayed: true }));
+          return;
         }
-        if (!Array.isArray(list) || !list.length) { sendJSON(res, 400, { error: "outputs is true or a list of delivery specs" }); return; }
-        if (list.length > 16) { sendJSON(res, 400, { error: "at most 16 outputs" }); return; }
-        const available = await deliveryEncoders(), presets = savedDeliveryPresets();
-        deliveries = list.map((o, i) => {
-          const n = Delivery.normalize(typeof o === "string" ? o : o, { available, presets });
-          for (const note of n.notes) outNotes.push(`output ${i + 1}: ${note}`);
-          return n.spec;
+        const existing = idempotency.get(scope);
+        if (existing) {
+          if (existing.digest !== digest) {
+            sendJSON(res, 409, { ok: false, code: "IDEMPOTENCY_CONFLICT", error: "idempotencyKey was already used with different export parameters" });
+            return;
+          }
+          if (existing.revision !== null && currentRevision !== null && existing.revision !== currentRevision) {
+            sendJSON(res, 409, { ok: false, code: "CONFLICT", error: "Project revision advanced since this export key was recorded" });
+            return;
+          }
+          if (existing.jobId) {
+            const live = getAnyExportJob(existing.jobId);
+            if (live && (live.status === "pending" || live.status === "running")) {
+              sendJSON(res, 200, sanitizeHttp({ ...live, replayed: true }));
+              return;
+            }
+          }
+          if (!Array.isArray(opts.segments)) {
+            if (
+              existing.status === "done" &&
+              existing.receipt &&
+              Array.isArray(existing.segments) &&
+              existing.segments.length === 1 &&
+              idempotency.verifySegmentFile(EXPORTS_DIR, PREVIEWS_DIR, existing.segments[0])
+            ) {
+              sendJSON(res, 200, sanitizeHttp({ ...existing.receipt, status: "done", replayed: true }));
+              return;
+            }
+          } else {
+            const prior = Array.isArray(existing.segments) ? existing.segments : [];
+            const allVerified = opts.segments.every((_, idx) => {
+              const found = prior.find((s) => s && s.index === idx);
+              return found && idempotency.verifySegmentFile(EXPORTS_DIR, PREVIEWS_DIR, found);
+            });
+            const concatOk = !opts.concat || (existing.receipt?.src && idempotency.verifyArtifactExists(EXPORTS_DIR, PREVIEWS_DIR, existing.receipt.src));
+            if (allVerified && concatOk && existing.receipt) {
+              const reusedSegments = opts.segments.map((_, idx) => idx);
+              sendJSON(res, 200, sanitizeHttp({
+                ...existing.receipt,
+                status: "done",
+                replayed: true,
+                result: { ...(existing.receipt.result || {}), encodedSegments: [], reusedSegments },
+              }));
+              return;
+            }
+          }
+        }
+      }
+
+      const startWork = async () => {
+        let localOpts = opts;
+        let sampleNote = null;
+        if (localOpts.preview === true && !localOpts.profile && !localOpts.preset && !localOpts.delivery && !localOpts.outputs) {
+          if (Delivery.encodersFor("h264", await deliveryEncoders()).length) {
+            localOpts = { ...localOpts, preset: "web", delivery: { width: null, height: null } };
+            sampleNote = "sample: no encoding was named, so a light H.264 one (web preset, the picture's own size) is used; pass profile or preset to choose";
+          } else {
+            localOpts = { ...localOpts, profile: "prores422" };
+            sampleNote = "sample: no encoding was named and this computer has no H.264 encoder, so ProRes 422 is used (large, but short); pass profile or preset to choose";
+          }
+        }
+        if (localOpts.profile) resolveProfile(String(localOpts.profile));
+        if (localOpts.profile && (localOpts.preset || localOpts.delivery || localOpts.outputs)) {
+          throw Object.assign(new Error("pass a profile (raw ffmpeg args) or a preset / delivery spec / outputs, not both"), { code: 400 });
+        }
+        let deliveries = null, outNotes = [];
+        if (localOpts.outputs) {
+          let list = localOpts.outputs;
+          if (list === true) {
+            let proj = {};
+            try { proj = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
+            list = (Array.isArray(proj.outputs) ? proj.outputs : []).filter((o) => o && o.on !== false);
+            if (!list.length) throw Object.assign(new Error("the project has no checked batch outputs — pass outputs:[{preset…}, …], or add some with setProject {outputs}"), { code: 400 });
+          }
+          if (!Array.isArray(list) || !list.length) throw Object.assign(new Error("outputs is true or a list of delivery specs"), { code: 400 });
+          if (list.length > 16) throw Object.assign(new Error("at most 16 outputs"), { code: 400 });
+          const available = await deliveryEncoders(), presets = savedDeliveryPresets();
+          deliveries = list.map((o, i) => {
+            const n = Delivery.normalize(typeof o === "string" ? o : o, { available, presets });
+            for (const note of n.notes) outNotes.push(`output ${i + 1}: ${note}`);
+            return n.spec;
+          });
+        }
+        let delivery = null, notes = [];
+        if (localOpts.preset || localOpts.delivery) {
+          const d = localOpts.delivery && typeof localOpts.delivery === "object" ? localOpts.delivery : {};
+          const n = Delivery.normalize({ ...d, preset: localOpts.preset || d.preset || undefined },
+            { available: await deliveryEncoders(), presets: savedDeliveryPresets() });
+          delivery = n.spec; notes = n.notes;
+        }
+        if (sampleNote) notes = [...notes, sampleNote];
+        let revision = null;
+        try { revision = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")).revision ?? null; } catch {}
+        checkProject();
+
+        if (Array.isArray(localOpts.segments)) {
+          const busySeg = [...segmentedJobs.values()].find((x) => x.status === "pending" || x.status === "running");
+          if (busySeg) {
+            throw Object.assign(new Error(`export ${busySeg.id} is still ${busySeg.status}`), { code: 409, errorCode: "JOB_BUSY" });
+          }
+          const task = session ? { project: exportProject || null, session } : null;
+          const tabs = editorsFor(task).length;
+          if ((localOpts.where || "auto") === "tab" && !tabs) {
+            throw Object.assign(new Error("no editor tab is open — open the editor, or use where:\"headless\""), { code: 409 });
+          }
+          const existing = scope ? idempotency.get(scope) : null;
+          const prior = existing && (existing.revision === null || existing.revision === revision) && Array.isArray(existing.segments)
+            ? existing.segments : [];
+          const stateSegments = new Array(localOpts.segments.length).fill(null);
+          const reusedSegments = [];
+          const missingIndices = [];
+          for (let i = 0; i < localOpts.segments.length; i++) {
+            const found = prior.find((s) => s && s.index === i);
+            if (found && idempotency.verifySegmentFile(EXPORTS_DIR, PREVIEWS_DIR, found)) {
+              stateSegments[i] = found;
+              reusedSegments.push(i);
+            } else {
+              missingIndices.push(i);
+            }
+          }
+          const sj = {
+            id: "xs_" + Math.random().toString(36).slice(2, 10),
+            project: exportProject || null,
+            session,
+            status: "running",
+            via: (localOpts.where || "auto") === "headless" || ((localOpts.where || "auto") === "auto" && !tabs) ? "headless" : "tab",
+            profile: localOpts.profile || null,
+            preset: delivery ? delivery.preset || "custom" : null,
+            progress: reusedSegments.length / localOpts.segments.length,
+            src: null,
+            result: null,
+            error: null,
+            code: null,
+            created: Date.now(),
+            updated: Date.now(),
+            currentSubJobId: null,
+            cancelled: false,
+          };
+          segmentedJobs.set(sj.id, sj);
+          if (scope) {
+            idempotency.saveExport({
+              ...scope, digest, status: "running", jobId: sj.id, revision,
+              segments: stateSegments.filter(Boolean), receipt: null,
+            });
+          }
+
+          const encodedSegments = [];
+          (async () => {
+            try {
+              for (const idx of missingIndices) {
+                if (sj.cancelled) break;
+                const seg = localOpts.segments[idx];
+                const segStarted = Date.now();
+                const sub = exportJobs.request({
+                  project: exportProject, session,
+                  range: { start: seg.start, end: seg.end },
+                  preview: false,
+                  profile: localOpts.profile,
+                  delivery: deliveries ? null : delivery,
+                  deliveries,
+                  where: localOpts.where,
+                  revision,
+                });
+                sj.currentSubJobId = sub.id;
+                sj.via = sub.via;
+                const ended = await new Promise((resolve) => singleJobCallbacks.set(sub.id, resolve));
+                sj.currentSubJobId = null;
+                if (ended.status !== "done") {
+                  sj.status = ended.status;
+                  sj.error = ended.error;
+                  sj.code = ended.code;
+                  sj.updated = Date.now();
+                  if (scope) {
+                    idempotency.saveExport({
+                      ...scope, digest, status: ended.status, jobId: sj.id, revision,
+                      segments: stateSegments.filter(Boolean), receipt: null,
+                    });
+                  }
+                  return;
+                }
+                const artifact = idempotency.inspectSegmentArtifact(EXPORTS_DIR, PREVIEWS_DIR, {
+                  index: idx, start: seg.start, end: seg.end, src: ended.src, elapsedMs: Date.now() - segStarted,
+                });
+                if (!artifact) {
+                  sj.status = "failed";
+                  sj.error = "segment output missing after completion";
+                  sj.updated = Date.now();
+                  return;
+                }
+                stateSegments[idx] = artifact;
+                encodedSegments.push(idx);
+                sj.progress = stateSegments.filter(Boolean).length / localOpts.segments.length;
+                sj.updated = Date.now();
+                if (scope) {
+                  idempotency.saveExport({
+                    ...scope, digest, status: "running", jobId: sj.id, revision,
+                    segments: stateSegments.filter(Boolean), receipt: null,
+                  });
+                }
+              }
+              if (sj.cancelled) {
+                sj.status = "cancelled";
+                sj.error = "cancelled";
+                sj.updated = Date.now();
+                return;
+              }
+              let finalSrc = stateSegments[stateSegments.length - 1].src;
+              if (localOpts.concat === true && stateSegments.length > 1) {
+                const ext = path.extname(stateSegments[0].file) || ".mp4";
+                const joinedName = `joined_${sj.id}${ext}`;
+                const listFile = path.join(EXPORTS_DIR, `.concat-${sj.id}.txt`);
+                const partFile = path.join(EXPORTS_DIR, `.part-${joinedName}`);
+                const outFile = path.join(EXPORTS_DIR, joinedName);
+                try {
+                  const listText = stateSegments.map((s) => `file '${path.join(EXPORTS_DIR, s.file).replace(/'/g, "'\\''")}'`).join("\n") + "\n";
+                  fs.writeFileSync(listFile, listText);
+                  const mux = require("node:child_process").spawnSync(
+                    FF.path("ffmpeg"),
+                    ["-hide_banner", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", partFile],
+                    { encoding: "utf8", timeout: 120000 }
+                  );
+                  if (mux.status === 0 && fs.existsSync(partFile)) {
+                    fs.renameSync(partFile, outFile);
+                    finalSrc = "/exports/" + encodeURIComponent(joinedName);
+                  }
+                } finally {
+                  try { fs.rmSync(listFile, { force: true }); } catch {}
+                  try { fs.rmSync(partFile, { force: true }); } catch {}
+                }
+              }
+              sj.status = "done";
+              sj.progress = 1;
+              sj.src = finalSrc;
+              sj.result = {
+                outputs: stateSegments.map((s) => ({ file: s.file, src: s.src, ok: true, index: s.index, elapsedMs: s.elapsedMs })),
+                segments: stateSegments,
+                encodedSegments,
+                reusedSegments,
+              };
+              sj.updated = Date.now();
+              if (scope) {
+                const viewDone = viewSegmentedJob(sj);
+                idempotency.saveExport({
+                  ...scope, digest, status: "done", jobId: sj.id, revision,
+                  segments: stateSegments, receipt: viewDone,
+                });
+              }
+            } catch (err) {
+              sj.status = "failed";
+              sj.error = String(err && err.message || err);
+              sj.updated = Date.now();
+            }
+          })();
+
+          return { ...viewSegmentedJob(sj), ...(scope ? { replayed: false } : {}) };
+        }
+
+        const startedAt = Date.now();
+        const job = exportJobs.request({
+          project: exportProject, session, range: localOpts.range, preview: localOpts.preview === true,
+          profile: localOpts.profile, delivery: deliveries ? null : delivery, deliveries, where: localOpts.where, revision,
         });
+        const decorated = deliveries ? { ...job, delivery: `${deliveries.length} outputs from one render`, notes: outNotes }
+          : delivery ? { ...job, delivery: Delivery.describe(delivery), notes }
+          : sampleNote ? { ...job, notes } : job;
+
+        if (scope) {
+          idempotency.saveExport({
+            ...scope, digest, status: job.status, jobId: job.id, revision, segments: [], receipt: null,
+          });
+          singleJobCallbacks.set(job.id, (ended) => {
+            if (ended.status === "done") {
+              const spanObj = localOpts.range && typeof localOpts.range === "object" ? localOpts.range : null;
+              const seg = idempotency.inspectSegmentArtifact(EXPORTS_DIR, PREVIEWS_DIR, {
+                index: 0,
+                start: spanObj ? spanObj.start : null,
+                end: spanObj ? spanObj.end : null,
+                src: ended.src,
+                elapsedMs: Date.now() - startedAt,
+              });
+              const doneReceipt = sanitizeHttp({
+                ...ended,
+                ...(decorated.delivery ? { delivery: decorated.delivery } : {}),
+                ...(decorated.notes ? { notes: decorated.notes } : {}),
+                result: { ...(ended.result || {}), encodedSegments: [0], reusedSegments: [] },
+              });
+              idempotency.saveExport({
+                ...scope, digest, status: "done", jobId: ended.id, revision,
+                segments: seg ? [seg] : [], receipt: doneReceipt,
+              });
+            } else {
+              idempotency.saveExport({
+                ...scope, digest, status: ended.status, jobId: ended.id, revision, segments: [], receipt: null,
+              });
+            }
+          });
+        }
+
+        return sanitizeHttp({ ...decorated, ...(scope ? { replayed: false } : {}) });
+      };
+
+      if (scope) {
+        const sKey = Idempotency.scopeKeyOf(scope);
+        const promise = startWork();
+        inFlightExports.set(sKey, { digest, promise });
+        try {
+          const out = await promise;
+          sendJSON(res, 200, out);
+        } finally {
+          inFlightExports.delete(sKey);
+        }
+      } else {
+        sendJSON(res, 200, await startWork());
       }
-      // a delivery preset with overrides → one complete spec, checked against this ffmpeg
-      let delivery = null, notes = [];
-      if (opts.preset || opts.delivery) {
-        const d = opts.delivery && typeof opts.delivery === "object" ? opts.delivery : {};
-        const n = Delivery.normalize({ ...d, preset: opts.preset || d.preset || undefined },
-          { available: await deliveryEncoders(), presets: savedDeliveryPresets() });
-        delivery = n.spec; notes = n.notes;
-      }
-      if (sampleNote) notes = [...notes, sampleNote];
-      let revision = null;
-      try { revision = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")).revision ?? null; } catch {}
-      checkProject();
-      const job = exportJobs.request({ project: exportProject, session, range: opts.range, preview: opts.preview === true, profile: opts.profile, delivery: deliveries ? null : delivery, deliveries, where: opts.where, revision });
-      sendJSON(res, 200, deliveries ? { ...job, delivery: `${deliveries.length} outputs from one render`, notes: outNotes }
-        : delivery ? { ...job, delivery: Delivery.describe(delivery), notes } : sampleNote ? { ...job, notes } : job);
     } catch (e) {
       const code = e.code === 409 || e.code === 400 ? e.code : /^Unknown encoding profile/.test(e.message || "") ? 400 : 500;
-      sendJSON(res, code, { code: e.errorCode, error: String(e.message || e), busy: e.busy });
+      sendJSON(res, code, sanitizeHttp({ code: e.errorCode, error: String(e.message || e), busy: e.busy }));
     }
     return;
   }
@@ -2093,17 +2528,31 @@ async function handleRequest(req, res) {
     const action = p.slice("/api/export/job".length);
     let got = false;
     try {
-      got = action === "" && req.method === "GET" ? exportJobs.get(id)
-        : action === "/ticket" && req.method === "GET" ? exportJobs.ticket(id)
-        : action === "/claim" && req.method === "POST" ? (exportJobs.claim(id, JSON.parse((await readBody(req)).toString("utf8") || "{}")) ? { ok: true } : undefined)
-        : action === "/report" && req.method === "POST" ? exportJobs.report(id, JSON.parse((await readBody(req)).toString("utf8") || "{}"))
-        : action === "/cancel" && req.method === "POST" ? exportJobs.cancel(id)
-        : false;
-    } catch (e) { sendJSON(res, 400, { error: String(e.message || e) }); return; }
+      if (segmentedJobs.has(id) && (action === "" && req.method === "GET" || action === "/cancel" && req.method === "POST")) {
+        const sj = segmentedJobs.get(id);
+        if (action === "/cancel") {
+          sj.cancelled = true;
+          if (sj.currentSubJobId) exportJobs.cancel(sj.currentSubJobId);
+          if (sj.status === "pending" || sj.status === "running") {
+            sj.status = "cancelled";
+            sj.error = "cancelled";
+            sj.updated = Date.now();
+          }
+        }
+        got = viewSegmentedJob(sj);
+      } else {
+        got = action === "" && req.method === "GET" ? exportJobs.get(id)
+          : action === "/ticket" && req.method === "GET" ? exportJobs.ticket(id)
+          : action === "/claim" && req.method === "POST" ? (exportJobs.claim(id, JSON.parse((await readBody(req)).toString("utf8") || "{}")) ? { ok: true } : undefined)
+          : action === "/report" && req.method === "POST" ? exportJobs.report(id, JSON.parse((await readBody(req)).toString("utf8") || "{}"))
+          : action === "/cancel" && req.method === "POST" ? exportJobs.cancel(id)
+          : false;
+      }
+    } catch (e) { sendJSON(res, 400, sanitizeHttp({ error: String(e.message || e) })); return; }
     if (got === false) { sendJSON(res, 404, { error: "unknown export job endpoint" }); return; }
     if (got === undefined) { sendJSON(res, 409, { error: "job is not pending — another tab took it, or it ended" }); return; }
     if (got === null) { sendJSON(res, 404, { error: "no such export job" }); return; }
-    sendJSON(res, 200, got);
+    sendJSON(res, 200, (action === "" || action === "/cancel") && got && got.kind === "export" ? sanitizeHttp(got) : got);
     return;
   }
 
