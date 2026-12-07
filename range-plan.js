@@ -73,7 +73,7 @@
         if (c.linkedId) c.linkedId = `range${index}_${c.linkedId}`;
         c.props.captionSource = entry;
         // Whole-sentence text survives a boundary; never infer aligned words.
-        if (entry.truncated) { delete c.props.wordTimes; c.props.textAnim = "none"; }
+        if (entry.truncated) { delete c.words; delete c.props.words; delete c.props.wordTimes; c.props.textAnim = "none"; }
         clips.push(c);
       }
       segments.push({ order: index, source: { start: range.from, end: range.to }, output: { start: offset, end: offset + range.to-range.from } });
