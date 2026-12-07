@@ -268,6 +268,44 @@ test('seam, forced cut: one sound kept once starts where it was first heard, not
   ordered(o);
 });
 
+test('seam, forced cut: the word after a merged word never overlaps it (Cindy on PR #405, 5dbb264a)', () => {
+  // the merge takes the later, longer 「的」 (19.92-20.60) and spans 19.60-20.60; 「好」 starts at 20.50, inside it
+  const m = mergePieces([
+    { from: 0, to: 20, overlap: 0, words: [['真的', 19.6, 19.9]], gaps: [] },
+    { from: 19.7, to: 30, overlap: 0.3, words: [['的', 19.92, 20.6], ['好', 20.5, 20.8]], gaps: [] }]);
+  a.deepEqual(m.words, [['的', 19.6, 20.5], ['好', 20.5, 20.8]], 'the merged word ends where 「好」 starts');
+  ordered(m);
+});
+
+test('seams: whatever the pieces, the words come out in order and never overlap', () => {
+  // a fixed pseudo-random run (the same cases every time): 2-4 pieces, cuts in a quiet and forced cuts, words close
+  // together and overlapping a little inside a piece, texts that often match or contain each other
+  let x = 405;
+  const rnd = () => (x = (x * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const texts = ['好', '的', '真的', '我', '们', '吗'];
+  for (let n = 0; n < 400; n++) {
+    const count = 2 + Math.floor(rnd() * 3), parts = [];
+    for (let k = 0; k < count; k++) {
+      const from = k * 20, to = k === count - 1 ? Infinity : from + 20;
+      const overlap = k > 0 && rnd() < 0.6 ? SPLIT.overlap : 0;
+      const end = k === count - 1 ? from + 20 : to + SPLIT.overlap;
+      const words = [];
+      for (let t = from - overlap + rnd() * 0.1; t < end - 0.06;) {
+        const w = 0.06 + rnd() * 0.5;
+        words.push([texts[Math.floor(rnd() * texts.length)], t, Math.min(t + w, end)]);
+        t += 0.01 + w * (0.7 + rnd() * 0.5);   // now and then the next word starts before this one ends
+      }
+      parts.push({ from, to, overlap, words, gaps: [] });
+    }
+    const m = mergePieces(parts);
+    for (let k = 1; k < m.words.length; k++) {
+      a.ok(m.words[k][1] > m.words[k - 1][1], `case ${n}: word ${k} starts after word ${k - 1}`);
+      a.ok(m.words[k - 1][2] <= m.words[k][1], `case ${n}: word ${k - 1} ends before word ${k} starts`);
+    }
+    a.ok(m.words.every((w) => w[2] > w[1]), `case ${n}: every word has a length`);
+  }
+});
+
 test('pieces: no tail shorter than the overlap; a segment up to 20.3 s is one piece (QQ 3, Rea N3)', () => {
   // values kept off the 20.3 s threshold itself (Rea: a value exactly on it is decided by floating point)
   for (const s of [20.001, 20.05, 20.28]) {
