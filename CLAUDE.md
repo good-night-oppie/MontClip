@@ -137,7 +137,7 @@ inspect `{ok:false,code,message,currentRevision,failedOpIndex,snapshot,recovery}
 The index is zero-based, or null for a request-level failure. Read the current
 timeline and preview a revised batch before submitting. HTTP clients use
 `POST /api/project/patch` with the active `projectId` from the project's
-`X-FableCut-Project` response header. Pass optional `batchId` (1–128 chars) across consecutive patches in the same assistant turn so the editor coalesces them into a single Undo/Redo unit alongside single-call multi-op batches; `PUT /api/project` also accepts `{ops, baseRevision?, batchId?}` and returns HTTP 409 (`STALE_PLAN`) with plain-language `userMessage` (`zh-CN` / `en`) when `baseRevision` is stale.
+`X-FableCut-Project` response header. Pass optional `batchId` (1–128 chars) across consecutive patches in the same assistant turn so the editor coalesces them into a single Undo/Redo unit alongside single-call multi-op batches; `PUT /api/project` also accepts `{ops, baseRevision?, batchId?}` and returns HTTP 409 (`STALE_PLAN`) with plain-language `userMessage` (`zh-CN` / `en`) when `baseRevision` is stale. Both `montclip_patch_project` and `POST /api/project/patch` accept a single optional `idempotencyKey` (1–128 identifier characters; `toolCallId` is never accepted): `dryRun`, formal commits and `idempotencyKey` request digests share `checkBaseRevision` (`typeof baseRevision === "number" && Number.isSafeInteger(baseRevision) && baseRevision >= 0`), exact retries at the committed revision return the stored receipt with `replayed: true` and zero disk writes, changed parameters with the same key return **409** `IDEMPOTENCY_CONFLICT`, retries after a newer revision return **409** `CONFLICT`, and `dryRun: true` never writes to the bounded local ledger (`analysis/idempotency-ledger.json`).
 
 The editor's own split / ripple / trim code (`edit-ops.js`), run on the
 document — so linked audio stems ride along, edits land on the **targeted**
@@ -2680,7 +2680,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   `EXPORT_BLANK_PICTURE` / `EXPORT_BLANK_SOUND` / `EXPORT_BLANK_BOTH` when the file came out black or
   silent from start to end while the footage in `check` (`{video:[{t, src, at}], audio:[{src, at, dur}]}`) is not
 - Export jobs (what `montclip_export` drives): `POST /api/export/request`
-  `{range? | start?+end?, preview?, profile?, preset?, delivery?, outputs?, where?:"auto"|"tab"|"headless"}` → `{id, status, via, …}`
+  `{range? | start?+end? | segments?:[{start, end, label?}], concat?, idempotencyKey?, preview?, profile?, preset?, delivery?, outputs?, where?:"auto"|"tab"|"headless"}` → `{id, status, via, …}` (with `idempotencyKey`, an in-flight match returns the same job id, a finished match whose output still exists in `exports/` returns `replayed: true`, a multi-segment retry re-encodes only missing segments, and mismatched parameters return **409** `IDEMPOTENCY_CONFLICT`)
   (409 if one is already running, or nothing can render it). `start` / `end` at the top level are the same as
   `range:{start, end}` (both given: they must agree, else `RANGE_CONFLICT`; one alone: `RANGE_INCOMPLETE`). Any other
   field, at the top level or inside `range`, is refused with **400** `{code:"UNKNOWN_FIELD", fields, error}` and nothing
