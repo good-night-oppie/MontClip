@@ -38,7 +38,7 @@ const PUT_PATCH_OPS = Object.freeze([
   "addSequence", "openSequence", "updateSequence", "removeSequence", "inSequence",
 ]);
 module.exports = { POST_PATCH_OPS, PUT_PATCH_OPS };
-if (require.main !== module) return;
+if (process.env.MONTCLIP_EXPORTS_ONLY === "1") return;
 const http = require("http");
 const crypto = require("crypto");
 const stream = require("stream");
@@ -82,7 +82,7 @@ const { denoiseFile, AMOUNT_IDS: DENOISE_AMOUNTS } = require("./denoise");
 
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR,
-  hashFileSync, resolveSafeUnderRoot, resolveControlledMediaPath,
+  hashFile, resolveSafeUnderRoot, resolveControlledMediaPath,
   PROJECT_FILE, LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
 } = require("./paths");
 /** Uploads arrive here first (same volume as media/; a dot folder, so never served). At start only .part files older than
@@ -1475,12 +1475,8 @@ async function handleRequest(req, res) {
     walkOps(patchArgs && patchArgs.ops);
     const probedBySrc = new Map();
     await Promise.all([...toProbe].map(async (src) => {
-      const f = typeof resolveSrc === "function" ? resolveSrc(src) : null;
-      if (!f) { probedBySrc.set(src, null); return; }
-      const pInfo = await probeFile(f);
-      let sha256;
-      try { if (typeof hashFileSync === "function") sha256 = hashFileSync(f); } catch {}
-      probedBySrc.set(src, { ...(pInfo || {}), ...(sha256 ? { sha256 } : {}) });
+      const f = resolveSrc(src);
+      probedBySrc.set(src, f ? await probeFile(f) : null);
     }));
     const result = evaluatePatch(current, patchArgs, {
       allowedOps,
@@ -1500,7 +1496,7 @@ async function handleRequest(req, res) {
           if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
           return p;
         }
-        return (typeof resolveSrc === "function" ? resolveSrc(src) : null) ? undefined : null;
+        return resolveSrc(src) ? undefined : null;
       },
       checkProfile: (id) => { const enc = loadEncodeProfiles(); if (!enc.profiles[id]) throw new Error("Unknown encoding profile: " + id); },
       deliveryPresets: savedDeliveryPresets(),
@@ -1928,7 +1924,7 @@ async function handleRequest(req, res) {
         ...(probed && probed.duration > 0 ? { duration: probed.duration } : {}),
         ...(probed && probed.width > 0 ? { width: probed.width, height: probed.height } : {}),
         size: resolved.size,
-        sha256: hashFileSync(resolved.file),
+        sha256: await hashFile(resolved.file),
       };
       const nextDoc = structuredClone(current);
       const { notes } = require("./project-ops").applyPatch(
@@ -2195,7 +2191,7 @@ async function handleRequest(req, res) {
       let sha256;
       try {
         const finalFile = (typeof resolveSrc === "function" ? resolveSrc(prepared.src) : null) || target;
-        if (typeof hashFileSync === "function") sha256 = hashFileSync(finalFile);
+        if (typeof hashFile === "function") sha256 = await hashFile(finalFile);
       } catch {}
       sendJSON(res, 200, { ok: true, ...prepared, ...(sha256 ? { sha256 } : {}) });
     } catch (e) { sendJSON(res, ["FLV_TRANSCODE_REQUIRED","FLV_READABLE_CONSENT_REQUIRED","FLV_TIMELINE_GAP"].includes(e.code) ? 409 : 500, publicPreparationError(e)); }
@@ -3283,8 +3279,9 @@ async function handleRequest(req, res) {
     if (!file) { sendJSON(res, 404, { error: "src must name an existing file under /media/ or /library/" }); return; }
     if (!HAS_FFMPEG) { sendJSON(res, 400, ffmpegMissingBody()); return; }
     const from = Number(url.searchParams.get("from")), to = Number(url.searchParams.get("to"));
-    // the exported sound is track 0 whatever the entry picks for analysis (JJ on #177); `track` names another (试听)
-    const track = audioTrackFor(url.searchParams.get("src") || "", url.searchParams.get("track") || "0");
+    // the entry's track (media-lib.js audioTrackOf, 0 by default) — the exported sound is the one every other reader
+    // reads (#397); `track` names another one to listen to, and wins over the project's pick
+    const track = audioTrackFor(url.searchParams.get("src") || "", url.searchParams.get("track"));
     if (Number.isNaN(track)) { sendJSON(res, 400, BAD_TRACK); return; }
     if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from || to - from > 3600) {
       sendJSON(res, 400, { error: "from and to are seconds, 0 ≤ from < to, at most an hour apart" }); return;
