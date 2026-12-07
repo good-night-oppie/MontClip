@@ -7,7 +7,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { makeDataDir, startServer, seedProject } = require("./helpers");
 const { withPage } = require("./browser-contrast");
-const browser = (() => { try { return require("../export-jobs").findBrowser(); } catch { return null; } })();
+const browser = require("./find-browser").findBrowser();
 const skip = !browser ? "no Chrome / Edge to measure in" : typeof WebSocket !== "function" ? "needs Node\x27s WebSocket (Node 22)" : false;
 
 // one clip, so the editor draws its track headers (the harness waits for them before measuring)
