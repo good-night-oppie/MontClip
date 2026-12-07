@@ -175,13 +175,49 @@ test('seam, forced cut: different neighbouring words on the two sides are all ke
   a.equal(texts(n), '天 气');
 });
 
+test('seam, forced cut: two different words that only touch, starts 0.12 or 0.15 s apart, are both kept (Rea B1\')', () => {
+  // Rea and Cindy on 4146f524: 「我」 19.85-20.0 then 「们」 20.0-20.15 lost 「们」
+  let m = mergePieces([
+    { from: 0, to: 20, words: [['我', 19.85, 20.0]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['们', 20.0, 20.15], ['好', 20.15, 20.4]], gaps: [] }]);
+  a.equal(texts(m), '我 们 好');
+  ordered(m);
+  m = mergePieces([
+    { from: 0, to: 20, words: [['就', 19.9, 20.02]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['是', 20.02, 20.2]], gaps: [] }]);
+  a.equal(texts(m), '就 是', 'starts 0.12 s apart, no shared time: two words');
+});
+
+test('seam, forced cut: the same sound is still kept once inside the tolerances (Rea B1\', the other side)', () => {
+  // the same word, starts 0.1 s apart, only touching: once
+  let m = mergePieces([
+    { from: 0, to: 20, words: [['好', 19.9, 20.0]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['好', 20.0, 20.2], ['吧', 20.2, 20.4]], gaps: [] }]);
+  a.equal(texts(m), '好 吧');
+  // one syllable heard as two different words, starts 0.05 s apart: once, the longer
+  m = mergePieces([
+    { from: 0, to: 20, words: [['是', 19.95, 20.1]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['事', 20.0, 20.22], ['吧', 20.22, 20.4]], gaps: [] }]);
+  a.equal(texts(m), '事 吧');
+  // the same word, starts 0.28 s apart (inside the 0.3 s overlap) and touching: once; 0.32 s apart: two
+  m = mergePieces([
+    { from: 0, to: 20, words: [['好', 19.72, 20.0]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['好', 20.0, 20.2]], gaps: [] }]);
+  a.equal(texts(m), '好');
+  m = mergePieces([
+    { from: 0, to: 20, words: [['好', 19.68, 19.98]], gaps: [] },
+    { from: 20, to: 40, overlap: 0.3, words: [['好', 20.0, 20.2]], gaps: [] }]);
+  a.equal(texts(m), '好 好');
+});
+
 test('pieces: no tail shorter than the overlap; a segment up to 20.3 s is one piece (QQ 3, Rea N3)', () => {
-  for (const s of [20.001, 20.05, 20.3]) {
+  // values kept off the 20.3 s threshold itself (Rea: a value exactly on it is decided by floating point)
+  for (const s of [20.001, 20.05, 20.28]) {
     const x = talk(s), p = planPieces(x, RATE);
     a.equal(p.length, 1, `${s} s is one piece`);
     a.equal(p[0].to, x.length);
   }
-  for (const s of [20.31, 40.6, 40.61, 61]) {
+  for (const s of [20.32, 40.6, 40.61, 61]) {
     const x = talk(s), p = planPieces(x, RATE);
     covers(p, x.length);
     const tail = p[p.length - 1];
