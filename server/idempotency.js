@@ -71,12 +71,33 @@ function sha256File(filePath) {
   return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
 }
 
+function requireIdempotentBaseRevision(args) {
+  if (
+    !args ||
+    typeof args !== "object" ||
+    Array.isArray(args) ||
+    !Object.hasOwn(args, "baseRevision") ||
+    args.baseRevision === undefined ||
+    args.baseRevision === null
+  ) {
+    throw Object.assign(
+      new Error("baseRevision is required when idempotencyKey is provided"),
+      { code: "BASE_REVISION_REQUIRED", status: 400 }
+    );
+  }
+}
+
 function patchRequestDigest(args, { required = false } = {}) {
   assertNoForbiddenFields(args);
   if (!args || typeof args !== "object" || Array.isArray(args)) {
     throw Object.assign(new Error("patch body must be a JSON object"), { code: "INVALID_PATCH", status: 400 });
   }
-  const baseRevision = checkBaseRevision(args, required);
+  const hasKey = Object.hasOwn(args, "idempotencyKey") && args.idempotencyKey !== undefined;
+  if (hasKey) {
+    validateIdempotencyKey(args.idempotencyKey);
+    requireIdempotentBaseRevision(args);
+  }
+  const baseRevision = checkBaseRevision(args, required || hasKey);
   const hasBaseRevision = Object.hasOwn(args, "baseRevision");
   if (!Array.isArray(args.ops) || !args.ops.length) {
     throw Object.assign(new Error("ops must be a non-empty array"), { code: "INVALID_PATCH", status: 409 });
@@ -377,6 +398,7 @@ module.exports = {
   checkBaseRevision,
   assertNoForbiddenFields,
   validateIdempotencyKey,
+  requireIdempotentBaseRevision,
   canonicalJSON,
   sha256Hex,
   patchRequestDigest,
