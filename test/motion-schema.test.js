@@ -26,7 +26,8 @@ function recorder() {
     fillStyle: "", strokeStyle: "", font: "", textBaseline: "", textAlign: "",
     fillRect: (x, y, w, h) => calls.push(["fillRect", x, y, w, h, ctx.fillStyle]),
     fillText: (s, x, y) => calls.push(["fillText", s, x, y, ctx.fillStyle, ctx.font, ctx.textBaseline]),
-    save: () => calls.push(["save"]), restore: () => calls.push(["restore"])
+    save: () => calls.push(["save"]), restore: () => calls.push(["restore"]),
+    setTransform: (a, b, c, d, e, f) => calls.push(["setTransform", a, b, c, d, e, f])
   };
   return { ctx, calls };
 }
@@ -195,4 +196,31 @@ test("a layer that has not started yet draws nothing, and says so", () => {
   assert.equal(r.drew, false);
   assert.match(r.reason, /outside the layer's life/);
   assert.equal(calls.length, 0);
+});
+
+/* ── 7. the graphic's own coordinate system ───────────────────────────────── */
+
+test("the graphic sets an identity transform, so the caller's transform cannot move it", () => {
+  const spec = blocks();
+  const { ctx, calls } = recorder();
+  M.draw(ctx, spec, { ticks: TICKS, W: 1920, H: 1080 });
+  assert.deepEqual(calls[0], ["save"]);
+  assert.deepEqual(calls[1], ["setTransform", 1, 0, 0, 1, 0, 0], "the first thing it does is fix the origin");
+  assert.equal(calls[calls.length - 1][0], "restore", "and it puts the caller's state back");
+  const fills = calls.filter((c) => c[0] === "fillRect");
+  assert.ok(fills.length > 0);
+  for (const c of fills) for (let i = 1; i <= 4; i++) assert.equal(Number.isInteger(c[i]), true, JSON.stringify(c));
+});
+
+test("x/y are top-left canvas pixels: the same spec lands on the same pixels whatever the caller's transform", () => {
+  const spec = lowerThird();
+  const a = recorder(), b = recorder();
+  M.draw(a.ctx, spec, { ticks: TICKS, W: 1920, H: 1080 });
+  // a caller that had translated its context to the centre, as the editor does
+  b.ctx.save(); b.ctx.setTransform(1, 0, 0, 1, 1920 / 2, 1080 / 2);
+  M.draw(b.ctx, spec, { ticks: TICKS, W: 1920, H: 1080 });
+  b.ctx.restore();
+  const fillsA = a.calls.filter((c) => c[0] === "fillRect");
+  const fillsB = b.calls.filter((c) => c[0] === "fillRect");
+  assert.deepEqual(fillsA, fillsB);
 });
