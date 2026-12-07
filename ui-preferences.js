@@ -1054,7 +1054,7 @@
     "ap-applied-approved": ["Done as you approved. Undo is available.", "已按你批准的改好。可以撤销。"],
     "ap-applied-allowed": ["Done as the AI suggested. You allowed this kind of change for this chat, so you weren't asked again. Undo is available.", "已按 AI 的建议改好。你在这个聊天中批准过这类修改，所以没再问你。可以撤销。"],
     "ap-applied": ["Done as the AI suggested, without asking ({mode} mode). Undo is available.", "已按 AI 的建议改好，没有问你（{mode}模式）。可以撤销。"],
-    "ap-stale": ["The project changed since this plan was made. Ask the assistant to refresh and try again.", "工程刚刚改过了，请让助手按最新内容重新整理。"],
+    "ap-stale": ["The project changed since this suggestion was made. Ask the assistant to refresh and try again.", "工程刚刚改过了，请让助手按最新内容重新整理。"],
     "ap-yolo-on": ["Full auto is on", "全自动开着"],
     "ap-sum-sentences": ["Keep {count} sentences, about {duration} in the final cut.", "保留 {count} 句，成片大约 {duration}。"],
     "ap-sum-ranges": ["Keep {count} ranges joined into one video, about {duration}.", "保留 {count} 段，拼成一条，大约 {duration}。"],
