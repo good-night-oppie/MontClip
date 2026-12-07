@@ -6,9 +6,9 @@
    with the step's own check, e.g. chat-proposal.js). What happens to a step — run, ask, list, refuse — is the host's call
    (agent-policy.js), never the plan's. */
 (function (root, factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory(require("../capabilities"));
-  else root.MontClipPlan = factory(root.MontClipCapabilities);
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Cap) {
+  if (typeof module === "object" && module.exports) module.exports = factory(require("../capabilities"), require("./agent-approval"));
+  else root.MontClipPlan = factory(root.MontClipCapabilities, root.MontClipApproval);
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Cap, Approval) {
   "use strict";
   const STATES = Object.freeze(["todo", "doing", "done", "failed"]);
   const MAX_STEPS = 30, MAX_TEXT = 16000;
@@ -54,6 +54,9 @@
       return zh ? "做一份 " + s.args.aspect + " 的新序列" : "Make a " + s.args.aspect + " copy of the sequence";
     if (s && s.capability === "keep_sentences" && ranges.length)
       return zh ? "保留 " + ranges.length + " 句" : "Keep " + ranges.length + (ranges.length === 1 ? " sentence" : " sentences");
+    const ap = Approval || (typeof globalThis !== "undefined" ? globalThis.MontClipApproval : null);
+    if (s && s.capability === "montclip_patch_project" && s.args && Array.isArray(s.args.ops) && s.args.ops.length && ap && typeof ap.describeBatch === "function")
+      return ap.describeBatch(null, s.args, zh ? "zh-CN" : "en").summary;
     return "";
   }
 
