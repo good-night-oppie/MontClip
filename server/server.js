@@ -93,6 +93,7 @@ const { probeFile, infoForEntry } = require("./media-probe");
 const MakeEditable = require("./make-editable");
 const repairJobs = MakeEditable.createJobs({ prefix: "r_" });
 const MediaLib = require("../media-lib");
+const Scenes = require("../scenes");          // montclip.scenes: integer-tick export / import (#395)
 const { createProxies, PROXY_H264 } = require("./proxy");
 const { createTranscripts } = require("./transcripts");
 const Delivery = require("../delivery");
@@ -392,6 +393,7 @@ function bodyToFile(req, file) {
 const MAX_BODY = 1024 * 1024;
 const BODY_LIMITS = {
   "PUT /api/project": 64 * 1048576,              // the project document
+  "POST /api/scenes": 64 * 1048576,              // a montclip.scenes package (every sequence of a project)
   "POST /api/projects": 128 * 1048576,           // an imported project or backup, with its versions
   "POST /api/transcript": 16 * 1048576,          // the words of a long recording
   "PUT /api/ui/undo-stack": 64 * 1048576,        // up to 100 undo + redo snapshots of the timeline
@@ -1434,6 +1436,66 @@ async function handleRequest(req, res) {
         "Content-Disposition": `attachment; filename="${safeName(doc.name || "project")}-v${String(url.searchParams.get("version")).replace(/\D/g, "")}.json"` });
       res.end(JSON.stringify(doc, null, 2));
     } catch (e) { sendJSON(res, /^no (project|version)/.test(e.message) ? 404 : 400, { error: e.message }); }
+    return;
+  }
+  if (p === "/api/scenes" && req.method === "GET") {
+    /* The open project as one montclip.scenes package (#395): every sequence with its cut points in
+       integer ticks (120000/s), media with size + SHA-256, project-level state. Read-only. */
+    try {
+      const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+      res.setHeader("Cache-Control", "no-store");
+      sendJSON(res, 200, Scenes.exportScenes(doc));
+    } catch (e) { sendJSON(res, 500, { ok: false, code: "SCENES_EXPORT_FAILED", error: String(e && e.message || e) }); }
+    return;
+  }
+  if (p === "/api/scenes" && req.method === "POST") {
+    /* Import a montclip.scenes package as the open project: the whole document is replaced in one save,
+       a version is kept first, and baseRevision (header `x-montclip-base-revision` or the body) guards
+       against overwriting an edit made meanwhile. Unknown extensions survive; __proto__ is refused. */
+    const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+    let pkg;
+    try { pkg = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
+    catch { sendJSON(res, 400, { ok: false, code: "INVALID_REQUEST", error: "body must be a montclip.scenes JSON object" }); return; }
+    try {
+      if (!pkg || typeof pkg !== "object" || Array.isArray(pkg))
+        throw Object.assign(new Error("body must be a montclip.scenes JSON object"), { code: "INVALID_SCENES" });
+      const current = readCurrent();
+      const rawBase = req.headers["x-montclip-base-revision"] !== undefined ? req.headers["x-montclip-base-revision"]
+        : url.searchParams.has("baseRevision") ? url.searchParams.get("baseRevision")
+        : Object.hasOwn(pkg, "baseRevision") ? pkg.baseRevision : undefined;
+      let baseRevision = null;
+      if (rawBase !== undefined && rawBase !== null) {
+        const parsed = typeof rawBase === "string" && /^\d+$/.test(rawBase.trim()) ? Number(rawBase.trim()) : rawBase;
+        if (!Number.isSafeInteger(parsed) || parsed < 0) { sendJSON(res, 400, { ok: false, code: "INVALID_BASE_REVISION", error: "baseRevision must be a non-negative integer" }); return; }
+        baseRevision = parsed;
+      }
+      const open = projects.peekActive();
+      const imported = Scenes.importScenes(pkg);
+      const nextDoc = imported.document;
+      nextDoc.revision = (current.revision ?? 0) + 1;
+      const guardRev = baseRevision === null ? (current.revision ?? 0) : baseRevision;
+      require("./project-save").saveProject(PROJECT_FILE, nextDoc, {
+        guard() {
+          const latest = readCurrent();
+          if (projects.peekActive() !== open) throw Object.assign(new Error("CONFLICT: active project changed before save"), { code: "PROJECT_CHANGED" });
+          if ((latest.revision ?? 0) !== guardRev) throw Object.assign(new Error("CONFLICT: project revision changed before save"), { code: "CONFLICT" });
+          history.beforeAgent("Before importing a montclip.scenes package");
+        },
+      });
+      broadcast("change");
+      sendJSON(res, 200, { ok: true, revision: nextDoc.revision, activeSequenceId: nextDoc.sequence || "main",
+        addedMain: imported.addedMain, sequences: imported.sequences });
+    } catch (err) {
+      const code = err && err.code;
+      if (code === "CONFLICT" || code === "PROJECT_CHANGED" || /^CONFLICT:/.test(String(err && err.message || ""))) {
+        const latestRev = (() => { try { return readCurrent().revision ?? 0; } catch { return 0; } })();
+        sendJSON(res, 409, { ok: false, code: code === "PROJECT_CHANGED" ? "PROJECT_CHANGED" : "CONFLICT",
+          error: "the project changed since this import was prepared", currentRevision: latestRev });
+        return;
+      }
+      sendJSON(res, 400, { ok: false, code: code === "PROTOTYPE_KEY" ? "PROTOTYPE_KEY" : "INVALID_SCENES",
+        error: String(err && err.message || err) });
+    }
     return;
   }
   if (p === "/api/projects/backup" && req.method === "GET") {

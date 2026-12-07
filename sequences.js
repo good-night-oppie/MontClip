@@ -61,6 +61,22 @@
     });
   }
 
+  /** The clips of sequence `id` (the open one's live at the top level). */
+  function clipsOf(doc, id) {
+    if (id === activeId(doc)) return Array.isArray(doc.clips) ? doc.clips : [];
+    const s = find(doc, id);
+    return s && Array.isArray(s.clips) ? s.clips : [];
+  }
+  /** Exact length of sequence `id` in seconds — recomputed from its clips, never stored and
+   *  never rounded (a sequence's duration is where its last clip ends). 0 when empty. */
+  function durationOf(doc, id) {
+    return clipsOf(doc, id).reduce((m, c) => Math.max(m, (+c.start || 0) + (+c.duration || 0)), 0);
+  }
+  /** Every sequence's exact length: [{id, name, clips, duration}], the open one included. */
+  function durations(doc) {
+    return entries(doc).map((s) => ({ id: s.id, name: s.name || s.id, clips: clipsOf(doc, s.id).length, duration: durationOf(doc, s.id) }));
+  }
+
   /** Check and tidy doc.sequences in place (throws on a bad entry). One sequence named Main → both keys go. */
   function normalize(doc) {
     if (doc.sequences == null) { delete doc.sequence; return doc; }
@@ -212,5 +228,6 @@
     return `${row.id} "${row.name}"${row.active ? " (open)" : ""} ${row.width}x${row.height}@${row.fps}, ${row.clips} clip(s), ${m}:${String(s).padStart(2, "0")}`;
   }
 
-  return { KEYS, MAIN, MAX, entries, activeId, find, others, list, normalize, materialize, open, add, rename, move, remove, describe };
+  return { KEYS, MAIN, MAX, entries, activeId, find, others, list, normalize, materialize, open, add, rename, move, remove, describe,
+    clipsOf, durationOf, durations };
 });

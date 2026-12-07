@@ -8,7 +8,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path");
 const { makeDataDir, startServer } = require("./helpers");
 const { withPage } = require("./browser-contrast");
-const browser = (() => { try { return require("../server/export-jobs").findBrowser(); } catch { return null; } })();
+const browser = require("./find-browser").findBrowser();
 const skip = !browser ? "no Chrome / Edge to run the page in" : typeof WebSocket !== "function" ? "needs Node's WebSocket (Node 22)" : false;
 
 // every policy violation the page reports, collected before its own scripts run
