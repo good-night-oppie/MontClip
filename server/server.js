@@ -1416,6 +1416,40 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
+  if (p === "/api/project/patch" && req.method === "POST") {
+    const { evaluatePatch, failure } = require("./patch-transaction");
+    const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+    try {
+      const args = JSON.parse((await readBody(req)).toString("utf8"));
+      const project = projects.peekActive();
+      const current = readCurrent();
+      if (!project || args.projectId !== project) {
+        sendJSON(res, 409, failure(current, "PROJECT_CHANGED", "Read the active project before retrying"));
+        return;
+      }
+      const actions = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
+      const result = evaluatePatch(current, args, { allowedOps: actions });
+      if (!result.ok) { sendJSON(res, 409, result); return; }
+      if (result.toSave.length) throw new Error("Project patches cannot save library items");
+      let revision = result.currentRevision;
+      if (result.changed && !args.dryRun) {
+        result.document.revision = ++revision;
+        require("./project-save").saveProject(PROJECT_FILE, result.document, { batchId: args.batchId || null, guard() {
+          const latest = readCurrent();
+          if (project !== projects.peekActive() || (latest.revision || 0) !== result.currentRevision)
+            throw new Error("CONFLICT: project changed before save");
+          history.beforeAgent("Before agent edits");
+        } });
+        onFsChange();
+      }
+      sendJSON(res, 200, { ok: true, revision, dryRun: !!args.dryRun, changes: result.changes, notes: result.notes });
+    } catch (err) {
+      if (err.message.startsWith("CONFLICT:"))
+        sendJSON(res, 409, failure(readCurrent(), "CONFLICT", err.message));
+      else sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", message: "Unable to apply project patch" });
+    }
+    return;
+  }
   if (p === "/api/project" && req.method === "PUT") {
     try {
       const body = await readBody(req);
@@ -1518,10 +1552,12 @@ async function handleRequest(req, res) {
     } catch (e) {
       if (e && e.code === "STALE_PLAN") {
         sendJSON(res, 409, { ok: false, status: 409, code: "STALE_PLAN", error: e.userMessage, message: e.userMessage, userMessage: e.userMessage, messages: e.messages });
-      } else if (e && e.code === "PROJECT_MISMATCH") {
-        sendJSON(res, 409, { error: e.message, revision: e.revision || 0, project: e.project });
-      } else if (e && e.code === "REVISION_CONFLICT") {
-        sendJSON(res, 409, { error: e.message, revision: e.revision || 0 });
+      } else if (e && (e.code === "PROJECT_CHANGED" || e.code === "PROJECT_MISMATCH")) {
+        sendJSON(res, 409, { code: "PROJECT_CHANGED", error: e.message, revision: e.revision || 0, project: e.project });
+      } else if (e && (e.code === "STALE_REVISION" || e.code === "REVISION_CONFLICT")) {
+        sendJSON(res, 409, { code: "STALE_REVISION", error: e.message, revision: e.revision || 0 });
+      } else if (e && e.code === "WRITER_BUSY") {
+        sendJSON(res, 409, { code: "WRITER_BUSY", error: e.message });
       } else {
         sendJSON(res, (e && e.status) || 400, { error: e && e.message ? e.message : String(e) });
       }
