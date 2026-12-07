@@ -15,10 +15,18 @@ function clipChanges(before, after) {
   return changes;
 }
 
-function checkBaseRevision(args, required) {
-  if (!required && !Object.hasOwn(args, "baseRevision")) return;
-  if (!Number.isSafeInteger(args.baseRevision) || args.baseRevision < 0)
-    throw new Error("baseRevision must be a non-negative safe integer");
+function checkBaseRevision(args, required = false) {
+  if (!args || typeof args !== "object" || !Object.hasOwn(args, "baseRevision")) {
+    if (required) {
+      throw Object.assign(new Error("baseRevision must be a non-negative safe integer"), { code: "INVALID_BASE_REVISION" });
+    }
+    return undefined;
+  }
+  const { baseRevision } = args;
+  if (!(typeof baseRevision === "number" && Number.isSafeInteger(baseRevision) && baseRevision >= 0)) {
+    throw Object.assign(new Error("baseRevision must be a non-negative safe integer"), { code: "INVALID_BASE_REVISION" });
+  }
+  return baseRevision;
 }
 
 function needsBaseRevision(project) {
@@ -67,7 +75,7 @@ function evaluatePatch(current, args, context) {
     return { ok: true, document, notes, toSave, changed, changes: clipChanges(current.clips || [], document.clips || []),
       currentRevision: revision };
   } catch (error) {
-    if (error.code === "APPROVAL_REQUIRED" || error.code === "LOCKED") code = error.code;
+    if (error.code === "APPROVAL_REQUIRED" || error.code === "LOCKED" || error.code === "INVALID_BASE_REVISION") code = error.code;
     else if (/no clip/.test(error.message)) code = "ELEMENT_NOT_FOUND";
     return failure(current, code, error.message, failedOpIndex);
   }
