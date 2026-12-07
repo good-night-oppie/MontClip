@@ -478,6 +478,7 @@
     // languages; the menu name in at-found / at-found-n is the menu item's own key (mm-info), the button's its own
     "at-title": ["Which track is the streamer's voice", "主播的声音在哪条轨"],
     "at-hint": ["Song finding, loudness, subtitles and the exported sound all use this one track. In an OBS recording, track 1 is usually all the sound mixed together. If you recorded your mic on its own track, pick that one.", "找歌、音量、字幕和导出的声音都用这一条轨。OBS 录的第 1 轨通常是混好的全部声音；如果你把麦克风单独录成了一条轨，就选那一条。"],
+    "at-preview-muted": ["The preview is silent because you picked another audio track; export a short piece to check the sound.", "预览没声，是因为你选了另一条音轨；导出一小段可以确认声音。"],
     "at-track": ["Track {n}", "第 {n} 轨"],
     "at-listen": ["Listen", "试听"],
     "at-channels": ["{n} ch", "{n} 声道"],
