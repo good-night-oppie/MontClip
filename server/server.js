@@ -1527,6 +1527,10 @@ async function handleRequest(req, res) {
      unconfirmed AI force-edits and writes a zero-privacy audit log (analysis/approval-audit.jsonl, ui vs non_ui),
      not a security sandbox boundary against malicious same-user local processes. */
   if (p === "/api/approval" && req.method === "POST") {
+    if (!isLoopback(req)) {
+      sendJSON(res, 403, { ok: false, code: "FORBIDDEN", error: "loopback only" });
+      return;
+    }
     let body = null;
     try { body = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
     catch {

@@ -24,7 +24,7 @@ const EditOps = require("../edit-ops");
 const SeqLib = require("../sequences");
 const CompLib = require("../comp");
 const Captions = require("../captions");
-const MontClipApproval = require("../app/agent-approval");
+const MontClipPolicy = require("../agent-policy");
 const { canonicalJSON, sha256Hex } = require("./idempotency");
 
 const APPROVAL_GRANT = Symbol.for("montclip.runtimeApprovalGrant");
@@ -330,8 +330,8 @@ function safeBuildPatchTarget(project, args, opts = {}) {
 
 function buildApprovalFailureFields(project, args, { projectId = "default", lang = null, targetSpec = null } = {}) {
   const spec = targetSpec || safeBuildPatchTarget(project, args, { projectId });
-  const zhCard = MontClipApproval.describeBatch(project, args, "zh-CN");
-  const enCard = MontClipApproval.describeBatch(project, args, "en");
+  const zhCard = MontClipPolicy.describeBatch(project, args, "zh-CN");
+  const enCard = MontClipPolicy.describeBatch(project, args, "en");
   const isEn = /^en(?:\b|[-_])/i.test(String(lang || "").trim());
   const chosen = isEn ? enCard : zhCard;
   return {
@@ -352,6 +352,7 @@ function buildApprovalFailureFields(project, args, { projectId = "default", lang
       } : {}),
       singleUse: true,
       memoryOnly: true,
+      expiresInMs: DEFAULT_TTL_MS,
       card: {
         "zh-CN": zhCard,
         en: enCard,
