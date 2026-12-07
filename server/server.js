@@ -15,6 +15,22 @@
    into ./media — the browser UI reloads instantly. Schema: see CLAUDE.md.
    ═══════════════════════════════════════════════════════════════════════════ */
 "use strict";
+const POST_PATCH_OPS = Object.freeze([
+  "addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions", "duplicateToOverlay",
+]);
+const PUT_PATCH_OPS = Object.freeze([
+  "addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions",
+  "duplicateToOverlay", "split", "rippleDelete", "closeGap", "lift", "extract",
+  "rippleTrim", "roll", "slip", "slide", "insert", "overwrite", "crossfade",
+  "addMedia", "updateMedia", "removeMedia", "relinkMedia", "replaceMedia", "setAudioTrack", "setSongs",
+  "setCollection", "removeCollection", "setProject", "setTrack", "removeTrack", "setBus", "removeBus",
+  "setFx", "setFxKeys", "setGrade", "setGradeLayer", "setMask", "removeMask", "setMaskKeys", "setMatte",
+  "setShape", "removeShape", "setParent", "setMotionPath", "setTextPath",
+  "addComp", "updateComp", "removeComp", "precompose", "inComp", "applyPreset", "addTemplate", "setTemplate",
+  "addSequence", "openSequence", "updateSequence", "removeSequence", "inSequence",
+]);
+module.exports = { POST_PATCH_OPS, PUT_PATCH_OPS };
+if (process.env.MONTCLIP_EXPORTS_ONLY === "1") return;
 const http = require("http");
 const crypto = require("crypto");
 const stream = require("stream");
@@ -58,6 +74,7 @@ const { denoiseFile, AMOUNT_IDS: DENOISE_AMOUNTS } = require("./denoise");
 
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR,
+  hashFile, resolveSafeUnderRoot, resolveControlledMediaPath,
   PROJECT_FILE, LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
 } = require("./paths");
 /** Uploads arrive here first (same volume as media/; a dot folder, so never served). At start only .part files older than
@@ -83,6 +100,7 @@ const ExportCleanup = require("./export-cleanup");
 const { createPreviewStore } = require("./preview-store");
 const ExportCheck = require("./export-check");
 const { createProjects } = require("./projects");
+const ProjectOps = require("./project-ops");
 const { createHistory } = require("./history");
 const { createEmbed, sameSecret, TASK_ID_RE } = require("./embed");
 
@@ -467,13 +485,12 @@ function run(cmd, args) {
  *  Every src-accepting endpoint resolves through here: basename alone is not
  *  enough (library has subfolders) and a bare join is a traversal hole. */
 function resolveSrc(src) {
-  const p = decodeURIComponent(String(src || "").split("?")[0]);
-  const [root, rel] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7)]
-    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9)] : [null, null];
+  let p;
+  try { p = decodeURIComponent(String(src || "").split("?")[0]); } catch { return null; }
+  const [root, rel, checkData] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7), DATA_DIR]
+    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9), null] : [null, null, null];
   if (!root || !rel) return null;
-  const file = path.normalize(path.join(root, rel));
-  if (!file.startsWith(path.normalize(root + path.sep))) return null;
-  try { return fs.statSync(file).isFile() ? file : null; } catch { return null; }
+  return resolveSafeUnderRoot(root, rel, { dataDir: checkData });
 }
 
 /** An explicit absolute/relative path argument → an existing file, or null.
@@ -990,6 +1007,22 @@ function stopExportSweep() {
 /* The files /api/export/end made since this server started, until the desktop app claims one (after its Save dialog
    saved it): only these may lose their copy in exports/ (QQ, 0a2c13b). */
 const freshExports = new Set();
+const Idempotency = require("./idempotency");
+const idempotency = Idempotency.createIdempotencyLedger({ dataDir: DATA_DIR });
+const sanitizeHttp = (v) => Idempotency.sanitizeReceipt(v, { dataDir: DATA_DIR });
+const singleJobCallbacks = new Map();
+const segmentedJobs = new Map();
+const inFlightExports = new Map();
+const inFlightPatches = new Map();
+
+function viewSegmentedJob(sj) {
+  if (!sj) return null;
+  return sanitizeHttp({
+    id: sj.id, project: sj.project, session: sj.session, kind: "export", status: sj.status, via: sj.via,
+    range: null, preview: false, profile: sj.profile, preset: sj.preset, time: null, progress: sj.progress,
+    src: sj.src, result: sj.result, error: sj.error, code: sj.code, created: sj.created, updated: sj.updated, memUnknown: null,
+  });
+}
 
 /* Agent-requested exports: handed to an open editor tab over SSE, or to a
    headless browser the server starts (export-jobs.js). */
@@ -1010,6 +1043,7 @@ const exportJobs = createExportJobs({
   // a job that failed or was cancelled stops its encode now: ffmpeg and the half-finished file did wait for the
   // 10-minute idle sweep, while a retry was already writing the next file (P11, europa 2026-11-05)
   onEnd: (j) => { for (const [id, s] of [...exportSessions]) if (s.job === j.id) cleanupExport(id); },
+  onSettled: (j) => { const cb = singleJobCallbacks.get(j.id); singleJobCallbacks.delete(j.id); if (cb) cb(j); },
   // an export is done when its file is in exports/ under its own name (the .part is renamed only after ffmpeg exits)
   finished: (src) => {
     let name = "";
@@ -1415,8 +1449,57 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
-  if (p === "/api/project/patch" && req.method === "POST") {
+  const evaluateServerPatch = async (current, patchArgs, allowedOps) => {
     const { evaluatePatch, failure } = require("./patch-transaction");
+    const toProbe = new Set();
+    const walkOps = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const o of list) {
+        if (!o || typeof o !== "object") continue;
+        if ((o.op === "relinkMedia" || o.op === "replaceMedia") && /^\/(media|library)\//.test(String(o.src || ""))) toProbe.add(String(o.src));
+        if (o.op === "addClip" && o.clip && o.clip.mediaId) {
+          const m = (current.media || []).find((x) => x && x.id === o.clip.mediaId);
+          if (m && /^\/(media|library)\//.test(String(m.src || ""))) toProbe.add(String(m.src));
+        }
+        if (Array.isArray(o.ops)) walkOps(o.ops);
+      }
+    };
+    walkOps(patchArgs && patchArgs.ops);
+    const probedBySrc = new Map();
+    await Promise.all([...toProbe].map(async (src) => {
+      const f = resolveSrc(src);
+      probedBySrc.set(src, f ? await probeFile(f) : null);
+    }));
+    const result = evaluatePatch(current, patchArgs, {
+      allowedOps,
+      savedItems: (kind) => readSaved(kind).map((x) => (kind === "presets" ? Templates.normalizePreset(x.data) : Templates.normalizeTemplate(x.data))).filter(Boolean),
+      audioChannels: (m) => {
+        if (!m || !m.src) return null;
+        const p = probedBySrc.get(m.src);
+        if (p && Number.isInteger(p.audioChannels)) return p.audioChannels;
+        return Number.isInteger(m.audioChannels) ? m.audioChannels : null;
+      },
+      mediaInfo: (src) => {
+        if (probedBySrc.has(src)) {
+          const p = probedBySrc.get(src);
+          if (p === null) return null;
+          if (p && p.duration > 0) return p;
+          const known = (current.media || []).find((x) => x && x.src === src);
+          if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
+          return p;
+        }
+        return resolveSrc(src) ? undefined : null;
+      },
+      checkProfile: (id) => { const enc = loadEncodeProfiles(); if (!enc.profiles[id]) throw new Error("Unknown encoding profile: " + id); },
+      deliveryPresets: savedDeliveryPresets(),
+    });
+    if (result.ok && result.toSave.length) {
+      return failure(current, "INVALID_PATCH", "Project patches cannot save library items", null, patchArgs && (patchArgs.language || patchArgs.lang));
+    }
+    return result;
+  };
+  if (p === "/api/project/patch" && req.method === "POST") {
+    const { needsBaseRevision, failure } = require("./patch-transaction");
     const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
     try {
       const args = JSON.parse((await readBody(req)).toString("utf8"));
