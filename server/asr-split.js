@@ -31,16 +31,19 @@
                      place to cut; 0.12 to 0.18 s pauses are not. The VAD already cut every pause of 0.5 s.
      overlap  0.3 s  each side of a forced cut: one Mandarin syllable is about 0.2 to 0.25 s. Also the shortest
                      last piece, so the longest decode stays 20.6 s.
-     seam    0.15 s  two words at a seam that share time are the same sound when their starts are this close:
-                     under one syllable (two different syllables start 0.2 s or more apart).
-     jitter  0.08 s  two words at a seam are the same sound when their starts are this close, whatever else: well
-                     under a syllable (0.2 to 0.25 s), over how far two decodes of one syllable put its start apart.
+     seam    0.15 s  after a forced cut, how far before the cut the later piece's words are still looked at (the
+                     earlier piece heard the rest whole). It does not decide whether two words are one.
+     eps     0.03 s  the largest gap between two words with the same text (or one inside the other) that still
+                     makes them one: 3 steps of the 10 ms feature frame shift (frame_shift: 10 in the Paraformer
+                     model's config.yaml). Not measured on speech: no recording with speech is in reach.
+                     TODO(#388 S3): calibrate on real word lengths once the authorized replays, JJ's checked text
+                     and a machine with the engine and model are available.
    Plain arithmetic over the samples already in memory: no model, no new dependency, nothing downloaded or sent.
    The same samples always give the same pieces. */
 "use strict";
 const { rmsEnvelope, WIN } = require("../ducking");
 
-const SPLIT = Object.freeze({ target: 20, search: 8, floor: -40, drop: 20, minQuiet: 0.1, overlap: 0.3, hop: 0.01, seam: 0.15, jitter: 0.08 });
+const SPLIT = Object.freeze({ target: 20, search: 8, floor: -40, drop: 20, minQuiet: 0.1, overlap: 0.3, hop: 0.01, seam: 0.15, eps: 0.03 });
 
 /** Where to cut one stretch of speech. → [{from, to, keepFrom, keepTo, cut}] in sample indices: decode samples
  *  [from, to), keep the words that start in [keepFrom, keepTo); cut says how the piece ends: "quiet", "forced", or
@@ -94,28 +97,26 @@ const r3 = (x) => Math.round(x * 1000) / 1000 || 0;
  *                   its own (one starting before the cut is put on the cut); after a forced cut it also gives the
  *                   words starting up to `seam` s before the cut. The earlier piece keeps the words starting before
  *                   the cut.
- *    nothing twice  the later piece's first words are checked against the earlier piece's last word, and are the
- *                   same sound when the starts are within `jitter` s (two decodes of one syllable); or when the two
- *                   share time and either their starts are within `seam` s or they share at least half of the
- *                   shorter word; or when the text is the same (or one ends the other) with the starts within
- *                   `overlap` s and the later starting at most `seam` s after the earlier ends. Two different words
- *                   that only touch, starts a syllable apart (「我」 19.85-20.0, 「们」 20.0-20.15), are two words. Time
- *                   decides; the text only widens the window. Of the two, the longer is kept. A later word starting
- *                   no later than the earlier one that is not the same sound is the earlier piece's to say, and is
- *                   dropped.
+ *    nothing twice  the later piece's first words are checked against the earlier piece's last word. They are one
+ *                   sound when their times overlap (whatever the text), or, after a forced cut (where 0.3 s of sound
+ *                   was decoded by both pieces), when they do not overlap but the gap between them is at most `eps` s
+ *                   and the text is the same or one contains the other. After a cut in a quiet nothing was decoded
+ *                   twice, so two words that only touch there are two words, even with the same text. Of the two,
+ *                   the longer is kept. Everything else is kept: two words that do not overlap are never merged for
+ *                   starting close together, and two different words that only touch (「我」 19.85-20.0, 「们」
+ *                   20.0-20.15) are two words. A later word starting no later than the earlier one, and not the
+ *                   same sound, lies in what the earlier piece heard whole, and is dropped.
  *  Then no word ends after the next one starts. A gap {start, end, reason} is clipped to its piece's kept range.
  *  → {words, gaps}. */
 function mergePieces(parts, opts = {}) {
   const o = { ...SPLIT, ...opts };
   const words = [], gaps = [];
   const len = (w) => w[2] - w[1];
-  const same = (p, w) => {
-    const apart = Math.abs(w[1] - p[1]);
-    if (apart <= o.jitter) return true;
-    const shared = Math.min(p[2], w[2]) - Math.max(p[1], w[1]);
-    if (shared > 0 && (apart <= o.seam || shared >= 0.5 * Math.min(len(p), len(w)))) return true;
+  const same = (p, w, shared) => {
+    if (Math.min(p[2], w[2]) - Math.max(p[1], w[1]) > 0) return true;   // their times overlap
+    if (!shared) return false;   // after a cut in a quiet no sound was decoded twice: touching words are two
     const a = String(p[0]), b = String(w[0]);
-    return (a === b || a.endsWith(b) || b.startsWith(a)) && w[1] - p[1] <= o.overlap && w[1] <= p[2] + o.seam;
+    return w[1] - p[2] <= o.eps && a !== "" && b !== "" && (a.includes(b) || b.includes(a));
   };
   const fit = (k) => { if (k > 0 && words[k - 1][2] > words[k][1]) words[k - 1][2] = Math.max(words[k - 1][1], words[k][1]); };
   parts.forEach((p, k) => {
@@ -127,7 +128,7 @@ function mergePieces(parts, opts = {}) {
     for (const w of own) {
       const prev = words[words.length - 1];
       if (!seam || !prev) { words.push(w); seam = false; continue; }
-      if (same(prev, w)) {
+      if (same(prev, w, forced)) {
         if (len(w) > len(prev) && (words.length < 2 || w[1] > words[words.length - 2][1])) {
           words[words.length - 1] = w; fit(words.length - 1); seam = false;
         }
