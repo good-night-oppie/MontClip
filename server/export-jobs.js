@@ -169,6 +169,7 @@ function createExportJobs(opts) {
     Object.assign(j, fields, { status, updated: clock() });
     closeBrowser(j);
     if (status !== "done" && opts.onEnd) { try { opts.onEnd(view(j)); } catch {} }
+    if (opts.onSettled) { try { opts.onSettled(view(j)); } catch {} }
   }
   /* E5a (MontClip#215): a job knows the project it renders. When another one is open — opened by another task, the
      dashboard or an agent — whatever the tab renders now is not that project, so the job ends instead of finishing. */
@@ -446,7 +447,7 @@ function checkExportSpan({ project, range, preview = false, maxPreviewSec = 30 }
    {start: 10, end: 12} at the top level — the way an agent most naturally writes it — exported the whole timeline: a long
    wait, and an easy way into #320's memory growth. Now start / end at the top level are the span, like range {start, end};
    given both ways they must agree; and any other field is refused with its name, before anything is queued. */
-const EXPORT_REQUEST_FIELDS = ["range", "start", "end", "preview", "profile", "preset", "delivery", "outputs", "where", "project", "session"];
+const EXPORT_REQUEST_FIELDS = ["range", "start", "end", "preview", "profile", "preset", "delivery", "outputs", "where", "project", "session", "idempotencyKey", "segments", "concat"];
 const bodyError = (code, error, extra = {}) => ({ error: { code, error: error + " — nothing was exported", ...extra } });
 /** {opts} (start / end folded into range) or {error: {code, error, fields?}} for a 400. */
 function exportRequestBody(body) {
@@ -461,6 +462,31 @@ function exportRequestBody(body) {
     const extra = Object.keys(r).filter((k) => k !== "start" && k !== "end");
     if (extra.length) return bodyError("UNKNOWN_FIELD", `unknown field${extra.length > 1 ? "s" : ""} ${extra.map((k) => JSON.stringify("range." + k)).join(", ")}: range takes start and end`,
       { fields: extra.map((k) => "range." + k) });
+  }
+  if (Object.hasOwn(body, "idempotencyKey") && body.idempotencyKey !== undefined) {
+    try { require("./idempotency").validateIdempotencyKey(body.idempotencyKey); }
+    catch (err) { return bodyError("INVALID_IDEMPOTENCY_KEY", err.message); }
+  }
+  if (body.concat != null && typeof body.concat !== "boolean")
+    return bodyError("BAD_BODY", "concat must be boolean");
+  if (body.segments != null) {
+    if (!Array.isArray(body.segments) || !body.segments.length || body.segments.length > 64)
+      return bodyError("BAD_SEGMENTS", "segments must be a non-empty array of 1–64 {start, end} ranges");
+    if (body.range != null || body.start != null || body.end != null)
+      return bodyError("RANGE_CONFLICT", "segments cannot be combined with range or start / end: pass one of them");
+    for (let i = 0; i < body.segments.length; i++) {
+      const seg = body.segments[i];
+      if (!seg || typeof seg !== "object" || Array.isArray(seg))
+        return bodyError("BAD_SEGMENTS", `segments[${i}] must be {start, end}`);
+      const extra = Object.keys(seg).filter((k) => k !== "start" && k !== "end" && k !== "label");
+      if (extra.length)
+        return bodyError("UNKNOWN_FIELD", `unknown field${extra.length > 1 ? "s" : ""} ${extra.map((k) => JSON.stringify("segments." + k)).join(", ")}: each segment takes start, end and optional label`,
+          { fields: extra.map((k) => "segments." + k) });
+      if (!(Number.isFinite(seg.start) && Number.isFinite(seg.end) && seg.start >= 0 && seg.end > seg.start))
+        return bodyError("BAD_RANGE", `segments[${i}] start and end must be seconds on the timeline with 0 <= start < end`);
+      if (seg.label !== undefined && (typeof seg.label !== "string" || seg.label.length > 80))
+        return bodyError("BAD_SEGMENTS", `segments[${i}].label must be a string up to 80 characters`);
+    }
   }
   const { start, end, ...rest } = body;
   const hasStart = start != null, hasEnd = end != null;   // null is "not given", as undefined is
