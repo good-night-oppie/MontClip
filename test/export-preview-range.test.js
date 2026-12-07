@@ -264,7 +264,8 @@ async function withTab(t, env) {
 const cancel = (base, id) => post(base, "/api/export/job/cancel?id=" + id, {});
 
 test("a sample with no encoding named: ProRes 422 where there is no H.264 encoder", { skip, timeout: 60_000 }, async (t) => {
-  const { base } = await withTab(t, { MONTCLIP_TEST_NO_H264: "1" });
+  // #283#issuecomment-7468267777: isolate PATH / external FFmpeg so a system libx264 build does not mask the no-H.264 branch
+  const { base } = await withTab(t, { MONTCLIP_TEST_NO_H264: "1", MONTCLIP_EXTERNAL_FFMPEG_SETTINGS: "", MONTCLIP_EXTERNAL_FFMPEG: "", PATH: "", Path: "" });
   const r = await post(base, "/api/export/request", { where: "tab", range: { start: 0, end: 2 }, preview: true });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.profile, "prores422"); assert.equal(r.body.preset, null);
