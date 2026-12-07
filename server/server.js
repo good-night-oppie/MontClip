@@ -15,6 +15,22 @@
    into ./media — the browser UI reloads instantly. Schema: see CLAUDE.md.
    ═══════════════════════════════════════════════════════════════════════════ */
 "use strict";
+const POST_PATCH_OPS = Object.freeze([
+  "addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions", "duplicateToOverlay",
+]);
+const PUT_PATCH_OPS = Object.freeze([
+  "addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions",
+  "duplicateToOverlay", "split", "rippleDelete", "closeGap", "lift", "extract",
+  "rippleTrim", "roll", "slip", "slide", "insert", "overwrite", "crossfade",
+  "addMedia", "updateMedia", "removeMedia", "relinkMedia", "replaceMedia", "setAudioTrack", "setSongs",
+  "setCollection", "removeCollection", "setProject", "setTrack", "removeTrack", "setBus", "removeBus",
+  "setFx", "setFxKeys", "setGrade", "setGradeLayer", "setMask", "removeMask", "setMaskKeys", "setMatte",
+  "setShape", "removeShape", "setParent", "setMotionPath", "setTextPath",
+  "addComp", "updateComp", "removeComp", "precompose", "inComp", "applyPreset", "addTemplate", "setTemplate",
+  "addSequence", "openSequence", "updateSequence", "removeSequence", "inSequence",
+]);
+module.exports = { POST_PATCH_OPS, PUT_PATCH_OPS };
+if (process.env.MONTCLIP_EXPORTS_ONLY === "1") return;
 const http = require("http");
 const crypto = require("crypto");
 const stream = require("stream");
@@ -58,6 +74,7 @@ const { denoiseFile, AMOUNT_IDS: DENOISE_AMOUNTS } = require("./denoise");
 
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR,
+  hashFile, resolveSafeUnderRoot, resolveControlledMediaPath,
   PROJECT_FILE, LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
 } = require("./paths");
 /** Uploads arrive here first (same volume as media/; a dot folder, so never served). At start only .part files older than
@@ -468,13 +485,12 @@ function run(cmd, args) {
  *  Every src-accepting endpoint resolves through here: basename alone is not
  *  enough (library has subfolders) and a bare join is a traversal hole. */
 function resolveSrc(src) {
-  const p = decodeURIComponent(String(src || "").split("?")[0]);
-  const [root, rel] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7)]
-    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9)] : [null, null];
+  let p;
+  try { p = decodeURIComponent(String(src || "").split("?")[0]); } catch { return null; }
+  const [root, rel, checkData] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7), DATA_DIR]
+    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9), null] : [null, null, null];
   if (!root || !rel) return null;
-  const file = path.normalize(path.join(root, rel));
-  if (!file.startsWith(path.normalize(root + path.sep))) return null;
-  try { return fs.statSync(file).isFile() ? file : null; } catch { return null; }
+  return resolveSafeUnderRoot(root, rel, { dataDir: checkData });
 }
 
 /** An explicit absolute/relative path argument → an existing file, or null.
@@ -1433,17 +1449,6 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
-  const POST_PATCH_OPS = ["addClip", "updateClip", "removeClip", "replaceTrack", "replaceCaptions"];
-  const PUT_PATCH_OPS = [
-    ...POST_PATCH_OPS,
-    "addMedia", "updateMedia", "removeMedia", "relinkMedia", "replaceMedia", "setAudioTrack", "setSongs",
-    "setCollection", "removeCollection", "setProject", "setTrack", "removeTrack", "setBus", "removeBus",
-    "setFx", "setFxKeys", "setGrade", "setGradeLayer", "setMask", "removeMask", "setMaskKeys", "setMatte",
-    "setShape", "removeShape", "setParent", "setMotionPath", "setTextPath",
-    "split", "rippleDelete", "closeGap", "lift", "extract", "rippleTrim", "roll", "slip", "slide", "insert", "overwrite", "crossfade",
-    "addComp", "updateComp", "removeComp", "precompose", "inComp", "applyPreset", "addTemplate", "setTemplate",
-    "addSequence", "openSequence", "updateSequence", "removeSequence", "inSequence",
-  ];
   const evaluateServerPatch = async (current, patchArgs, allowedOps) => {
     const { evaluatePatch, failure } = require("./patch-transaction");
     const toProbe = new Set();
@@ -1571,6 +1576,7 @@ async function handleRequest(req, res) {
           ok: true,
           revision,
           dryRun: !!args.dryRun,
+          ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
           ...(scope ? { replayed: false } : {}),
           changes: result.changes,
           notes: result.notes,
@@ -1602,6 +1608,11 @@ async function handleRequest(req, res) {
           if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
             errStatus = err.status || 400;
             errBody = sanitizeHttp({ ok: false, code: err.code, message: err.message });
+          } else if (err && (err.code === "WRITER_BUSY" || err.message === "CONFLICT: another writer is saving this project")) {
+            let cur = { revision: 0, clips: [] };
+            try { cur = readCurrent(); } catch {}
+            errStatus = 409;
+            errBody = sanitizeHttp(failure(cur, "WRITER_BUSY", err.message));
           } else if (err && typeof err.message === "string" && err.message.startsWith("CONFLICT:")) {
             let cur = { revision: 0, clips: [] };
             try { cur = readCurrent(); } catch {}
@@ -1620,6 +1631,10 @@ async function handleRequest(req, res) {
     } catch (err) {
       if (err && (err.code === "UNKNOWN_FIELD" || err.code === "INVALID_IDEMPOTENCY_KEY")) {
         sendJSON(res, err.status || 400, sanitizeHttp({ ok: false, code: err.code, message: err.message }));
+      } else if (err && (err.code === "WRITER_BUSY" || err.message === "CONFLICT: another writer is saving this project")) {
+        let cur = { revision: 0, clips: [] };
+        try { cur = readCurrent(); } catch {}
+        sendJSON(res, 409, sanitizeHttp(failure(cur, "WRITER_BUSY", err.message)));
       } else if (err && typeof err.message === "string" && err.message.startsWith("CONFLICT:")) {
         let cur = { revision: 0, clips: [] };
         try { cur = readCurrent(); } catch {}
@@ -1631,6 +1646,24 @@ async function handleRequest(req, res) {
     return;
   }
   if (p === "/api/project" && req.method === "PUT") {
+    const mapPutException = (e) => {
+      if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY")) {
+        return { status: e.status || 400, body: sanitizeHttp({ ok: false, code: e.code, error: e.message }) };
+      }
+      if (e && e.code === "STALE_PLAN") {
+        return { status: 409, body: sanitizeHttp({ ok: false, status: 409, code: "STALE_PLAN", error: e.userMessage, message: e.userMessage, userMessage: e.userMessage, messages: e.messages }) };
+      }
+      if (e && (e.code === "PROJECT_CHANGED" || e.code === "PROJECT_MISMATCH")) {
+        return { status: 409, body: sanitizeHttp({ code: "PROJECT_CHANGED", error: e.message, revision: e.revision || 0, project: e.project }) };
+      }
+      if (e && (e.code === "STALE_REVISION" || e.code === "REVISION_CONFLICT")) {
+        return { status: 409, body: sanitizeHttp({ code: "STALE_REVISION", error: e.message, revision: e.revision || 0 }) };
+      }
+      if (e && e.code === "WRITER_BUSY") {
+        return { status: 409, body: sanitizeHttp({ code: "WRITER_BUSY", error: e.message }) };
+      }
+      return { status: (e && e.status) || 400, body: sanitizeHttp({ error: e && e.message ? e.message : String(e) }) };
+    };
     try {
       const body = await readBody(req);
       const rawData = JSON.parse(body.toString("utf8")); // validate JSON
@@ -1652,6 +1685,10 @@ async function handleRequest(req, res) {
       }
       // Patch payload ({ops, baseRevision?, batchId?}) routed through shared evaluatePatch transaction gate
       if (Array.isArray(data.ops) && !Array.isArray(data.clips)) {
+        if (Object.hasOwn(data, "dryRun") && typeof data.dryRun !== "boolean") {
+          sendJSON(res, 400, { ok: false, code: "INVALID_PATCH", error: "dryRun must be boolean", message: "dryRun must be boolean" });
+          return;
+        }
         if (data.batchId != null && (typeof data.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(data.batchId))) {
           sendJSON(res, 400, { error: "batchId must be 1–128 letters, digits, _, ., : or -" });
           return;
@@ -1669,30 +1706,133 @@ async function handleRequest(req, res) {
           language: lang,
           ...(rawBase !== undefined ? { baseRevision: baseRevision !== null ? baseRevision : rawBase } : {}),
         };
-        const result = await evaluateServerPatch(cur, patchArgs, PUT_PATCH_OPS);
-        if (!result.ok) {
-          if (result.code === "CONFLICT") {
-            sendJSON(res, 409, { ...result, status: 409, code: "STALE_PLAN", error: result.userMessage, message: result.userMessage });
+        const { needsBaseRevision, failure } = require("./patch-transaction");
+        const sequenceId = require("../sequences").activeId(cur) || "default";
+        const putOpsScope = hasPutKey && !patchArgs.dryRun
+          ? { projectId: open || "default", sequenceId, surface: "http:PUT:/api/project/ops", idempotencyKey: rawData.idempotencyKey }
+          : null;
+        let digestInfo = null;
+        if (putOpsScope) {
+          const existing = idempotency.get(putOpsScope);
+          const required = existing ? existing.hasBaseRevision : needsBaseRevision(cur);
+          try { digestInfo = Idempotency.patchRequestDigest(patchArgs, { required }); }
+          catch (err) {
+            const c = err.code === "INVALID_BASE_REVISION" ? "INVALID_BASE_REVISION" : "INVALID_PATCH";
+            const fail = failure(cur, c, err.message, null, lang);
+            sendJSON(res, 400, sanitizeHttp({ ...fail, error: fail.message }));
             return;
           }
-          const status = result.code === "INVALID_PATCH" || result.code === "INVALID_BASE_REVISION" ? 400 : 409;
-          sendJSON(res, status, { ...result, error: result.message });
-          return;
+          const sKey = Idempotency.scopeKeyOf(putOpsScope);
+          const inflight = inFlightPatches.get(sKey);
+          if (inflight) {
+            if (inflight.digest !== digestInfo.digest) {
+              const fail = failure(cur, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters", null, lang);
+              sendJSON(res, 409, sanitizeHttp({ ...fail, error: fail.message }));
+              return;
+            }
+            const shared = await inflight.promise;
+            if (!shared.ok) {
+              sendJSON(res, shared.status, sanitizeHttp(shared.body));
+              return;
+            }
+            sendJSON(res, 200, sanitizeHttp({ ...shared.body, replayed: true }));
+            return;
+          }
+          if (existing) {
+            if (existing.digest !== digestInfo.digest) {
+              const fail = failure(cur, "IDEMPOTENCY_CONFLICT", "idempotencyKey was already used with different patch parameters", null, lang);
+              sendJSON(res, 409, sanitizeHttp({ ...fail, error: fail.message }));
+              return;
+            }
+            if ((cur.revision ?? 0) !== existing.committedRevision) {
+              const fail = failure(cur, "CONFLICT", "Project revision advanced past the committed receipt; re-read the timeline before retrying", null, lang);
+              sendJSON(res, 409, sanitizeHttp({ ...fail, error: fail.message }));
+              return;
+            }
+            sendJSON(res, 200, sanitizeHttp({ ...existing.receipt, replayed: true }));
+            return;
+          }
         }
-        if (patchArgs.dryRun || !result.changed) {
-          sendJSON(res, 200, { ok: true, revision: result.currentRevision, dryRun: !!patchArgs.dryRun, changes: result.changes, notes: result.notes });
-          return;
+        const batchField = typeof data.batchId === "string" && data.batchId ? { batchId: data.batchId } : {};
+        const executePutOps = async () => {
+          const result = await evaluateServerPatch(cur, patchArgs, PUT_PATCH_OPS);
+          if (!result.ok) {
+            if (result.code === "CONFLICT") {
+              return { status: 409, body: sanitizeHttp({ ...result, status: 409, code: "STALE_PLAN", error: result.userMessage, message: result.userMessage }) };
+            }
+            const status = result.code === "INVALID_PATCH" || result.code === "INVALID_BASE_REVISION" ? 400 : 409;
+            return { status, body: sanitizeHttp({ ...result, error: result.message }) };
+          }
+          if (patchArgs.dryRun || !result.changed) {
+            const noOpReceipt = sanitizeHttp({
+              ok: true,
+              revision: result.currentRevision,
+              dryRun: !!patchArgs.dryRun,
+              ...batchField,
+              ...(putOpsScope ? { replayed: false } : {}),
+              changes: result.changes,
+              notes: result.notes,
+            });
+            if (putOpsScope) {
+              idempotency.savePatch({
+                ...putOpsScope,
+                digest: digestInfo.digest,
+                hasBaseRevision: digestInfo.hasBaseRevision,
+                committedRevision: result.currentRevision,
+                receipt: noOpReceipt,
+              });
+            }
+            return { status: 200, body: noOpReceipt };
+          }
+          result.document.revision = result.currentRevision + 1;
+          projects.saveOpen(result.document, {
+            projectId: meant,
+            expectedRevision: result.currentRevision,
+            baseRevision,
+            language: lang,
+            batchId: data.batchId || null,
+          });
+          onFsChange();
+          const receipt = sanitizeHttp({
+            ok: true,
+            revision: result.document.revision,
+            ...batchField,
+            ...(putOpsScope ? { replayed: false } : {}),
+            changes: result.changes,
+            notes: result.notes,
+          });
+          if (putOpsScope) {
+            idempotency.savePatch({
+              ...putOpsScope,
+              digest: digestInfo.digest,
+              hasBaseRevision: digestInfo.hasBaseRevision,
+              committedRevision: result.document.revision,
+              receipt,
+            });
+          }
+          return { status: 200, body: receipt };
+        };
+        if (putOpsScope) {
+          const sKey = Idempotency.scopeKeyOf(putOpsScope);
+          let settle;
+          const pShare = new Promise((r) => { settle = r; });
+          inFlightPatches.set(sKey, { digest: digestInfo.digest, promise: pShare });
+          try {
+            const out = await executePutOps();
+            const outBody = sanitizeHttp(out.body);
+            settle({ ok: out.status === 200, status: out.status, body: outBody });
+            sendJSON(res, out.status, outBody);
+          } catch (e) {
+            const mapped = mapPutException(e);
+            settle({ ok: false, status: mapped.status, body: mapped.body });
+            sendJSON(res, mapped.status, mapped.body);
+          } finally {
+            inFlightPatches.delete(sKey);
+          }
+        } else {
+          const out = await executePutOps();
+          sendJSON(res, out.status, out.body);
         }
-        result.document.revision = result.currentRevision + 1;
-        projects.saveOpen(result.document, {
-          projectId: meant,
-          expectedRevision: result.currentRevision,
-          baseRevision,
-          language: lang,
-          batchId: data.batchId || null,
-        });
-        onFsChange();
-        sendJSON(res, 200, { ok: true, revision: result.document.revision, changes: result.changes, notes: result.notes });
         return;
       }
       if (data.batchId != null && (typeof data.batchId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(data.batchId))) {
@@ -1707,10 +1847,14 @@ async function handleRequest(req, res) {
       let curDoc = {};
       try { curDoc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, "")); } catch {}
       const openProj = projects.peekActive();
+      const forcePut = url.searchParams.get("force") === "1";
+      const putBatchField = typeof data.batchId === "string" && data.batchId ? { batchId: data.batchId } : {};
       const putScope = hasPutKey && !data.dryRun
         ? { projectId: openProj || "default", sequenceId: require("../sequences").activeId(curDoc) || "default", surface: "http:/api/project", idempotencyKey: rawData.idempotencyKey }
         : null;
-      const putDigest = putScope ? Idempotency.sha256Hex(Idempotency.canonicalJSON(doc)) : null;
+      const putDigest = putScope
+        ? Idempotency.sha256Hex(Idempotency.canonicalJSON({ doc, baseRevision, batchId: data.batchId || null, force: forcePut }))
+        : null;
       if (putScope) {
         if (meant && openProj && meant !== openProj) {
           sendJSON(res, 409, { code: "PROJECT_CHANGED", error: "another project is open now", revision: curDoc.revision || 0, project: openProj });
@@ -1733,11 +1877,16 @@ async function handleRequest(req, res) {
       projects.saveOpen(doc, {
         projectId: meant,
         baseRevision,
-        force: url.searchParams.get("force") === "1",
+        force: forcePut,
         language: lang,
         batchId: data.batchId || null,
       });
-      const putReceipt = { ok: true, revision: doc.revision, ...(putScope ? { replayed: false } : {}) };
+      const putReceipt = sanitizeHttp({
+        ok: true,
+        revision: doc.revision,
+        ...putBatchField,
+        ...(putScope ? { replayed: false } : {}),
+      });
       if (putScope) {
         idempotency.savePatch({
           ...putScope, digest: putDigest, hasBaseRevision: true, committedRevision: doc.revision || 0, receipt: putReceipt,
@@ -1745,19 +1894,8 @@ async function handleRequest(req, res) {
       }
       sendJSON(res, 200, putReceipt);
     } catch (e) {
-      if (e && (e.code === "UNKNOWN_FIELD" || e.code === "INVALID_IDEMPOTENCY_KEY")) {
-        sendJSON(res, e.status || 400, sanitizeHttp({ ok: false, code: e.code, error: e.message }));
-      } else if (e && e.code === "STALE_PLAN") {
-        sendJSON(res, 409, { ok: false, status: 409, code: "STALE_PLAN", error: e.userMessage, message: e.userMessage, userMessage: e.userMessage, messages: e.messages });
-      } else if (e && (e.code === "PROJECT_CHANGED" || e.code === "PROJECT_MISMATCH")) {
-        sendJSON(res, 409, { code: "PROJECT_CHANGED", error: e.message, revision: e.revision || 0, project: e.project });
-      } else if (e && (e.code === "STALE_REVISION" || e.code === "REVISION_CONFLICT")) {
-        sendJSON(res, 409, { code: "STALE_REVISION", error: e.message, revision: e.revision || 0 });
-      } else if (e && e.code === "WRITER_BUSY") {
-        sendJSON(res, 409, { code: "WRITER_BUSY", error: e.message });
-      } else {
-        sendJSON(res, (e && e.status) || 400, sanitizeHttp({ error: e && e.message ? e.message : String(e) }));
-      }
+      const mapped = mapPutException(e);
+      sendJSON(res, mapped.status, mapped.body);
     }
     return;
   }
@@ -1853,6 +1991,100 @@ async function handleRequest(req, res) {
   /* API: where might a missing file be now? Body {media:[{id, name, size?}]} →
      {candidates:{id:[{src, name, size, score, why}]}} — files under media/ and
      library/ ranked by name and size (MediaLib.relinkScore), best first, at most 5 each. */
+  /* API: one-step controlled media relink (MontClip #396).
+     Strictly validates target under MEDIA_DIR via dual-side fs.realpath (blocks .., external paths,
+     drive escapes, symlinks and Windows junctions without leaking host paths), and saves atomically
+     through server/project-save.js with projectId & baseRevision 409 optimistic concurrency checks. */
+  if (p === "/api/media/relink" && req.method === "POST") {
+    const readCurrent = () => JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+    let body;
+    try { body = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
+    catch {
+      sendJSON(res, 400, { ok: false, code: "INVALID_REQUEST", message: "Request body must be valid JSON" });
+      return;
+    }
+    const mediaId = typeof (body?.mediaId ?? body?.id) === "string" ? String(body.mediaId ?? body.id).trim() : "";
+    if (!mediaId) {
+      sendJSON(res, 400, { ok: false, code: "INVALID_MEDIA_ID", message: "mediaId is required" });
+      return;
+    }
+    const rawTarget = body?.src ?? body?.targetPath ?? body?.newSrc ?? body?.path;
+    const resolved = await resolveControlledMediaPath(MEDIA_DIR, rawTarget, { dataDir: DATA_DIR });
+    if (!resolved.ok) {
+      sendJSON(res, resolved.status, { ok: false, code: resolved.code, message: resolved.message });
+      return;
+    }
+    let current;
+    try { current = readCurrent(); }
+    catch {
+      sendJSON(res, 500, { ok: false, code: "PROJECT_READ_FAILED", message: "Unable to read active project" });
+      return;
+    }
+    const currentRevision = current.revision ?? 0;
+    const open = projects.peekActive();
+    const reqProjectId = Object.hasOwn(body, "projectId") && body.projectId != null
+      ? body.projectId
+      : (req.headers["x-fablecut-project"] || undefined);
+    if (reqProjectId !== undefined && (typeof reqProjectId !== "string" || reqProjectId !== open)) {
+      sendJSON(res, 409, { ok: false, code: "PROJECT_CHANGED", message: "Read the active project before retrying", currentRevision });
+      return;
+    }
+    if (!Object.hasOwn(body, "baseRevision") || !Number.isSafeInteger(body.baseRevision) || body.baseRevision < 0) {
+      sendJSON(res, 400, { ok: false, code: "INVALID_BASE_REVISION", message: "baseRevision must be a non-negative safe integer", currentRevision });
+      return;
+    }
+    if (body.baseRevision !== currentRevision) {
+      sendJSON(res, 409, { ok: false, code: "CONFLICT", message: "Stale baseRevision — project changed since it was read", currentRevision });
+      return;
+    }
+    try {
+      const existingEntry = (current.media || []).find((m) => m && m.id === mediaId);
+      if (!existingEntry) {
+        sendJSON(res, 404, { ok: false, code: "MEDIA_NOT_FOUND", message: "Media entry not found in project", currentRevision });
+        return;
+      }
+      const probed = await probeFile(resolved.file);
+      const info = {
+        ...(probed ? infoForEntry(probed, {}) : { size: resolved.size }),
+        ...(probed && probed.duration > 0 ? { duration: probed.duration } : {}),
+        ...(probed && probed.width > 0 ? { width: probed.width, height: probed.height } : {}),
+        size: resolved.size,
+        sha256: await hashFile(resolved.file),
+      };
+      const nextDoc = structuredClone(current);
+      const { notes } = require("./project-ops").applyPatch(
+        nextDoc,
+        [{ op: "relinkMedia", id: mediaId, src: resolved.src, ...(typeof body.name === "string" && body.name.trim() ? { name: body.name } : {}) }],
+        { mediaInfo: () => info }
+      );
+      nextDoc.revision = currentRevision + 1;
+      require("./project-save").saveProject(PROJECT_FILE, nextDoc, {
+        guard() {
+          const latest = readCurrent();
+          if (projects.peekActive() !== open) {
+            throw Object.assign(new Error("CONFLICT: active project changed before save"), { code: "PROJECT_CHANGED" });
+          }
+          if ((latest.revision ?? 0) !== currentRevision) {
+            throw Object.assign(new Error("CONFLICT: project revision changed before save"), { code: "CONFLICT" });
+          }
+          history.beforeAgent("Before media relink");
+        },
+      });
+      broadcast("change");
+      const updated = nextDoc.media.find((m) => m && m.id === mediaId);
+      sendJSON(res, 200, { ok: true, revision: nextDoc.revision, media: updated, notes });
+    } catch (err) {
+      if (err && (err.code === "CONFLICT" || err.code === "PROJECT_CHANGED" || /^CONFLICT:/.test(String(err.message || "")))) {
+        const latestRev = (() => { try { return readCurrent().revision ?? 0; } catch { return currentRevision; } })();
+        const code = err.code === "PROJECT_CHANGED" ? "PROJECT_CHANGED" : "CONFLICT";
+        sendJSON(res, 409, { ok: false, code, message: "Project changed before relink could be saved", currentRevision: latestRev });
+      } else {
+        sendJSON(res, 400, { ok: false, code: "INVALID_RELINK", message: "Unable to relink media entry to target file" });
+      }
+    }
+    return;
+  }
+
   if (p === "/api/relink/candidates" && req.method === "POST") {
     try {
       const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
@@ -1862,7 +2094,7 @@ async function handleRequest(req, res) {
         let list = [];
         try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
         for (const e of list) {
-          if (e.name.startsWith(".")) continue;
+          if (e.name.startsWith(".") || e.isSymbolicLink()) continue;
           const full = path.join(d, e.name);
           if (e.isDirectory()) { if (depth < 6 && !(root === LIBRARY_DIR && /^(presets|templates|fonts)$/.test(e.name) && depth === 0)) walk(root, prefix, full, depth + 1); continue; }
           let size = 0;
@@ -2080,7 +2312,13 @@ async function handleRequest(req, res) {
       // the page's 「正在导入… n%」 for this file (?ticket= from importFiles): how far the faststart tidy is, over SSE
       const ticket = url.searchParams.get("ticket");
       await faststart(target, /^[A-Za-z0-9_-]{1,40}$/.test(ticket || "") ? { onProgress: (frac) => broadcast("upload", JSON.stringify({ ticket, frac })) } : undefined);
-      sendJSON(res, 200, { ok: true, ...await prepareMedia(target) });
+      const prepared = await prepareMedia(target);
+      let sha256;
+      try {
+        const finalFile = (typeof resolveSrc === "function" ? resolveSrc(prepared.src) : null) || target;
+        if (typeof hashFile === "function") sha256 = await hashFile(finalFile);
+      } catch {}
+      sendJSON(res, 200, { ok: true, ...prepared, ...(sha256 ? { sha256 } : {}) });
     } catch (e) { sendJSON(res, ["FLV_TRANSCODE_REQUIRED","FLV_READABLE_CONSENT_REQUIRED","FLV_TIMELINE_GAP"].includes(e.code) ? 409 : 500, publicPreparationError(e)); }
     return;
   }
@@ -3398,10 +3636,26 @@ async function handleRequest(req, res) {
     return;
   }
 
-  /* Media files (subfolders too — relinked footage can sit in one) */
+  /* Media files (subfolders too — relinked footage can sit in one; symlinks/junctions blocked) */
   if (p.startsWith("/media/")) {
-    const file = path.normalize(path.join(MEDIA_DIR, p.slice("/media/".length)));
-    if (!file.startsWith(MEDIA_DIR + path.sep)) { res.writeHead(403); res.end(); return; }
+    const rel = p.slice("/media/".length);
+    if (!rel || rel.replace(/\\/g, "/").split("/").some((s) => !s || s === "." || s === "..")) {
+      res.writeHead(403); res.end(); return;
+    }
+    const candidate = path.resolve(MEDIA_DIR, ...rel.replace(/\\/g, "/").split("/"));
+    let escaped = false;
+    try {
+      let cur = path.resolve(MEDIA_DIR);
+      if (fs.lstatSync(cur).isSymbolicLink()) escaped = true;
+      for (const seg of rel.replace(/\\/g, "/").split("/")) {
+        if (escaped) break;
+        cur = path.join(cur, seg);
+        if (fs.existsSync(cur) && fs.lstatSync(cur).isSymbolicLink()) escaped = true;
+      }
+    } catch {}
+    if (escaped) { res.writeHead(403); res.end(); return; }
+    const file = resolveSafeUnderRoot(MEDIA_DIR, rel, { dataDir: DATA_DIR });
+    if (!file) { res.writeHead(fs.existsSync(candidate) ? 403 : 404); res.end(); return; }
     serveFile(req, res, file, { data: true });
     return;
   }

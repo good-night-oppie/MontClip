@@ -41,6 +41,18 @@
     { id: "V3", kind: "video" }, { id: "V2", kind: "video" }, { id: "V1", kind: "video" },
     { id: "A1", kind: "audio" }, { id: "A2", kind: "audio" }, { id: "A3", kind: "audio" }, { id: "A4", kind: "audio" },
   ];
+  const MAX_VIDEO_TRACKS = 16;
+
+  function isProtectedTrack(doc, id) {
+    if (!doc || !id) return false;
+    if (Array.isArray(doc.lockedTracks) && doc.lockedTracks.includes(id)) return true;
+    if (Array.isArray(doc.hiddenTracks) && doc.hiddenTracks.includes(id)) return true;
+    if (Array.isArray(doc.tracks)) {
+      const tr = doc.tracks.find((t) => t && t.id === id);
+      if (tr && (tr.locked === true || tr.hidden === true || tr.protected === true)) return true;
+    }
+    return false;
+  }
 
   /* ── Pure clip helpers ── */
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -1084,9 +1096,125 @@
       return pairs;
     }
 
+    /** Copy visual clips in-place onto an upper available video overlay track (never
+     *  appended to timeline tail, never lengthening total project duration).
+     *  opts: { track?: "V2" }. Returns { created, addedTracks, error?, code? }. */
+    function duplicateToOverlay(clips, opts = {}) {
+      const project = P();
+      const raw = (Array.isArray(clips) ? clips : clips ? [clips] : []).filter(Boolean);
+      const visual = raw.filter((c) => c.kind !== "audio");
+      if (!visual.length) {
+        return { created: [], addedTracks: [], error: "Select a visual clip to duplicate to an overlay track" };
+      }
+      const vNum = (id) => {
+        const m = /^V(\d+)$/.exec(String(id || ""));
+        return m ? Number(m[1]) : 0;
+      };
+      const liveTracks = () => env.tracks().slice();
+      const knownVideoNums = (extra) => {
+        const nums = new Set();
+        for (const tr of liveTracks()) if (tr.kind === "video" && vNum(tr.id) > 0) nums.add(vNum(tr.id));
+        for (const c of project.clips || []) if (vNum(c.track) > 0) nums.add(vNum(c.track));
+        for (const id of extra) if (vNum(id) > 0) nums.add(vNum(id));
+        return [...nums].sort((a, b) => a - b);
+      };
+      const overlaps = (aStart, aEnd, bStart, bEnd) =>
+        aStart < bEnd - GAP_EPS && aEnd > bStart + GAP_EPS;
+      const trackBusy = (trackId, start, end, planned) =>
+        (project.clips || []).some((x) => x.track === trackId && overlaps(start, end, x.start, clipEnd(x))) ||
+        planned.some((x) => x.track === trackId && overlaps(start, end, x.start, x.start + x.duration));
+
+      const explicitTrack = opts && opts.track != null ? String(opts.track) : null;
+      if (explicitTrack !== null) {
+        const n = vNum(explicitTrack);
+        if (!(n >= 1 && n <= MAX_VIDEO_TRACKS)) {
+          return { created: [], addedTracks: [], error: "Overlay target must be a video track (V1…V16)" };
+        }
+        if (isTrackLocked(explicitTrack)) {
+          return { created: [], addedTracks: [], error: TRIM_LOCKED, code: "LOCKED" };
+        }
+      }
+
+      const planned = [];
+      const toCreateTracks = [];
+      const sorted = visual.slice().sort((a, b) => a.start - b.start || vNum(a.track) - vNum(b.track));
+      for (const c of sorted) {
+        const start = c.start;
+        const end = clipEnd(c);
+        let chosen = null;
+        if (explicitTrack !== null) {
+          if (trackBusy(explicitTrack, start, end, planned)) {
+            return { created: [], addedTracks: [], error: `Track ${explicitTrack} already has a clip over ${start}–${end}s` };
+          }
+          chosen = explicitTrack;
+          if (!liveTracks().some((t) => t.id === chosen) && !toCreateTracks.includes(chosen)) {
+            if (knownVideoNums(toCreateTracks).length >= MAX_VIDEO_TRACKS)
+              return { created: [], addedTracks: [], error: `Maximum ${MAX_VIDEO_TRACKS} video tracks` };
+            toCreateTracks.push(chosen);
+          }
+        } else {
+          const baseNum = vNum(c.track);
+          const candidates = knownVideoNums(toCreateTracks)
+            .filter((n) => n > baseNum)
+            .map((n) => "V" + n);
+          for (const tid of candidates) {
+            if (isTrackLocked(tid)) continue;
+            if (!trackBusy(tid, start, end, planned)) { chosen = tid; break; }
+          }
+          if (!chosen) {
+            const nums = knownVideoNums(toCreateTracks);
+            if (nums.length >= MAX_VIDEO_TRACKS) {
+              return { created: [], addedTracks: [], error: `Maximum ${MAX_VIDEO_TRACKS} video tracks` };
+            }
+            const nextNum = Math.max(baseNum, nums.length ? nums[nums.length - 1] : 0) + 1;
+            if (nextNum > MAX_VIDEO_TRACKS) {
+              return { created: [], addedTracks: [], error: `Maximum ${MAX_VIDEO_TRACKS} video tracks` };
+            }
+            chosen = "V" + nextNum;
+            if (!toCreateTracks.includes(chosen)) toCreateTracks.push(chosen);
+          }
+        }
+        planned.push({ source: c, track: chosen, start: c.start, duration: c.duration });
+      }
+
+      const addedTracks = [];
+      if (toCreateTracks.length) {
+        const base = Array.isArray(project.tracks) && project.tracks.length
+          ? project.tracks.map((t) => ({ ...t }))
+          : liveTracks().map((t) => ({ id: t.id, kind: t.kind }));
+        for (const tid of toCreateTracks) {
+          if (!base.some((t) => t.id === tid)) {
+            base.push({ id: tid, kind: "video" });
+            addedTracks.push(tid);
+          }
+        }
+        const videos = base.filter((t) => t.kind !== "audio").sort((a, b) => vNum(b.id) - vNum(a.id));
+        const audios = base.filter((t) => t.kind === "audio");
+        project.tracks = [...videos, ...audios];
+        if (env.onAddTracks && addedTracks.length) env.onAddTracks(addedTracks);
+      }
+
+      const created = [];
+      for (const item of planned) {
+        const copy = JSON.parse(JSON.stringify(item.source));
+        copy.id = "c_" + uid();
+        copy.track = item.track;
+        copy.start = item.source.start;
+        if (item.source.in !== undefined) copy.in = item.source.in;
+        copy.duration = item.source.duration;
+        delete copy.locked;
+        delete copy.linkGroup;
+        delete copy.linkedId;
+        copy.unlinked = true;
+        project.clips.push(copy);
+        created.push(copy);
+      }
+      return { created, addedTracks };
+    }
+
     return {
       isTrackLocked, isEditTarget, isClipLocked, isGroupLocked, withoutLocked, editTargetTracks,
-      withLinked, relinkClips,
+      withLinked, relinkClips, duplicateToOverlay,
       splitClipAt, relinkSplitRights, splitAt, splitAtTimes, trimToRange,
       removeClips, rippleDelete,
       gapAt, closeGapAt, listAlignedGaps,
@@ -1108,7 +1236,7 @@
     return create({
       doc: () => doc,
       tracks: lanes,
-      trackLocked: (id) => Array.isArray(doc.lockedTracks) && doc.lockedTracks.includes(id),
+      trackLocked: (id) => isProtectedTrack(doc, id),
       trackTargeted: (id) => only ? only.has(id)
         : !(Array.isArray(doc.untargetedTracks) && doc.untargetedTracks.includes(id)),
       uid: opts.uid,
@@ -1117,7 +1245,7 @@
   }
 
   return {
-    MIN_DUR, MIN_TRANS_DUR, CROSSFADE_DUR, GAP_EPS, TRIM_LOCKED, DEFAULT_TRACKS,
+    MIN_DUR, MIN_TRANS_DUR, CROSSFADE_DUR, GAP_EPS, TRIM_LOCKED, DEFAULT_TRACKS, MAX_VIDEO_TRACKS, isProtectedTrack,
     clipEnd, clipSpeed, isMediaClip, hasSourceTime, kfChannel, hasSpeedRamp, mediaTimeAt, shiftKF, shiftMasks, detachChildren, defaultPanForChannel, monoLeftStems, monoSideStems, settleMonoPanReview,
     create, forDoc,
   };

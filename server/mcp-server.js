@@ -22,6 +22,7 @@ const { loadEncodeProfiles, listProfilesPublic, resolveProfile, profileSummary }
 
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
+  hashFile, resolveSafeUnderRoot,
 } = require("./paths");
 const { downloadImportUrl, kindFromName, maybeFaststart } = require("./import-url");
 const UrlImportPolicy = require("./url-import-policy");
@@ -346,12 +347,12 @@ const DEFAULT_TRACKS = [
 ];
 const NORM_SR = 48000;
 function mediaFile(src) {
-  const p = decodeURIComponent(String(src || "").split("?")[0]);
-  const [root, rel] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7)]
-    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9)] : [null, null];
-  if (!root) return null;
-  const file = path.normalize(path.join(root, rel));
-  return file.startsWith(path.normalize(root + path.sep)) && fs.existsSync(file) ? file : null;
+  let p;
+  try { p = decodeURIComponent(String(src || "").split("?")[0]); } catch { return null; }
+  const [root, rel, checkData] = p.startsWith("/media/") ? [MEDIA_DIR, p.slice(7), DATA_DIR]
+    : p.startsWith("/library/") ? [LIBRARY_DIR, p.slice(9), null] : [null, null, null];
+  if (!root || !rel) return null;
+  return resolveSafeUnderRoot(root, rel, { dataDir: checkData });
 }
 /** Source seconds a clip consumes: duration × speed, integrating speed keyframes. */
 function clipSourceLen(c) {
@@ -2084,6 +2085,7 @@ async function runTool(name, args, attempt = 0) {
             dryRun: !!args.dryRun,
             revision: readRev,
             currentRevision: readRev,
+            ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
             ...(scope ? { replayed: false } : {}),
             changes: result.changes,
             notes,
@@ -2116,6 +2118,7 @@ async function runTool(name, args, attempt = 0) {
             replayed: false,
             revision: proj.revision,
             dryRun: false,
+            ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
             changes: result.changes,
             notes,
             message: msg,
@@ -2154,6 +2157,7 @@ async function runTool(name, args, attempt = 0) {
         }
       }
       return executePatch();
+
     }
     case "montclip_set_project": {
       const doc = args.project;
@@ -2427,6 +2431,7 @@ async function runTool(name, args, attempt = 0) {
       if (gaps.length) entry.gaps = gaps;
       const probed = await probeFile(target);
       Object.assign(entry, infoForEntry(probed, entry));
+      try { entry.sha256 = await hashFile(target); } catch {}
       const proj = readProject();
       // import only appends a media entry (never touches clips), so it merges
       // into the live document; keep revisionState.value in step only if it

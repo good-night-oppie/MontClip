@@ -100,6 +100,8 @@
   <span class="tk-c">// ^ optional — track ids (e.g. V4 V3 V2 V1 A1 A2 A3) omitted from preview/export when listed</span>
   <span class="tk-k">"lockedTracks"</span>: [ <span class="tk-s">"A3"</span> ],
   <span class="tk-c">// ^ optional — locked lanes: nothing on them may be edited or moved (see Semantics)</span>
+  <span class="tk-k">"hiddenTracks"</span>: [ <span class="tk-s">"V3"</span> ],
+  <span class="tk-c">// ^ optional — protected hidden lanes: hidden from output and write-protected like lockedTracks</span>
   <span class="tk-k">"untargetedTracks"</span>: [ <span class="tk-s">"V2"</span> ],
   <span class="tk-c">// ^ optional — lanes edits skip (split, insert, ripple, close gap…); default: all targeted</span>
   <span class="tk-k">"encodeProfile"</span>: <span class="tk-s">"hq"</span>,  <span class="tk-c">// optional — fast-export profile id (see encoding-profiles.json)</span>

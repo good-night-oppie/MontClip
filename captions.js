@@ -611,7 +611,8 @@
   const stripWhitespace = (s) => String(s == null ? "" : s).replace(/\s+/g, "");
 
   /** Validate and align `rawWords` against `text` over `[start, start + duration]`.
-   *  Returns `{wordTimes: [[s, e], …], words: [{w, s, e}, …]}` in clip-relative seconds, or `null`. */
+   *  Returns `{wordTimes: [[s, e], …], words: [{w, s, e}, …]}` in clip-relative seconds, or `null`.
+   *  Note: wrap/join callers preserve an explicit boolean `spaceBefore` as-is and fall back to `needsSpaceBetween()` when omitted. */
   function alignWordsToText(text, rawWords, { start = 0, duration = Infinity, relativeOnly = false } = {}) {
     const str = String(text == null ? "" : text);
     if (!str.trim() || !num(start) || !(duration > 0) || !Array.isArray(rawWords) || !rawWords.length) return null;
@@ -1071,13 +1072,17 @@
    *  lane when it is free then; else a new one above it ({track, add:true}). */
   function trackFor(doc, from, to) {
     const clips = Array.isArray(doc.clips) ? doc.clips : [];
+    const protectedSet = new Set([
+      ...(Array.isArray(doc.lockedTracks) ? doc.lockedTracks : []),
+      ...(Array.isArray(doc.hiddenTracks) ? doc.hiddenTracks : []),
+    ]);
     const caps = clips.filter(isCaption);
     if (caps.length) return { track: caps[0].track, add: false };
     const lanes = (Array.isArray(doc.tracks) && doc.tracks.length ? doc.tracks : DEFAULT_TRACKS).filter((t) => t && t.kind === "video").map((t) => t.id);
     for (const c of clips) if (/^V\d+$/.test(c.track) && !lanes.includes(c.track)) lanes.push(c.track);
     lanes.sort((a, b) => +b.slice(1) - +a.slice(1));
     const top = lanes[0] || "V1";
-    const busy = clips.some((c) => c.track === top && c.start < to && c.start + c.duration > from);
+    const busy = protectedSet.has(top) || clips.some((c) => c.track === top && c.start < to && c.start + c.duration > from);
     const n = +top.slice(1) + 1;
     if (!busy || n > 16) return { track: top, add: false };
     return { track: "V" + n, add: true };
