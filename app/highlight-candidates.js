@@ -167,6 +167,30 @@
 
   /** Why there are no cards: no-media (nothing on the timeline), no-signals (no sentences and no sound to read),
    *  nothing-stands-out (signals read, nothing above the ordinary). */
+  /** The 6-second preview window around the loudest bin inside [from, to) (#387):
+   *  [peak - 2s, peak + 4s] shifted inside [from, to), or [from, to) when shorter than 6 s.
+   *  Ties keep the earliest bin; returns null when [from, to) has no valid loudness sample. */
+  function loudestWindow(L, from, to) {
+    if (!L || !(L.step > 0) || !Array.isArray(L.values) || !L.values.length) return null;
+    if (!(Number.isFinite(from) && Number.isFinite(to) && to > from)) return null;
+    const step = L.step;
+    const i0 = Math.max(0, Math.floor((from + 1e-9) / step));
+    const i1 = Math.min(L.values.length, Math.ceil((to - 1e-9) / step));
+    if (i0 >= i1) return null;
+    let best = -Infinity, bestIdx = -1;
+    for (let i = i0; i < i1; i++) {
+      const v = L.values[i];
+      if (Number.isFinite(v) && v > best) { best = v; bestIdx = i; }
+    }
+    if (bestIdx < 0 || !(best > -90)) return null;
+    const peak = r3(Math.max(from, bestIdx * step));
+    if (to - from <= 6) return { from: r3(from), to: r3(to), peak, db: best };
+    let s = peak - 2, e = peak + 4;
+    if (s < from) { s = from; e = from + 6; }
+    else if (e > to) { e = to; s = to - 6; }
+    return { from: Math.max(from, r3(s)), to: Math.min(to, r3(e)), peak, db: best };
+  }
+
   function emptyReason(sig) {
     if (!(sig && sig.duration > 0)) return "no-media";
     const hasSound = sig.loudness && sig.loudness.values && sig.loudness.values.length;
@@ -174,5 +198,5 @@
     return "nothing-stands-out";
   }
 
-  return { DEFAULTS, LOUD_FULL, segments, candidates, compare, clock, seconds, emptyReason, windowDb, mapLoudness };
+  return { DEFAULTS, LOUD_FULL, segments, candidates, compare, clock, seconds, emptyReason, windowDb, mapLoudness, loudestWindow };
 });

@@ -137,7 +137,7 @@ inspect `{ok:false,code,message,currentRevision,failedOpIndex,snapshot,recovery}
 The index is zero-based, or null for a request-level failure. Read the current
 timeline and preview a revised batch before submitting. HTTP clients use
 `POST /api/project/patch` with the active `projectId` from the project's
-`X-FableCut-Project` response header. Both `montclip_patch_project` and `POST /api/project/patch` accept a single optional `idempotencyKey` (1–128 identifier characters; `toolCallId` is never accepted): `dryRun`, formal commits and `idempotencyKey` request digests share `checkBaseRevision` (`typeof baseRevision === "number" && Number.isSafeInteger(baseRevision) && baseRevision >= 0`), exact retries at the committed revision return the stored receipt with `replayed: true` and zero disk writes, changed parameters with the same key return **409** `IDEMPOTENCY_CONFLICT`, retries after a newer revision return **409** `CONFLICT`, and `dryRun: true` never writes to the bounded local ledger (`analysis/idempotency-ledger.json`).
+`X-FableCut-Project` response header.
 
 The editor's own split / ripple / trim code (`edit-ops.js`), run on the
 document — so linked audio stems ride along, edits land on the **targeted**
@@ -2680,7 +2680,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   `EXPORT_BLANK_PICTURE` / `EXPORT_BLANK_SOUND` / `EXPORT_BLANK_BOTH` when the file came out black or
   silent from start to end while the footage in `check` (`{video:[{t, src, at}], audio:[{src, at, dur}]}`) is not
 - Export jobs (what `montclip_export` drives): `POST /api/export/request`
-  `{range? | start?+end? | segments?:[{start, end, label?}], concat?, idempotencyKey?, preview?, profile?, preset?, delivery?, outputs?, where?:"auto"|"tab"|"headless"}` → `{id, status, via, …}` (with `idempotencyKey`, an in-flight match returns the same job id, a finished match whose output still exists in `exports/` returns `replayed: true`, a multi-segment retry re-encodes only missing segments, and mismatched parameters return **409** `IDEMPOTENCY_CONFLICT`)
+  `{range? | start?+end?, preview?, profile?, preset?, delivery?, outputs?, where?:"auto"|"tab"|"headless"}` → `{id, status, via, …}`
   (409 if one is already running, or nothing can render it). `start` / `end` at the top level are the same as
   `range:{start, end}` (both given: they must agree, else `RANGE_CONFLICT`; one alone: `RANGE_INCOMPLETE`). Any other
   field, at the top level or inside `range`, is refused with **400** `{code:"UNKNOWN_FIELD", fields, error}` and nothing
@@ -3294,7 +3294,7 @@ SRT/WebVTT parsing preserves the full normalized cue body instead of truncating 
 
 ### Highlight candidate cards (P2, MontClip)
 
-The Transcript tab's **高光候选 / Highlight candidates** reads local signals only and runs no model. The signals are the timeline's sentences (caption clips), the loudness of each sounding clip's file (read once by the server through ffmpeg as a stream, 8 kHz mono, 0.5 s bins, cached in `analysis/signals/` per file version — `GET /api/signals/loudness?src=` — and mapped onto the timeline through start, in point, speed, volume and gain; without a server, the mix itself in 60 s pieces), and imported danmaku (`project.danmaku`, mapped onto the timeline through each clip that plays its recording, and kept by the editor as it is through load and save) when present. It shows up to 12 candidate ranges, best first, each with reasons that name the signal, the value, the baseline and the window. `highlight-candidates.js` holds the pure logic. **Go to** only moves the playhead; **Keep the ticked ones** keeps the ranges through the range engine as one undo step. With nothing to go on, it says why. Design and clean-room exception: `docs/decisions/2026-11-02-p2-highlight-cards.md`.
+The Transcript tab's **高光候选 / Highlight candidates** reads local signals only and runs no model. The signals are the timeline's sentences (caption clips), the loudness of each sounding clip's file (read once by the server through ffmpeg as a stream, 8 kHz mono, 0.5 s bins, cached in `analysis/signals/` per file version — `GET /api/signals/loudness?src=` — and mapped onto the timeline through start, in point, speed, volume and gain; without a server, the mix itself in 60 s pieces), and imported danmaku (`project.danmaku`, mapped onto the timeline through each clip that plays its recording, and kept by the editor as it is through load and save) when present. It shows up to 12 candidate ranges, best first, each with reasons that name the signal, the value, the baseline and the window. `highlight-candidates.js` holds the pure logic (`loudestWindow` picks the 6 s `[peak - 2s, peak + 4s]` preview window inside `[from, to)`). **听最响的 6 秒 / Play loudest 6s** (shown only when the card has local loudness samples) auditions that window and auto-stops without touching `project.json`, `IN / OUT` or undo; **Go to** moves the playhead; **Keep the ticked ones** keeps the full card ranges through the range engine as one undo step. With nothing to go on, it says why. Design and clean-room exception: `docs/decisions/2026-11-02-p2-highlight-cards.md`.
 
 ### Danmaku (Bilibili recordings)
 
@@ -3360,7 +3360,7 @@ mostly is — let it look, singing, chatting, gaming, watching together — at m
 whole songs, the best part, or 30 s – 1 min), **找高光** (each recording's loudness, its lively parts through the
 highlight engine and, unless the stream is not singing, its songs through `/api/songs`; it can be stopped, and closing
 the dialog keeps it going), **看一遍** (cards best first, the best 3 ticked; each with why it was picked, a strip to drag
-its start and end over 40 s with the sound drawn under it, ±1 / ±5 s, ▶ hear the start or the end, ▶ preview, take it
+its start and end over 40 s with the sound drawn under it, ±1 / ±5 s, ▶ hear the start or the end, ▶ preview, Play loudest 6s when local loudness data is present, take it
 out and put it back; an overview of the whole recording with a box per card) and **导出**. `songs.js` is not accurate
 enough yet to call any song right, so a song card is 「1:12:04 那段」, typed 「可能在唱歌」. Beside each start and end
 time is its level (design v8): 比较可能 (listen before deciding), 估的 (where `songs.js` marked
