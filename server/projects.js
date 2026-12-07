@@ -335,36 +335,53 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
   }
 
 
-  /** Official atomic save channel for ./project.json: checks projectId, baseRevision / expectedRevision, and writes via non-fixed tmp. */
+  /** Official atomic save channel for ./project.json: checks writer lease, projectId, baseRevision / expectedRevision, and writes via non-fixed tmp. */
   function saveOpen(doc, { projectId = null, expectedRevision = null, baseRevision = null, force = false, language = null, batchId = null } = {}) {
     if (!doc || typeof doc !== "object") throw Object.assign(new Error("project must be an object"), { status: 400 });
-    let cur = {};
-    try { cur = readJSON(projectFile); } catch {}
-    const curRev = cur.revision || 0;
-    const openId = peekActive();
-    if (projectId && projectId !== "?" && projectId !== openId) {
-      throw Object.assign(new Error("another project is open now"), { status: 409, code: "PROJECT_MISMATCH", revision: curRev, project: openId });
-    }
-    if (baseRevision !== undefined && baseRevision !== null) {
-      if (!Number.isSafeInteger(baseRevision) || baseRevision < 0)
-        throw Object.assign(new Error("baseRevision must be a non-negative integer"), { status: 400, code: "INVALID_BASE_REVISION" });
-      if (curRev !== baseRevision) {
-        const msg = stalePlanMessage(language);
-        throw Object.assign(new Error(msg), { status: 409, code: "STALE_PLAN", userMessage: msg, messages: STALE_PLAN_MESSAGES });
+    const checkAgainst = (cur, openId) => {
+      const curRev = cur.revision || 0;
+      if (projectId && projectId !== "?" && projectId !== openId) {
+        throw Object.assign(new Error("another project is open now"), { status: 409, code: "PROJECT_CHANGED", revision: curRev, project: openId });
       }
-    }
-    if (!force) {
-      if (expectedRevision !== undefined && expectedRevision !== null && curRev !== expectedRevision) {
-        throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "REVISION_CONFLICT", revision: curRev });
+      if (baseRevision !== undefined && baseRevision !== null) {
+        if (!Number.isSafeInteger(baseRevision) || baseRevision < 0)
+          throw Object.assign(new Error("baseRevision must be a non-negative integer"), { status: 400, code: "INVALID_BASE_REVISION" });
+        if (curRev !== baseRevision) {
+          const msg = stalePlanMessage(language);
+          throw Object.assign(new Error(msg), { status: 409, code: "STALE_PLAN", userMessage: msg, messages: STALE_PLAN_MESSAGES });
+        }
       }
-      if ((doc.revision || 0) <= curRev) {
-        throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "REVISION_CONFLICT", revision: curRev });
+      if (!force) {
+        if (expectedRevision !== undefined && expectedRevision !== null && curRev !== expectedRevision) {
+          throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "STALE_REVISION", revision: curRev });
+        }
+        if ((doc.revision || 0) <= curRev) {
+          throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "STALE_REVISION", revision: curRev });
+        }
       }
+    };
+    let cur0 = {};
+    try { cur0 = readJSON(projectFile); } catch {}
+    const open0 = peekActive();
+    checkAgainst(cur0, open0);
+    let savedOpenId = open0;
+    try {
+      require("./project-save").saveProject(projectFile, doc, {
+        batchId,
+        guard() {
+          let latest = {};
+          try { latest = readJSON(projectFile); } catch {}
+          savedOpenId = peekActive();
+          checkAgainst(latest, savedOpenId);
+        },
+      });
+    } catch (e) {
+      if (e && e.message === "CONFLICT: another writer is saving this project") {
+        throw Object.assign(new Error(e.message), { status: 409, code: "WRITER_BUSY" });
+      }
+      throw e;
     }
-    if (typeof batchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(batchId)) doc.lastBatchId = batchId;
-    else delete doc.lastBatchId;
-    writeJSON(projectFile, doc);
-    return { ok: true, revision: doc.revision || 0, project: openId };
+    return { ok: true, revision: doc.revision || 0, project: savedOpenId };
   }
 
   /** Scoped atomic save for MCP / background callers: routes active project through saveOpen, parked project through its own CAS write. */
@@ -373,22 +390,37 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     mustExist(id);
     if (activeId() === id) return saveOpen(doc, { ...opts, projectId: id });
     const file = docFile(id);
-    let cur = {};
-    try { cur = readJSON(file); } catch {}
-    const curRev = cur.revision || 0;
-    if (opts.baseRevision !== undefined && opts.baseRevision !== null && curRev !== opts.baseRevision) {
-      const msg = stalePlanMessage(opts.language);
-      throw Object.assign(new Error(msg), { status: 409, code: "STALE_PLAN", userMessage: msg, messages: STALE_PLAN_MESSAGES });
+    const checkParked = (cur) => {
+      const curRev = cur.revision || 0;
+      if (opts.baseRevision !== undefined && opts.baseRevision !== null && curRev !== opts.baseRevision) {
+        const msg = stalePlanMessage(opts.language);
+        throw Object.assign(new Error(msg), { status: 409, code: "STALE_PLAN", userMessage: msg, messages: STALE_PLAN_MESSAGES });
+      }
+      if (!opts.force) {
+        if (opts.expectedRevision !== undefined && opts.expectedRevision !== null && curRev !== opts.expectedRevision)
+          throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "STALE_REVISION", revision: curRev });
+        if ((doc.revision || 0) <= curRev)
+          throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "STALE_REVISION", revision: curRev });
+      }
+    };
+    let cur0 = {};
+    try { cur0 = readJSON(file); } catch {}
+    checkParked(cur0);
+    try {
+      require("./project-save").saveProject(file, doc, {
+        batchId: opts.batchId || null,
+        guard() {
+          let latest = {};
+          try { latest = readJSON(file); } catch {}
+          checkParked(latest);
+        },
+      });
+    } catch (e) {
+      if (e && e.message === "CONFLICT: another writer is saving this project") {
+        throw Object.assign(new Error(e.message), { status: 409, code: "WRITER_BUSY" });
+      }
+      throw e;
     }
-    if (!opts.force) {
-      if (opts.expectedRevision !== undefined && opts.expectedRevision !== null && curRev !== opts.expectedRevision)
-        throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "REVISION_CONFLICT", revision: curRev });
-      if ((doc.revision || 0) <= curRev)
-        throw Object.assign(new Error("stale revision — project changed since it was read"), { status: 409, code: "REVISION_CONFLICT", revision: curRev });
-    }
-    if (typeof opts.batchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(opts.batchId)) doc.lastBatchId = opts.batchId;
-    else delete doc.lastBatchId;
-    writeJSON(file, doc);
     return { ok: true, revision: doc.revision || 0, project: id };
   }
 
