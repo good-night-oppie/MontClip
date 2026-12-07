@@ -689,3 +689,64 @@ test("5. exports/ path boundary, fs.realpath junction/symlink escape refusal & 4
     "project.json on disk is byte-for-byte unchanged after all REST and MCP interchange exports"
   );
 });
+
+test("6. EDL single-frame-length invariant & comment ellipsis cap (Rea review #451)", () => {
+  function parseSmpteFrames(tc, nominal) {
+    const m = /^(\d{2}):(\d{2}):(\d{2})[:;](\d{2})$/.exec(tc);
+    assert.ok(m, "valid SMPTE timecode: " + tc);
+    return ((Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * nominal) + Number(m[4]);
+  }
+  function firstEventFrames(edl, nominal) {
+    const line = edl.split("\n").find((l) => /^001\s+/.test(l));
+    assert.ok(line, "event 001 present in EDL:\n" + edl);
+    const tcs = line.match(/\d{2}:\d{2}:\d{2}[:;]\d{2}/g);
+    assert.equal(tcs && tcs.length, 4);
+    const [sIn, sOut, rIn, rOut] = tcs.map((tc) => parseSmpteFrames(tc, nominal));
+    return { tcs, srcFrames: sOut - sIn, recFrames: rOut - rIn };
+  }
+
+  // (1) 29.97 fps clip starting at 0.5 frame (2002 ticks), duration 1 frame (4004 ticks)
+  const docHalf = {
+    name: "HalfFrame",
+    fps: "30000/1001",
+    media: [{ id: "m1", name: "cam.mp4", src: "/media/cam.mp4", duration: 60 }],
+    tracks: [{ id: "V1", kind: "video" }],
+    clips: [{ id: "c1", track: "V1", kind: "video", mediaId: "m1", name: "half", start: 2002 / 120000, in: 0, duration: 4004 / 120000 }],
+  };
+  const evHalf = firstEventFrames(NleExport.toEDL(docHalf), 30);
+  assert.equal(evHalf.srcFrames, evHalf.recFrames);
+  assert.equal(evHalf.srcFrames, 1);
+
+  // (2) 59.94 fps non-boundary cut: start 7.3 s, duration 3.1 s -> srcFrames === recFrames === 186
+  const doc5994 = {
+    name: "NonBoundary5994",
+    fps: "60000/1001",
+    media: [{ id: "m1", name: "cam60.mp4", src: "/media/cam60.mp4", duration: 60 }],
+    tracks: [{ id: "V1", kind: "video" }],
+    clips: [{ id: "c1", track: "V1", kind: "video", mediaId: "m1", name: "nb", start: 7.3, in: 0, duration: 3.1 }],
+  };
+  const ev5994 = firstEventFrames(NleExport.toEDL(doc5994), 60);
+  assert.equal(ev5994.srcFrames, 186);
+  assert.equal(ev5994.recFrames, 186);
+
+  // (3) 29.97 fps 0.1-frame sub-frame clip: clamped to minimum 1 frame (never zero-length)
+  const docSub = {
+    name: "SubFrame01",
+    fps: "30000/1001",
+    media: [{ id: "m1", name: "cam.mp4", src: "/media/cam.mp4", duration: 60 }],
+    tracks: [{ id: "V1", kind: "video" }],
+    clips: [{ id: "c1", track: "V1", kind: "video", mediaId: "m1", name: "tiny_" + "X".repeat(240), start: 0, in: 0, duration: 400 / 120000 }],
+  };
+  const edlSub = NleExport.toEDL(docSub);
+  const evSub = firstEventFrames(edlSub, 30);
+  assert.equal(evSub.srcFrames, 1);
+  assert.equal(evSub.recFrames, 1);
+  assert.deepEqual(evSub.tcs, ["00:00:00:00", "00:00:00:01", "00:00:00:00", "00:00:00:01"]);
+
+  // (4) Overlong (>200 chars) * FROM CLIP NAME is capped at 200 chars with "..."
+  const fromLine = edlSub.split("\n").find((l) => l.startsWith("* FROM CLIP NAME: "));
+  assert.ok(fromLine);
+  const clipCommentVal = fromLine.slice("* FROM CLIP NAME: ".length);
+  assert.equal(clipCommentVal.length, 200);
+  assert.equal(clipCommentVal.endsWith("..."), true);
+});

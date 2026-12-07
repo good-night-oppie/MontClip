@@ -135,14 +135,17 @@
     return cleanSurrogates(str).replace(/\u0000/g, "");
   }
 
-  /** Single-line plain text for EDL headers/comments: strips \r, \n, U+2028/2029 and all C0/C1 control chars. */
-  function sanitizeSingleLine(str, maxLen = 200) {
+  /** Single-line plain text for EDL headers/comments: strips \r, \n, U+2028/2029 and all C0/C1 control chars.
+   *  When `ellipsis` is true (EDL comment lines), strings exceeding `maxLen` (default 200) end with "...". */
+  function sanitizeSingleLine(str, maxLen = 200, ellipsis = false) {
     // eslint-disable-next-line no-control-regex
-    return cleanSurrogates(str)
+    const cleaned = cleanSurrogates(str)
       .replace(/[\r\n\u2028\u2029\u0000-\u001f\u007f-\u009f]+/g, " ")
       .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, maxLen);
+      .trim();
+    if (cleaned.length <= maxLen) return cleaned;
+    if (ellipsis && maxLen > 3) return cleaned.slice(0, maxLen - 3).trimEnd() + "...";
+    return cleaned.slice(0, maxLen);
   }
 
   /** Remove characters illegal in XML 1.0 (C0 controls except TAB/LF/CR, DEL, FFFE/FFFF, unpaired surrogates). */
@@ -161,13 +164,15 @@
       .replace(/'/g, "&apos;");
   }
 
-  /** Escape XML 1.0 attribute value (also encodes CR/LF/TAB as numeric character refs to prevent whitespace folding). */
-  function escapeXmlAttr(str) {
+  /** Escape XML 1.0 / HTML attribute or text value (also encodes CR/LF/TAB as numeric character refs). */
+  function escapeHtml(str) {
     return escapeXml(str)
       .replace(/\t/g, "&#x9;")
       .replace(/\n/g, "&#xA;")
       .replace(/\r/g, "&#xD;");
   }
+
+  const escapeXmlAttr = (str) => escapeHtml(str);
 
   /** Sanitize SRT cue body: strips control chars, prevents blank-line (\n\n) cue injection, and escapes & < >. */
   function escapeSrtText(str) {
@@ -338,9 +343,13 @@
     return { fpsNum, fpsDen, nominal, canDrop, dropFrame, dropCount };
   }
 
-  /** Exact integer ticks -> CMX 3600 SMPTE 12M timecode "HH:MM:SS:FF" (or "HH:MM:SS;FF" when dropFrame). */
-  function ticksToSmpte(ticks, tpf, smpte) {
-    const totalFrames = Math.max(0, Math.floor((ticks + Math.floor(tpf / 2)) / tpf));
+  function roundTicksToFrames(ticks, tpf) {
+    return Math.max(0, Math.floor((ticks + Math.floor(tpf / 2)) / tpf));
+  }
+
+  /** Integer frame index -> CMX 3600 SMPTE 12M timecode ("HH:MM:SS:FF" NDF by default; "HH:MM:SS;FF" when dropFrame:true). */
+  function framesToSmpte(rawFrames, smpte) {
+    const totalFrames = Math.max(0, Math.trunc(rawFrames));
     const nom = smpte.nominal;
     let displayFrames = totalFrames;
     if (smpte.dropFrame && smpte.dropCount > 0) {
@@ -365,6 +374,11 @@
       sep +
       String(ff).padStart(2, "0")
     );
+  }
+
+  /** Exact integer ticks -> CMX 3600 SMPTE 12M timecode "HH:MM:SS:FF" (or "HH:MM:SS;FF" when dropFrame:true). */
+  function ticksToSmpte(ticks, tpf, smpte) {
+    return framesToSmpte(roundTicksToFrames(ticks, tpf), smpte);
   }
 
   /* ── Sequence & Timeline Planning ── */
@@ -1181,28 +1195,28 @@
       "<!DOCTYPE fcpxml>",
       '<fcpxml version="1.10">',
       "  <resources>",
-      `    <format id="r1" name="FFVideoFormatRateUndefined" frameDuration="${frameDurationStr}" width="${seq.width}" height="${seq.height}"/>`,
+      `    <format id="r1" name="FFVideoFormatRateUndefined" frameDuration="${escapeHtml(frameDurationStr)}" width="${Number(seq.width)}" height="${Number(seq.height)}"/>`,
     ];
 
     for (const a of assetByMediaId.values()) {
       lines.push(
-        `    <asset id="${a.resId}" name="${escapeXmlAttr(a.name)}" uid="${a.uid}" start="0s" duration="${ticksToRationalString(a.maxSourceTicks)}" hasVideo="${a.hasVideo ? "1" : "0"}" hasAudio="${a.hasAudio ? "1" : "0"}" format="r1"${a.hasAudio ? ` audioSources="1" audioChannels="${a.audioChannels}"` : ""}>`,
-        `      <media-rep kind="original-media" src="${escapeXmlAttr(a.uri)}"/>`,
+        `    <asset id="${escapeHtml(a.resId)}" name="${escapeHtml(a.name)}" uid="${escapeHtml(a.uid)}" start="0s" duration="${escapeHtml(ticksToRationalString(a.maxSourceTicks))}" hasVideo="${a.hasVideo ? "1" : "0"}" hasAudio="${a.hasAudio ? "1" : "0"}" format="r1"${a.hasAudio ? ` audioSources="1" audioChannels="${Number(a.audioChannels)}"` : ""}>`,
+        `      <media-rep kind="original-media" src="${escapeHtml(a.uri)}"/>`,
         "    </asset>"
       );
     }
     if (titleResId) {
       lines.push(
-        `    <effect id="${titleResId}" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>`
+        `    <effect id="${escapeHtml(titleResId)}" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>`
       );
     }
 
     lines.push(
       "  </resources>",
       "  <library>",
-      `    <event name="${escapeXmlAttr(seq.projectName)}">`,
-      `      <project name="${escapeXmlAttr(seq.name)}">`,
-      `        <sequence format="r1" duration="${seqDurationStr}" tcStart="0s" tcFormat="${tcFormat}">`,
+      `    <event name="${escapeHtml(seq.projectName)}">`,
+      `      <project name="${escapeHtml(seq.name)}">`,
+      `        <sequence format="r1" duration="${escapeHtml(seqDurationStr)}" tcStart="0s" tcFormat="${escapeHtml(tcFormat)}">`,
       "          <spine>"
     );
 
@@ -1210,15 +1224,14 @@
       if (att.kind === "asset-clip") {
         const s = att.seg;
         const asset = assetByMediaId.get(s.mediaId);
-        const roleAttr = s.trackKind === "audio" ? ' audioRole="dialogue"' : "";
-        return `              <asset-clip name="${escapeXmlAttr(s.name)}" lane="${att.lane}" offset="${ticksToRationalString(att.anchorOffsetTicks)}" ref="${asset.resId}" start="${ticksToRationalString(s.sourceInTicks)}" duration="${ticksToRationalString(s.durationTicks)}"${roleAttr}/>`;
+        return `              <asset-clip name="${escapeHtml(s.name)}" lane="${Number(att.lane)}" offset="${escapeHtml(ticksToRationalString(att.anchorOffsetTicks))}" ref="${escapeHtml(asset.resId)}" start="${escapeHtml(ticksToRationalString(s.sourceInTicks))}" duration="${escapeHtml(ticksToRationalString(s.durationTicks))}"${s.trackKind === "audio" ? ' audioRole="dialogue"' : ""}/>`;
       }
       const c = att.cap;
       const styleId = `ts${c.index}`;
       return [
-        `              <title name="${escapeXmlAttr("Caption " + c.index)}" lane="${att.lane}" offset="${ticksToRationalString(att.anchorOffsetTicks)}" ref="${titleResId}" start="0s" duration="${ticksToRationalString(c.durationTicks)}">`,
-        `                <text><text-style ref="${styleId}">${escapeXml(c.rawText)}</text-style></text>`,
-        `                <text-style-def id="${styleId}"><text-style font="Helvetica" fontSize="42" fontColor="1 1 1 1"/></text-style-def>`,
+        `              <title name="${escapeHtml("Caption " + c.index)}" lane="${Number(att.lane)}" offset="${escapeHtml(ticksToRationalString(att.anchorOffsetTicks))}" ref="${escapeHtml(titleResId)}" start="0s" duration="${escapeHtml(ticksToRationalString(c.durationTicks))}">`,
+        `                <text><text-style ref="${escapeHtml(styleId)}">${escapeHtml(c.rawText)}</text-style></text>`,
+        `                <text-style-def id="${escapeHtml(styleId)}"><text-style font="Helvetica" fontSize="42" fontColor="1 1 1 1"/></text-style-def>`,
         "              </title>",
       ].join("\n");
     };
@@ -1227,11 +1240,11 @@
       if (item.kind === "gap") {
         if (!item.attached.length) {
           lines.push(
-            `            <gap name="Gap" offset="${ticksToRationalString(item.offsetTicks)}" start="0s" duration="${ticksToRationalString(item.durationTicks)}"/>`
+            `            <gap name="Gap" offset="${escapeHtml(ticksToRationalString(item.offsetTicks))}" start="0s" duration="${escapeHtml(ticksToRationalString(item.durationTicks))}"/>`
           );
         } else {
           lines.push(
-            `            <gap name="Gap" offset="${ticksToRationalString(item.offsetTicks)}" start="0s" duration="${ticksToRationalString(item.durationTicks)}">`
+            `            <gap name="Gap" offset="${escapeHtml(ticksToRationalString(item.offsetTicks))}" start="0s" duration="${escapeHtml(ticksToRationalString(item.durationTicks))}">`
           );
           for (const att of item.attached) lines.push(renderAttached(att));
           lines.push("            </gap>");
@@ -1239,7 +1252,7 @@
       } else {
         const s = item.seg;
         const asset = assetByMediaId.get(s.mediaId);
-        const head = `            <asset-clip name="${escapeXmlAttr(s.name)}" offset="${ticksToRationalString(item.offsetTicks)}" ref="${asset.resId}" start="${ticksToRationalString(s.sourceInTicks)}" duration="${ticksToRationalString(s.durationTicks)}"`;
+        const head = `            <asset-clip name="${escapeHtml(s.name)}" offset="${escapeHtml(ticksToRationalString(item.offsetTicks))}" ref="${escapeHtml(asset.resId)}" start="${escapeHtml(ticksToRationalString(s.sourceInTicks))}" duration="${escapeHtml(ticksToRationalString(s.durationTicks))}"`;
         if (!item.attached.length) {
           lines.push(head + "/>");
         } else {
@@ -1315,14 +1328,19 @@
       const evField = evNum <= 999 ? String(evNum).padStart(3, "0") : String(evNum).padStart(6, "0");
       const reelField = (reelMap.get(seg.mediaId) || "AX").padEnd(8, " ");
       const trackField = edlTrackField(seg, audioTrackIds).padEnd(5, " ");
-      const srcInTc = ticksToSmpte(seg.sourceInTicks, tpf, smpte);
-      const srcOutTc = ticksToSmpte(seg.sourceOutTicks, tpf, smpte);
-      const recInTc = ticksToSmpte(seg.timelineStartTicks, tpf, smpte);
-      const recOutTc = ticksToSmpte(seg.timelineEndTicks, tpf, smpte);
+      // Derive all four CMX 3600 cut timecodes from one frame length (min 1 frame)
+      // so (srcOut - srcIn) === (recOut - recIn) even on sub-frame or non-boundary tick cuts.
+      const srcInFrames = roundTicksToFrames(seg.sourceInTicks, tpf);
+      const recInFrames = roundTicksToFrames(seg.timelineStartTicks, tpf);
+      const lenFrames = Math.max(1, roundTicksToFrames(seg.durationTicks, tpf));
+      const srcInTc = framesToSmpte(srcInFrames, smpte);
+      const srcOutTc = framesToSmpte(srcInFrames + lenFrames, smpte);
+      const recInTc = framesToSmpte(recInFrames, smpte);
+      const recOutTc = framesToSmpte(recInFrames + lenFrames, smpte);
 
       lines.push(`${evField}  ${reelField} ${trackField} C        ${srcInTc} ${srcOutTc} ${recInTc} ${recOutTc}`);
-      const safeClipName = sanitizeSingleLine(seg.name || seg.mediaName || seg.clipId, 120) || seg.clipId;
-      const safeMediaFile = sanitizeSingleLine(seg.mediaPath, 160);
+      const safeClipName = sanitizeSingleLine(seg.name || seg.mediaName || seg.clipId, 200, true) || seg.clipId;
+      const safeMediaFile = sanitizeSingleLine(seg.mediaPath, 200, true);
       lines.push(`* FROM CLIP NAME: ${safeClipName}`);
       lines.push(`* SOURCE FILE: ${safeMediaFile}`);
       lines.push("");
@@ -1549,7 +1567,10 @@
     validateRequestedFilename,
     ticksToRationalString,
     ticksToSrtStamp,
+    roundTicksToFrames,
+    framesToSmpte,
     ticksToSmpte,
+    escapeHtml,
     escapeXml,
     escapeXmlAttr,
     escapeSrtText,

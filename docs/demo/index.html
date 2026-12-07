@@ -461,20 +461,20 @@
     </div>
     <div class="export-profile-row" id="exportInterchangeRow">
       <details class="dlv-sec" id="dlvInterchangeSec">
-        <summary data-i18n="own.nle-title">导出时间线交换文件（OTIO / FCPXML / EDL / SRT + 时间映射）</summary>
-        <p class="dim export-profile-hint" data-i18n="own.nle-hint">把当前序列的切点、轨道与剪后截断字幕 + 源时间映射表导出到 exports/ 文件夹，方便交给后期继续精修（默认不覆盖同名文件）。</p>
+        <summary data-i18n="own.nle-title">导出时间线交换文件</summary>
+        <p class="dim export-profile-hint" data-i18n="own.nle-hint">把当前序列的切点、轨道、剪后截断字幕与源时间对照表写入导出文件夹，方便交给后期软件继续精修（默认不覆盖同名文件）。</p>
         <div class="dlv-grid">
           <label class="dlv-f"><span data-i18n="own.nle-format">交换格式</span>
             <select id="nleFormatSel">
-              <option value="all" data-i18n="own.nle-fmt-all">全部四种（.otio + .fcpxml + .edl + .srt + time-map.json）</option>
-              <option value="otio" data-i18n="own.nle-fmt-otio">OpenTimelineIO（.otio）</option>
-              <option value="fcpxml" data-i18n="own.nle-fmt-fcpxml">FCPXML 1.10（.fcpxml）</option>
-              <option value="edl" data-i18n="own.nle-fmt-edl">CMX 3600 EDL（.edl）</option>
-              <option value="srt" data-i18n="own.nle-fmt-srt">剪后截断字幕 + 时间映射（.srt + .time-map.json）</option>
+              <option value="all" data-i18n="own.nle-fmt-all">全部四种交换格式</option>
+              <option value="otio" data-i18n="own.nle-fmt-otio">通用时间线（OTIO）</option>
+              <option value="fcpxml" data-i18n="own.nle-fmt-fcpxml">苹果时间线（FCPXML）</option>
+              <option value="edl" data-i18n="own.nle-fmt-edl">剪辑决策表（EDL）</option>
+              <option value="srt" data-i18n="own.nle-fmt-srt">剪后截断 SRT 字幕与时间对照表</option>
             </select>
           </label>
           <label class="dlv-f"><span data-i18n="own.nle-filename">文件名（可选）</span>
-            <input type="text" id="nleFilename" maxlength="120" spellcheck="false" autocomplete="off" placeholder="仅填纯文件名，保存在 exports/ 下" data-i18n-placeholder="own.nle-filename-ph">
+            <input type="text" id="nleFilename" maxlength="120" spellcheck="false" autocomplete="off" placeholder="仅填纯文件名，保存在导出文件夹下" data-i18n-placeholder="own.nle-filename-ph">
           </label>
         </div>
         <div class="dlv-preset-line">
