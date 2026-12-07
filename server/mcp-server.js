@@ -83,6 +83,7 @@ const callScope = new AsyncLocalStorage();
 const toolTasks = require('./tool-tasks').createToolTasks({ dir: path.join(ANALYSIS_DIR, 'tool-tasks') });
 const Idempotency = require("./idempotency");
 const idempotency = Idempotency.createIdempotencyLedger({ dataDir: DATA_DIR });
+const RuntimeApproval = require("./runtime-approval");
 const sanitizeMcp = (v) => Idempotency.sanitizeReceipt(v, { dataDir: DATA_DIR });
 const inFlightMcpPatches = new Map();
 const LONG_TOOLS = new Set(['montclip_transcribe', 'montclip_captions', 'montclip_songs', 'montclip_highlights']);
@@ -161,6 +162,40 @@ function httpOk(url) {
  *  Every request this client makes carries it: it is what tells the server that an agent is asking (the review's send:true) and what
  *  /api/frame?path= needs. */
 const mcpHeader = () => { const K = require("./mcp-key"), k = K.read(DATA_DIR); return k ? { [K.HEADER]: k } : {}; };
+const desktopSessionHeader = () => process.env.MONTCLIP_DESKTOP === "1" && process.env.MONTCLIP_SESSION_TOKEN
+  ? { "X-MontClip-Session": process.env.MONTCLIP_SESSION_TOKEN } : {};
+function resolveApprovalServerOrigin() {
+  const host = process.env.HOST === "::1" ? "[::1]" : "127.0.0.1";
+  const holder = require("./writer-lock").holder(DATA_DIR);
+  if (holder && Number.isInteger(holder.port) && holder.port > 0) return `http://${host}:${holder.port}`;
+  const envPort = process.env.MONTCLIP_PORT;
+  if (envPort !== undefined) {
+    const p = Number(envPort);
+    return Number.isInteger(p) && p > 0 ? `http://${host}:${p}` : null;
+  }
+  return null;
+}
+function approvalRpc(urlPath, payload) {
+  const origin = resolveApprovalServerOrigin();
+  if (!origin) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const req = http.request(origin + urlPath, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...mcpHeader(), ...session(), ...desktopSessionHeader() },
+    }, (r) => {
+      let data = "";
+      r.setEncoding("utf8");
+      r.on("data", (d) => { data += d; });
+      r.on("end", () => {
+        if (r.statusCode !== 200) return resolve(null);
+        try { resolve(JSON.parse(data)); } catch { resolve(null); }
+      });
+    });
+    req.on("error", () => resolve(null));
+    req.setTimeout(3000, () => { req.destroy(); resolve(null); });
+    req.end(JSON.stringify(payload));
+  });
+}
 /** JSON request to the editor server → {status, body}. */
 function apiJSON(method, urlPath, payload, headers) {
   return new Promise((resolve, reject) => {
@@ -2042,94 +2077,137 @@ async function runTool(name, args, attempt = 0) {
       }
 
       const executePatch = async () => {
-        const updates = Array.isArray(args.ops) && args.ops.some(op => ["insert", "overwrite"].includes(op?.op))
-          ? await probeMissingMedia(current) : [];
-        const toProbe = new Set();
-        const walkOps = (list) => {
-          if (!Array.isArray(list)) return;
-          for (const o of list) {
-            if (!o || typeof o !== "object") continue;
-            if ((o.op === "relinkMedia" || o.op === "replaceMedia") && /^\/(media|library)\//.test(String(o.src || ""))) toProbe.add(String(o.src));
-            if (Array.isArray(o.ops)) walkOps(o.ops);
-          }
-        };
-        walkOps(args.ops);
-        const probedBySrc = new Map();
-        await Promise.all([...toProbe].map(async (src) => {
-          const f = mediaFile(src);
-          probedBySrc.set(src, f ? await probeFile(f) : null);
-        }));
-        const result = evaluatePatch(current, args, {
-          prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
-          savedItems,
-          audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f, MediaLib.audioTrackOf(m)) || 0 : null; },   // stems carry the entry's track (#397, #425)
-          checkProfile: resolveProfile,
-          deliveryPresets: savedDeliveryPresets(),
-          mediaInfo: (src) => {
-            if (probedBySrc.has(src)) {
-              const p = probedBySrc.get(src);
-              if (p === null) return null;
-              if (p && p.duration > 0) return p;
-              const known = (current.media || []).find((x) => x && x.src === src);
-              if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
-              return p;
+        const needsApproval = RuntimeApproval.requiresRuntimeApproval(args);
+        let targetSpec = null;
+        let runtimeApproved = false;
+        let claimId = null;
+        if (needsApproval) {
+          try { targetSpec = RuntimeApproval.buildPatchTarget(current, args, { projectId: projectId || "default" }); }
+          catch { targetSpec = null; }
+          const activeSeq = SeqLib.activeId(current) || "default";
+          const revMatches = targetSpec && (!targetSpec.hasBaseRevision || targetSpec.baseRevision === (current.revision ?? 0));
+          const hasOps = Array.isArray(args.ops) && args.ops.length > 0;
+          if (targetSpec && hasOps && revMatches && targetSpec.sequenceId === activeSeq) {
+            const approvalInfo = RuntimeApproval.buildApprovalFailureFields(current, args, {
+              projectId: projectId || "default",
+              lang: args?.language || args?.lang,
+              targetSpec,
+            });
+            const claimed = await approvalRpc("/api/approval/claim", {
+              targetSpec,
+              args,
+              dryRun: Boolean(args.dryRun),
+              approvalRequired: approvalInfo.approvalRequired,
+            });
+            if (claimed === null) {
+              RuntimeApproval.appendApprovalAudit(DATA_DIR, {
+                action: "reject",
+                result: RuntimeApproval.hasForbiddenSelfConfirm(args) ? "self_confirmed_forbidden" : "approval_required",
+                targetDigest: targetSpec.targetDigest,
+                channel: "non_ui",
+              });
+            } else if (claimed.ok) {
+              runtimeApproved = true;
+              claimId = claimed.claimId || null;
             }
-            return mediaFile(src) ? undefined : null;
-          },
-        });
-        if (!result.ok) throw new Error(JSON.stringify(sanitizeMcp(result)));
-        const { document: proj, notes, toSave, currentRevision: readRev } = result;
-        if (args.dryRun || (!result.changed && !toSave.length)) {
-          const noOpOut = sanitizeMcp({
-            ok: true,
-            dryRun: !!args.dryRun,
-            revision: readRev,
-            currentRevision: readRev,
-            ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
-            ...(scope ? { replayed: false } : {}),
-            changes: result.changes,
-            notes,
+          }
+        }
+        let committed = false;
+        try {
+          const updates = Array.isArray(args.ops) && args.ops.some(op => ["insert", "overwrite"].includes(op?.op))
+            ? await probeMissingMedia(current) : [];
+          const toProbe = new Set();
+          const walkOps = (list) => {
+            if (!Array.isArray(list)) return;
+            for (const o of list) {
+              if (!o || typeof o !== "object") continue;
+              if ((o.op === "relinkMedia" || o.op === "replaceMedia") && /^\/(media|library)\//.test(String(o.src || ""))) toProbe.add(String(o.src));
+              if (Array.isArray(o.ops)) walkOps(o.ops);
+            }
+          };
+          walkOps(args.ops);
+          const probedBySrc = new Map();
+          await Promise.all([...toProbe].map(async (src) => {
+            const f = mediaFile(src);
+            probedBySrc.set(src, f ? await probeFile(f) : null);
+          }));
+          const result = evaluatePatch(current, args, {
+            runtimeApproved,
+            targetSpec,
+            prepare(document) { if (updates.length) MediaLib.applyBackfill(document, updates); },
+            savedItems,
+            audioChannels: (m) => { const f = mediaFile(m.src); return f ? probeChannels(f, MediaLib.audioTrackOf(m)) || 0 : null; },   // stems carry the entry's track (#397, #425)
+            checkProfile: resolveProfile,
+            deliveryPresets: savedDeliveryPresets(),
+            mediaInfo: (src) => {
+              if (probedBySrc.has(src)) {
+                const p = probedBySrc.get(src);
+                if (p === null) return null;
+                if (p && p.duration > 0) return p;
+                const known = (current.media || []).find((x) => x && x.src === src);
+                if (known) return { ...(p || {}), ...(known.duration > 0 ? { duration: known.duration } : {}), ...(known.width > 0 ? { width: known.width, height: known.height } : {}) };
+                return p;
+              }
+              return mediaFile(src) ? undefined : null;
+            },
           });
+          if (!result.ok) throw new Error(JSON.stringify(sanitizeMcp(result)));
+          const { document: proj, notes, toSave, currentRevision: readRev } = result;
+          if (args.dryRun || (!result.changed && !toSave.length)) {
+            const noOpOut = sanitizeMcp({
+              ok: true,
+              dryRun: !!args.dryRun,
+              revision: readRev,
+              currentRevision: readRev,
+              ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
+              ...(scope ? { replayed: false } : {}),
+              changes: result.changes,
+              notes,
+            });
+            if (scope) {
+              idempotency.savePatch({
+                ...scope, digest: digestInfo.digest, hasBaseRevision: digestInfo.hasBaseRevision,
+                committedRevision: readRev, receipt: noOpOut,
+              });
+            }
+            return JSON.stringify(noOpOut);
+          }
+          const disk = readProject();
+          if ((disk.revision || 0) !== readRev)
+            throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: "CONFLICT", currentRevision: disk.revision,
+              failedOpIndex: null, message: "Re-read the timeline before retrying", snapshot: [] })));
+          proj.revision = readRev + 1;
+          let verWarn = "";
+          writeProject(proj, { batchId: args.batchId || null, guard() {
+            if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== projectId))
+              throw new Error("CONFLICT: re-read the project and retry with the current revision");
+            verWarn = versionBeforeAgent(false);
+          } });
+          committed = true;
+          revisionState.value = proj.revision;
+          for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
+          const msg = `Patched (revision ${proj.revision}): ${notes.join(" ")}. Now ${proj.clips.length} clip(s), ${proj.media.length} media. UI hot-reloaded.${verWarn}`;
           if (scope) {
+            const receipt = sanitizeMcp({
+              ok: true,
+              replayed: false,
+              revision: proj.revision,
+              dryRun: false,
+              ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
+              changes: result.changes,
+              notes,
+              message: msg,
+            });
             idempotency.savePatch({
               ...scope, digest: digestInfo.digest, hasBaseRevision: digestInfo.hasBaseRevision,
-              committedRevision: readRev, receipt: noOpOut,
+              committedRevision: proj.revision, receipt,
             });
+            return JSON.stringify(receipt);
           }
-          return JSON.stringify(noOpOut);
+          return msg;
+        } finally {
+          if (claimId) await approvalRpc("/api/approval/settle", { claimId, committed });
         }
-        const disk = readProject();
-        if ((disk.revision || 0) !== readRev)
-          throw new Error(JSON.stringify(sanitizeMcp({ ok: false, code: "CONFLICT", currentRevision: disk.revision,
-            failedOpIndex: null, message: "Re-read the timeline before retrying", snapshot: [] })));
-        proj.revision = readRev + 1;
-        let verWarn = "";
-        writeProject(proj, { batchId: args.batchId || null, guard() {
-          if ((readProject().revision || 0) !== readRev || (!callScope.getStore()?.projectId && taskProjects.peekActive() !== projectId))
-            throw new Error("CONFLICT: re-read the project and retry with the current revision");
-          verWarn = versionBeforeAgent(false);
-        } });
-        revisionState.value = proj.revision;
-        for (const [kind, item] of toSave) writeSaved(kind, item.id, item);
-        const msg = `Patched (revision ${proj.revision}): ${notes.join(" ")}. Now ${proj.clips.length} clip(s), ${proj.media.length} media. UI hot-reloaded.${verWarn}`;
-        if (scope) {
-          const receipt = sanitizeMcp({
-            ok: true,
-            replayed: false,
-            revision: proj.revision,
-            dryRun: false,
-            ...(typeof args.batchId === "string" && args.batchId ? { batchId: args.batchId } : {}),
-            changes: result.changes,
-            notes,
-            message: msg,
-          });
-          idempotency.savePatch({
-            ...scope, digest: digestInfo.digest, hasBaseRevision: digestInfo.hasBaseRevision,
-            committedRevision: proj.revision, receipt,
-          });
-          return JSON.stringify(receipt);
-        }
-        return msg;
       };
 
       if (scope) {
