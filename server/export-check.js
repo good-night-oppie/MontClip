@@ -151,8 +151,21 @@ function cleanPlan(plan) {
      is, because there the cut is arbitrary and the report must say so. */
   const dropped = Math.max(0, ((plan && plan.audio) || []).length - MAX_POINTS)
     + Math.max(0, ((plan && plan.silent) || []).length - MAX_POINTS);
-  for (const p of (plan && Array.isArray(plan.video) ? plan.video : []).slice(0, MAX_POINTS)) {
-    if (p && typeof p.src === "string" && num(p.t) != null && num(p.at) != null) video.push({ t: num(p.t), src: p.src, at: num(p.at) });
+  /* Thin the raw list, not the 4096-guard slice: the guard is about what one plan may carry, while what a slow
+     machine can actually read is a separate question, and the last point has to stay the last point of the film. */
+  const rawVideo = (plan && Array.isArray(plan.video) ? plan.video : [])
+    .map((p) => (p && typeof p.src === "string" && num(p.t) != null && num(p.at) != null ? { t: num(p.t), src: p.src, at: num(p.at) } : null))
+    .filter(Boolean);
+  let thinned = 0;
+  if (rawVideo.length > MAX_SAMPLES) {
+    const picked = [];
+    for (let i = 0; i < MAX_SAMPLES; i++) picked.push(rawVideo[Math.round(i * (rawVideo.length - 1) / (MAX_SAMPLES - 1))]);
+    const seen = new Set();
+    video.push(...picked.filter((p) => (seen.has(p.t) ? false : seen.add(p.t))));
+    thinned = rawVideo.length - video.length;
+  } else {
+    video.push(...rawVideo.slice(0, MAX_POINTS));
+    thinned = Math.max(0, rawVideo.length - video.length);
   }
   for (const p of (plan && Array.isArray(plan.audio) ? plan.audio : []).slice(0, MAX_POINTS)) {
     const track = p && Number.isInteger(p.audioTrack) && p.audioTrack >= 0 && p.audioTrack < 64 ? p.audioTrack : 0;
@@ -167,6 +180,7 @@ function cleanPlan(plan) {
         audioTrack: Number.isInteger(p.audioTrack) && p.audioTrack >= 0 && p.audioTrack < 64 ? p.audioTrack : 0 });
   }
   const out = { video, audio, silent };
+  if (thinned) { out.sampled = video.length; out.thinned = thinned; }
   if (dropped) out.dropped = dropped;
   return out;
 }
@@ -186,11 +200,11 @@ async function check(o) {
     /* #463 (Deja): the budget must scale with how many points were asked for. A fixed ceiling that ignores real
        speed is a second unchecked black hole: 4096 points at ~30 ms a read need ~123 s, so a 60 s cap would never
        finish. This is an estimate, not a cap; one read keeps its own timeoutMs. */
-    const budgetMs = Math.max(2000, times.length * 30 * 1.5);
-    const deadline = t0 + budgetMs;
+    /* #463 (Deja): no estimate of how fast this machine is - that estimate is exactly what failed on a busy
+       runner (30 ms a point became 190). The number of points is bounded instead, and one read keeps its own
+       timeout, so a slow machine reports fewer points read rather than every one of them unchecked. */
     const outs = [];
     for (let i = 0; i < times.length; i += 16) {
-      if (Date.now() > deadline) { outs.push(...new Array(times.length - outs.length).fill(null)); break; }
       outs.push(...await pool(times.slice(i, i + 16), (t) => frameStats(o.ffmpeg, o.file, t, o.run || run)));
     }
     /* #463 review: a frame the reader could not get is not evidence that the picture is fine. A sample past the last
