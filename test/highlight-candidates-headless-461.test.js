@@ -518,6 +518,10 @@ test("2. montclip_highlights is untouched, zero dependencies added, and capabili
   const capEntry = Cap.get("montclip_highlight_candidates");
   a.ok(capEntry, "montclip_highlight_candidates registered in capabilities.js");
   a.equal(capEntry.risk, "read", "montclip_highlight_candidates is read-only");
+  a.deepStrictEqual(capEntry.summary, {
+    "zh-CN": "找出当前时间线或某段录像里的高光候选片段，和界面里用同一套找法",
+    en: "Find highlight candidate ranges on the timeline or in a recording, the same way the editor does",
+  });
 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   const toolNames = McpTools.map((t) => t.name);
@@ -998,4 +1002,94 @@ test("5. embedded Cindy auth boundary (MONTCLIP_HOST=cindy) protects /api/highli
   a.equal(body.count, 1);
   a.equal(body.candidates[0].from, 18);
   a.equal(body.candidates[0].to, 24);
+});
+
+test("6. zero network activity across the entire highlight-candidates call chain (static module closure + runtime socket/DNS/fetch interception)", async (t) => {
+  // Static check over every module loaded by highlight-candidates + server/highlight-candidates-service
+  const chainFiles = [
+    "highlight-candidates.js",
+    "server/highlight-candidates-service.js",
+    "server/signals.js",
+    "captions.js",
+    "danmaku.js",
+    "comp.js",
+    "sequences.js",
+    "media-lib.js",
+    "ui-preferences.js",
+    "server/external-ffmpeg.js",
+  ];
+  const netApiRe = /\brequire\(\s*["'](?:node:)?(?:http|https|http2|net|tls|dns|dgram|undici)["']\s*\)|\bfetch\s*\(|\bnew\s+WebSocket\s*\(|\bXMLHttpRequest\b/;
+  for (const rel of chainFiles) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    a.doesNotMatch(src, netApiRe, `${rel} must not import or invoke any network client API`);
+  }
+  // MCP handler also calls findHighlightCandidates directly in-process (never opening an HTTP socket)
+  const mcpSrc = fs.readFileSync(path.join(ROOT, "server/mcp-server.js"), "utf8");
+  const fnStart = mcpSrc.indexOf("async function highlightCandidatesTool(");
+  const fnEnd = mcpSrc.indexOf("\n}\n", fnStart);
+  a.ok(fnStart >= 0 && fnEnd > fnStart);
+  const fnBody = mcpSrc.slice(fnStart, fnEnd);
+  a.doesNotMatch(fnBody, /\bapiJSON\b|\bfetch\s*\(|\bhttp\b|\bhttps\b/, "highlightCandidatesTool runs purely in-process with zero network calls");
+
+  // Runtime interception of Node http, https, net, tls, dns, and global fetch during sequence, mediaId, and error runs
+  const http = require("node:http");
+  const https = require("node:https");
+  const net = require("node:net");
+  const tls = require("node:tls");
+  const dns = require("node:dns");
+
+  const doc = {
+    name: "SYNTHETIC_NO_NET",
+    width: 1280,
+    height: 720,
+    fps: 30,
+    revision: 1,
+    tracks: [{ id: "V2", kind: "video" }, { id: "V1", kind: "video" }, { id: "A1", kind: "audio" }],
+    media: [{ id: "m_synth", name: "synthetic_demo.wav", kind: "audio", src: "/media/synthetic_demo.wav", duration: 60 }],
+    clips: [
+      { id: "a1", mediaId: "m_synth", kind: "audio", track: "A1", start: 0, in: 0, duration: 60, props: { volume: 1 } },
+      captionClip("c1", 18, 6, "纯本机零联网核验段落"),
+    ],
+  };
+  const dir = makeDataDir(t, doc);
+  const wavAbs = path.join(dir, "media", "synthetic_demo.wav");
+  writeSyntheticWav(wavAbs, 60);
+  seedLoudnessCache(dir, wavAbs, makeLoudnessBins(60, (sec) => (sec >= 18 && sec < 24 ? -10 : -30)), 0);
+  const sigInst = Signals.createSignals({ dir: path.join(dir, "analysis", "signals"), ffmpeg: () => "unused" });
+  const resolveSrc = (src) => (src === "/media/synthetic_demo.wav" ? wavAbs : null);
+  const projectFile = path.join(dir, "project.json");
+
+  const attempted = [];
+  const patches = [
+    [http, "request"],
+    [http, "get"],
+    [https, "request"],
+    [https, "get"],
+    [net, "connect"],
+    [net, "createConnection"],
+    [tls, "connect"],
+    [dns, "lookup"],
+    [dns, "resolve"],
+    [globalThis, "fetch"],
+  ];
+  const saved = patches.map(([obj, key]) => [obj, key, obj[key]]);
+  for (const [obj, key] of patches) {
+    obj[key] = (...callArgs) => {
+      attempted.push(`${key}(${String(callArgs[0] || "")})`);
+      throw new Error(`Unexpected network call: ${key}`);
+    };
+  }
+  try {
+    const seqOut = await Service.findHighlightCandidates({ language: "zh-CN", computeSignals: false }, { projectFile, resolveSrc, signals: sigInst });
+    a.equal(seqOut.count, 1);
+    const mediaOut = await Service.findHighlightCandidates({ mediaId: "m_synth", computeSignals: false }, { projectFile, resolveSrc, signals: sigInst });
+    a.equal(mediaOut.count, 1);
+    await a.rejects(
+      () => Service.findHighlightCandidates({ mediaId: "m_missing" }, { projectFile, resolveSrc, signals: sigInst }),
+      (err) => err && err.code === "MEDIA_NOT_FOUND"
+    );
+  } finally {
+    for (const [obj, key, orig] of saved) obj[key] = orig;
+  }
+  a.deepStrictEqual(attempted, [], "zero network/socket/DNS/fetch calls across sequence, mediaId, and error paths");
 });
