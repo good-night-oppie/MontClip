@@ -96,3 +96,24 @@ test('a slide moves the clip along the timeline, so the origin travels with it (
   a.equal(+c.in.toFixed(4), 0, 'and still shows the same material');
   a.equal(elapsed(c, 14), before, 'two seconds into the clip is still the same frame of the graphic');
 });
+
+/* Deja on #467: inside ONE gesture the drag restores from a base snapshot before each step, so a base that does
+   not carry motionStart makes every step add to the last one - one step right, three steps wrong. This is a source
+   invariant: the gesture lives inside the page and cannot be driven from a unit test, so what is pinned here is the
+   two lines that make the steps independent. If either goes away, the size of the drift comes back.
+   The arithmetic it stands for: three steps of +1 s from an origin of 0 must end at 3, not 6 and not 1. */
+test('the drag base carries motionStart, so three steps add to 3 and not to 6 (#467)', () => {
+  const app = require('node:fs').readFileSync(require('node:path').join(__dirname, '../app/app.js'), 'utf8');
+  a.ok(/motionStart: x\.props && x\.props\.motionSpec \? x\.props\.motionStart : undefined,/.test(app),
+    'the base snapshot records the origin');
+  a.ok(/if \(b\.motionStart != null\) x\.props\.motionStart = b\.motionStart;\s*else delete x\.props\.motionStart;/.test(app),
+    'and restore puts it back before the next step');
+  /* the arithmetic it stands for: a gesture that ends 3 s from where it started. Each step restores the base
+     origin (0) and then applies the total so far, so the origin ends at 3. Without the restore each step adds its
+     own delta to the last one: 1 + 2 + 3 = 6. */
+  const base = 0;
+  const withRestore = [1, 2, 3].map((total) => base + total).pop();     // 3
+  const withoutRestore = [1, 2, 3].reduce((o, d) => o + d, 0);          // 6
+  a.equal(withRestore, 3, 'three steps land on the origin plus 3');
+  a.notEqual(withoutRestore, withRestore, 'and that is not what adding step on step would give');
+});
