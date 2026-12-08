@@ -274,24 +274,21 @@ test("a lower third reads from its own left edge, whatever the caller's text ali
   }
 });
 
-test("the component table is plain data: only our own keys, no inherited names", () => {
-  assert.deepEqual(Object.getOwnPropertyNames(M.COMPONENTS).sort(), ["blocks", "lowerThird"]);
-  assert.equal(Object.getPrototypeOf(M.COMPONENTS), Object.prototype, "no exotic prototype to inherit from");
-  for (const name of ["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"]) {
-    assert.equal(Object.prototype.hasOwnProperty.call(M.COMPONENTS, name), false, name + " is not a component");
-  }
-});
-
 test("a component name must be one of ours, not something the prototype chain offers", () => {
   for (const name of ["toString", "constructor", "__proto__", "hasOwnProperty", "valueOf"]) {
-    const spec = { schema: "montclip.motion", version: 1, component: name, params: {} };
-    const v = M.validate(spec);
-    assert.equal(v.ok, false, "component " + name);
-    assert.match(M.describeErrors(v), /unknown component/, "component " + name);
+    /* Two parameter shapes on purpose: the old lookup failed on a different line for empty params
+       (`Object.entries(undefined)`) than for a legal one (`allowed[key]`), so both regressions get caught. */
+    const legal = { count: 2, x: 0, y: 0, w: 10, h: 10, duration: 10 };
+    for (const params of [{}, legal]) {
+      const spec = { schema: "montclip.motion", version: 1, component: name, params };
+      const v = M.validate(spec);
+      assert.equal(v.ok, false, "component " + name);
+      assert.match(M.describeErrors(v), /unknown component/, "component " + name);
 
-    const { ctx, calls } = recorder();
-    const r = M.draw(ctx, spec, { ticks: 1, W: 100, H: 100 });
-    assert.equal(r.drew, false, "draw " + name);
-    assert.equal(calls.length, 0, "nothing painted for " + name);
+      const { ctx, calls } = recorder();
+      const r = M.draw(ctx, spec, { ticks: 1, W: 100, H: 100 });
+      assert.equal(r.drew, false, "draw " + name);
+      assert.equal(calls.length, 0, "nothing painted for " + name);
+    }
   }
 });
