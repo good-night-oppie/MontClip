@@ -66,6 +66,11 @@ const COMPONENTS = {
       stagger: { type: "int", min: 0, default: 0 },        // ticks between bars
       easing: { type: "enum", values: EASINGS, default: "out" }
     },
+    /* Every bar grows for `duration`, and they start `stagger` apart, so the whole figure lives longer than one
+       bar's growth: the last bar has not finished when the first one has. Life is that sum, not `duration`. */
+    life(resolved) {
+      return resolved.duration + resolved.stagger * (resolved.count - 1);
+    },
     draw(ctx, p, env) {
       const total = p.count;
       for (let i = 0; i < total; i++) {
@@ -115,6 +120,9 @@ const COMPONENTS = {
       ctx.fillRect(bx, p.y, p.w, p.h);
       ctx.fillStyle = p.color;
       ctx.font = p.fontPx + "px sans-serif";
+      /* The editor's context may carry any textAlign from its last label; a lower third always reads from its own
+         left edge, or a long title runs backwards out of the bar. */
+      ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(p.text, bx + Math.max(0, (p.fontPx / 2) | 0), p.y + ((p.h / 2) | 0));
     }
@@ -145,12 +153,22 @@ function validate(spec) {
   }
   if (comp) {
     const allowed = comp.params;
+    /* Only own keys of a plain object count. A prototype would let `params` inherit a value for a parameter it never
+       declared (or inherit on its way past this loop), which is the same hole as a code-string spec: what looks like
+       data would decide what gets drawn. */
+    const proto = Object.getPrototypeOf(params);
+    if (proto !== Object.prototype && proto !== null) {
+      fail("params", "params must be a plain object, not an object with a prototype");
+      return { ok: false, errors };
+    }
     for (const key of Object.keys(params)) {
-      if (!allowed[key]) fail("params." + key, `"${key}" is not a parameter of ${spec.component}`);
+      if (!Object.prototype.hasOwnProperty.call(allowed, key)) {
+        fail("params." + key, `"${key}" is not a parameter of ${spec.component}`);
+      }
     }
     const resolved = {};
     for (const [key, rule] of Object.entries(allowed)) {
-      const raw = params[key];
+      const raw = Object.prototype.hasOwnProperty.call(params, key) ? params[key] : undefined;
       if (raw === undefined) {
         if (rule.required) { fail("params." + key, `${key} is required`); continue; }
         resolved[key] = rule.default;
@@ -207,7 +225,7 @@ function drawLayer(ctx, spec, env) {
   return draw(ctx, spec, { ticks: now - start, startTicks: 0, W: env.W, H: env.H });
 }
 
-/* ── draw ──────────────────────────────────────────────────────────────────
+/* ── draw ───────────────────────────────────────────────────────────────
  * draw(ctx, spec, env) where env = {ticks, startTicks, W, H}. Returns true when it
  * drew, false when it refused. Refusal never throws and never touches ctx, so a
  * broken layer cannot half-paint a frame and cannot take the export down.
@@ -216,7 +234,10 @@ function draw(ctx, spec, env) {
   const v = validate(spec);
   if (!v.ok) return { drew: false, reason: describeErrors(v) };
   const elapsed = Math.round(env.ticks - (env.startTicks || 0));
-  if (elapsed < 0 || elapsed >= v.resolved.duration) return { drew: false, reason: "outside the layer's life" };
+  const life = typeof COMPONENTS[spec.component].life === "function"
+    ? COMPONENTS[spec.component].life(v.resolved)
+    : v.resolved.duration;
+  if (elapsed < 0 || elapsed >= life) return { drew: false, reason: "outside the layer's life" };
   /* The spec's x/y are canvas pixels from the top-left corner, always. The canvas may arrive here with any
      transform the caller was using (the editor centres its context on the frame), so the graphic sets its own
      identity transform: the same spec lands on the same pixels in a test, a preview and an export. Position is the
