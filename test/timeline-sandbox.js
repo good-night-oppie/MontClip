@@ -13,6 +13,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const { ROOT } = require("./helpers");
 const MontClipEdit = require("../edit-ops.js");
+const MontClipView = require("../ui-preferences.js");
 
 const SRC = fs.readFileSync(path.join(ROOT, "app/app.js"), "utf8");
 
@@ -54,7 +55,7 @@ const DEFAULT_TRACKS = ["V3", "V2", "V1", "A1", "A2", "A3"];
 function world({
   trackIds = DEFAULT_TRACKS, disabled = [], locked = [], hidden = [], untargeted = [],
   clips = [], selected = [], time = 0, media = [{ id: "m1", kind: "video", duration: 60 }],
-  inPoint = null, outPoint = null,
+  inPoint = null, outPoint = null, language = null,
 } = {}) {
   const project = { clips, media, inPoint, outPoint };
   const TRACKS = trackIds.map((id) => ({ id, kind: id[0] === "A" ? "audio" : "video" }));
@@ -107,6 +108,7 @@ function world({
     MontClipEdit, shiftKF: MontClipEdit.shiftKF, undoSnapshot: snapNow,
     pushUndo: (snap) => { calls.undo++; undoStack.push(snap || snapNow()); redoStack.length = 0; },
     toast: (msg) => { calls.toast.push(msg); },
+    ...(language ? { uiText: (key, vars) => MontClipView.t(language, key, vars) } : {}),
     applySourceWindowToClip: () => { calls.applyWindow++; },
     sourceInsertWindow: () => sourceWindow(),
   };
