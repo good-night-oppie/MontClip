@@ -65,7 +65,12 @@ test('a transition pushes the group left, and the origins travel with it (#467)'
   a.equal(elapsed(b, +(b.start + 2).toFixed(4)), before, 'its graphic did not jump');
 });
 
-/* Deja (06:2xZ): the graphic hangs on the frames, so at any time t what you see is the material you are showing.
+/* What this case proves, exactly: look at one timeline instant. If the material shown at that instant did not
+   change, the graphic must not change either. It does NOT prove that the graphic follows a position inside the
+   clip - a reader who confuses the two will move the timeline (compare t=7 with t=8) and get a false failure,
+   which is what the first version of this test did. The origin is the frame where the graphic started; progress
+   is how much material has passed since that frame, not an absolute material time.
+   Deja (06:2xZ): the graphic hangs on the frames, so at any time t what you see is the material you are showing.
    A roll moves the cut: the right clip starts earlier AND shows earlier material (In goes down by the same
    amount), so the material under a given timeline instant does not change - and neither does the graphic. */
 test('a roll edit keeps the graphic on the material, not on the clip start (#467)', () => {
