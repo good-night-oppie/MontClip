@@ -143,7 +143,10 @@ function validate(spec) {
   }
   if (spec.schema !== SCHEMA) fail("schema", `schema must be "${SCHEMA}"`);
   if (spec.version !== VERSION) fail("version", `version must be ${VERSION}`);
-  const comp = COMPONENTS[spec.component];
+  /* A component name is a key of our own table, never something inherited: `toString`, `constructor`, `valueOf` and
+     `hasOwnProperty` are all reachable through the prototype chain, and a name that resolves to one of those would
+     put a host function where a component draw() is expected. */
+  const comp = Object.prototype.hasOwnProperty.call(COMPONENTS, spec.component) ? COMPONENTS[spec.component] : undefined;
   if (!spec.component) fail("component", "component is required");
   else if (!comp) fail("component", `unknown component "${spec.component}" (known: ${Object.keys(COMPONENTS).join(", ")})`);
   const params = spec.params;
