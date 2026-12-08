@@ -6455,7 +6455,7 @@ function trimToPlayhead(side) {
   pushUndo();
   if (side === "in" && t > c.start && t < clipEnd(c) - MIN_DUR) {
     const d = t - c.start;
-    if (c.props && c.props.motionSpec) c.props.motionStart = c.props.motionStart ?? c.start;   // the graphic keeps its origin
+    EDIT.markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
     c.start = t; c.in += d * clipSpeed(c); c.duration -= d;
   } else if (side === "out" && t > c.start + MIN_DUR && t < clipEnd(c)) {
     c.duration = t - c.start;
@@ -16802,8 +16802,7 @@ function drawMotionSpec(c, W, H, t) {
   if (!spec || runtime.paintingMatte) return;   // a graphic drawn into a matte would change what it cuts
   const M = self.MotionSchema, S = self.MontClipScenes;
   if (!M || !S) return;                     // the scripts are not loaded: nothing to draw, nothing to guess
-  const origin = c.props.motionStart != null ? c.props.motionStart : c.start;   // a split half keeps the first half's origin
-  const r = M.drawLayer(ctx2d, spec, { nowTicks: S.toTicks(t), clipStartTicks: S.toTicks(origin), W, H });
+  const r = M.drawLayer(ctx2d, spec, { nowTicks: S.toTicks(t), clipStartTicks: S.toTicks(EDIT.motionOrigin(c)), W, H });
   runtime.motionRefusals = runtime.motionRefusals || new Map();
   if (r.drew) { runtime.motionRefusals.delete(c.id); return; }
   if (!r.reason || runtime.motionRefusals.get(c.id) === r.reason) return;
