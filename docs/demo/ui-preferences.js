@@ -236,6 +236,10 @@
     "bg-export-cancelling": ["Cancelling…", "正在取消…"],
     "bg-export-cancelled": ["Export cancelled. No file was kept.", "导出已取消，没有留下文件。"],
     "bg-export-done": ["Exported {file}.", "导出完成：{file}。"],
+    /* JJ (PG #394 7509379978 4/6, comment 7509423043): the sentence after a clean self-check, and the wait hint.
+       Neither claims a full check: with thinning the check saw samples, and the sentence only says it found nothing. */
+    "bg-export-check-clean": ["The automatic check found no black or silent spots.", "自动检查没有发现黑屏或没声音的地方。"],
+    "bg-export-check-running": ["Checking the video for black or silent spots…", "正在检查成片里有没有黑屏或没声音…"],
     "bg-export-version-changed": ["Exported {file}. This file is how things were at {time}, when you clicked Export. Edits made after that are not in it. To include them, export again.","导出完成：{file}。这个文件是你 {time} 点「导出」时的样子，之后的改动不在里面。想带上新改动，请再导出一次。"],
     // MC-14 / MC-15: JJ 定稿, both languages, word for word (#231 issuecomment-6714366423). {n}: the number of a piece with a
     // picture (app.js exportSegmentNumbers), {time}: where it is on the timeline (MontClipAutoSlices.hms) — several are

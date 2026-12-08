@@ -22588,7 +22588,10 @@ function finishBgExport(j, res) {
   Object.assign(q, { status: "done", src: o.src, file, progress: 1, report: o.report || null, note: completed });
   renderQueue();
   // the readback check's warnings (export-check.js) are said as before; the version sentence follows
-  toastHeld((o.report && !o.report.ok ? exportReportLine(o.report) + "\n" : "") + completed);
+  /* JJ's line is said only when the check finished and left nothing unchecked: it reports what was seen, never that
+     everything was inspected (a thinned sample cannot promise that). */
+  const clean = o.report && o.report.ok && !o.report.uncheckedPicture && !(o.report.unchecked && o.report.unchecked.length) && !o.report.unread;
+  toastHeld((o.report && !o.report.ok ? exportReportLine(o.report) + "\n" : "") + completed + (clean ? "\n" + uiText("own.bg-export-check-clean") : ""));
   const oneSided = o.report && o.report.checks.find((c) => !c.ok && c.code === "AUDIO_ONE_SIDED");
   saveDownload(o.src, file, { exportFile: true, ...(oneSided ? { savedMsg: () => showOneSidedWarning(oneSided) } : {}) });
 }
