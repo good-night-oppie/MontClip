@@ -139,7 +139,7 @@ test("agent: addComp, inComp, precompose, updateComp, removeComp and the compact
   assert.equal(comp("badge").clips.find((c) => c.id === "ring").props.shapes[0].stroke, "#ffd166");
   assert.equal(doc().clips.length, 4, "nothing leaked onto the main timeline");
 
-  r = await patch({ op: "precompose", ids: ["c_v", "c_t"], name: "Intro", id: "intro" });
+  r = await patch({ op: "precompose", ids: ["c_v", c_t"], name: "Intro", id: "intro" });
   assert.equal(r.isError, false, r.text);
   assert.deepEqual(comp("intro").clips.map((c) => c.id).sort(), ["c_t", "c_v"]);
   assert.ok(doc().clips.some((c) => c.kind === "comp" && c.compId === "intro"));
@@ -168,10 +168,10 @@ test("agent: addComp, inComp, precompose, updateComp, removeComp and the compact
   assert.equal(doc().master, undefined, "the master chain was left alone");
 
   const compact = await mcp.callTool("montclip_get_project", { compact: true });
-  assert.match(compact.text, /c_b V3 2s\+3s comp\(badge\)/);
+  assert.match(compact.text, /c_b V3 2s\3s comp\(badge\)/);
   assert.match(compact.text, /COMPS \(2\)/);
   assert.match(compact.text, /badge "Badge" 400x400 3s, 3 clips/);
-  assert.match(compact.text, / {4}ring V1 0s\+3s shape/);
+  assert.match(compact.text, / {4}ring V1 0s\3s shape/);
 
   // a whole document with a comp loop is refused
   const bad = doc();
@@ -198,4 +198,67 @@ test("agent: addComp, inComp, precompose, updateComp, removeComp and the compact
   assert.equal(r.isError, false, r.text);
   r = await patch({ op: "removeMedia", id: "m_a" });
   assert.match(r.text, /used by clip .* in comp/);
+});
+
+/* A motion graphic keeps its own clock through splits and head trims (#400).
+   `start` is both where the clip sits and where the graphic counts from. Rea asked for these assertions on
+   `splitClipAt`, `trimToRange` and the helper the IN-side trim uses. */
+const SPEC = { schema: "montclip.motion", version: 1, component: "lowerThird",
+  params: { text: "x", x: 0, y: 0, w: 10, h: 10, duration: 360000 } };
+const motionDoc = (props = { motionSpec: SPEC }) => ({
+  media: [], tracks: [{ id: "V1", kind: "video" }],
+  clips: [{ id: "v", kind: "video", mediaId: "m", track: "V1", start: 2, in: 0, duration: 6, props: { ...props } }],
+});
+
+test("splitClipAt: the right half keeps the graphic's origin, and elapsed does not change", () => {
+  const E = require("../edit-ops.js");
+  const doc = motionDoc(), ed = E.forDoc(doc), k = doc.clips[0];
+  const right = ed.splitClipAt(k, 5);
+  assert.ok(right, "the clip splits at 5");
+  assert.equal(right.props.motionStart, 2, "the right half remembers the original first frame");
+  assert.equal(ed.motionOrigin(right), 2);
+  // the same timeline moment means the same elapsed time on either side of the cut
+  assert.equal(ed.motionOrigin(right) - 2, 0);
+  const again = ed.splitClipAt(right, 6);
+  assert.equal(again.props.motionStart, 2, "a second split keeps the very first origin");
+  assert.equal(ed.motionOrigin(again), 2);
+});
+
+test("trimToRange: a head trim moves start but not the graphic's origin", () => {
+  const E = require("../edit-ops.js");
+  let doc = motionDoc(), ed = E.forDoc(doc), k = doc.clips[0];
+  ed.trimToRange(3, null);
+  assert.equal(k.start, 3, "the head is cut at 3");
+  assert.equal(k.props.motionStart, 2, "the graphic still counts from 2");
+
+  doc = motionDoc(); ed = E.forDoc(doc); k = doc.clips[0];
+  ed.trimToRange(3, 4);
+  assert.equal(k.props.motionStart, 2, "the head was cut, so the origin is recorded once");
+  assert.equal(ed.motionOrigin(k), 2);
+});
+
+test("a clip without a motion graphic never grows a motionStart key", () => {
+  const E = require("../edit-ops.js");
+  const doc = motionDoc({}), ed = E.forDoc(doc), k = doc.clips[0];
+  const right = ed.splitClipAt(k, 5);
+  assert.equal("motionStart" in right.props, false, "a split adds nothing to a clip that has no graphic");
+  ed.trimToRange(3, null);
+  assert.equal("motionStart" in k.props, false, "nor does a head trim");
+});
+
+test("markMotionOrigin / motionOrigin are the one place that rule lives", () => {
+  const E = require("../edit-ops.js");
+  const ed = E.forDoc({ media: [], tracks: [{ id: "V1", kind: "video" }], clips: [] });
+  const withSpec = { start: 7, props: { motionSpec: SPEC } };
+  ed.markMotionOrigin(withSpec);
+  assert.equal(withSpec.props.motionStart, 7);
+  withSpec.start = 9;
+  assert.equal(ed.motionOrigin(withSpec), 7, "the origin does not follow start");
+  ed.markMotionOrigin(withSpec);
+  assert.equal(withSpec.props.motionStart, 7, "and it is never re-stamped from a later start");
+
+  const plain = { start: 7, props: {} };
+  ed.markMotionOrigin(plain);
+  assert.equal("motionStart" in plain.props, false, "no graphic, no key");
+  assert.equal(ed.motionOrigin(plain), 7, "without one, the origin is simply start");
 });
