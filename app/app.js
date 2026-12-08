@@ -21722,7 +21722,7 @@ function exportCheckPlan(t0, t1) {
      every cut - a black stretch that starts at a cut is only visible if the check looks across it. Eight midpoints alone
      never see a cut that falls between two of them. A piece shorter than 1 s has no room for the pair, so it gets its two
      ends; the ends are always there. */
-  const times = new Set([0, round(dur)]);
+  const times = new Set([0, round(Math.max(0, dur - 0.05))]);   // the last frame, not past it (#463 review)
   if (dur >= 1) {
     for (const c of mediaClips()) {
       for (const edge of [c.start, clipEnd(c)]) {
@@ -21746,7 +21746,10 @@ function exportCheckPlan(t0, t1) {
     const m = getMedia(c.mediaId);
     if (b - a < 0.05 || !m || !isLocalSrc(m.src) || !(clipAudioGain(evalProps(c, (a + b) / 2)) > 0.001)) continue;
     // the source's own track: the check must read the stream the export mixed, or a lost sound looks like a silent file (#425)
-    audio.push({ src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))), audioTrack: pickedTrack(m) });
+    /* noAudio: a probed file with no audio stream at all (a silent screen recording). The export cannot have sound there
+       and that is correct, so the check is told (#463 review) instead of failing the export as a lost sound. */
+    audio.push({ src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))),
+      audioTrack: pickedTrack(m), ...(m.audioChannels === 0 ? { noAudio: true } : {}) });
   }
   return { video, audio };
 }
