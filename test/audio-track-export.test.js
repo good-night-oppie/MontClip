@@ -273,7 +273,7 @@ test('导出自检：计划里的 audioTrack 进 -map，缺失或越界回退 0:
   const calls = [];
   const runner = async (ff, args) => {
     calls.push(args[args.indexOf('-map') + 1]);
-    return { ok: true, stdout: '', stderr: '[Parsed_volumedetect_0 @ 0x1] max_volume: -3.0 dB', timedOut: false };
+    return { ok: true, stdout: '', stderr: '[Parsed_astats_0 @ 0x1] RMS level dB: -3.0\n[Parsed_astats_0 @ 0x1] Peak level dB: -1.0', timedOut: false };
   };
   const read = (track) => EC.soundRead('ffmpeg', '/m/a.mp4', 0, 2, 1000, runner, track);
   a.equal((await read(1)).db, -3);
