@@ -64,3 +64,19 @@ test('a transition pushes the group left, and the origins travel with it (#467)'
   a.ok(b.start < 4, 'the right group came left for the crossfade: ' + b.start);
   a.equal(elapsed(b, +(b.start + 2).toFixed(4)), before, 'its graphic did not jump');
 });
+
+/* Deja (06:2xZ): the graphic hangs on the frames, so at any time t what you see is the material you are showing.
+   A roll moves the cut: the right clip starts earlier AND shows earlier material (In goes down by the same
+   amount), so the material under a given timeline instant does not change - and neither does the graphic. */
+test('a roll edit keeps the graphic on the material, not on the clip start (#467)', () => {
+  const src = (id, start, dur, ind) => ({ id, kind: "video", start, in: ind, duration: dur, track: "V1", props: { motionSpec: spec } });
+  const { doc, E } = setup([src("left", 0, 5, 0), src("right", 5, 5, 2)]);   // right has 2 s of head handle
+  const right = doc.clips[1];
+  const at = 8, inBefore = right.in + (at - right.start);                    // the material shown at 8 s
+  const before = elapsed(right, at);                                        // the graphic at 8 s
+  const d = E.rollEdit(doc.clips[0], "out", -1);                            // the cut moves 1 s left
+  a.ok(d !== 0, 'the roll is applied: ' + d);
+  a.equal(+(right.start).toFixed(4), 4, 'the right clip now starts at 4 s');
+  a.equal(+(right.in + (at - right.start)).toFixed(4), +inBefore.toFixed(4), 'the material at 8 s did not change');
+  a.equal(elapsed(right, at), before, 'so the graphic at 8 s did not change either');
+});
