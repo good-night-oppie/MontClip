@@ -24,11 +24,18 @@
 const { execFile } = require("child_process");
 const { hms } = require("../auto-slices");   // times as the page writes them (1:12:04 past an hour)
 
+/* Thresholds from PG on #394 (issuecomment-7479675767). Changing any of them changes what counts as a good export:
+   BLACK_MEAN / NON_BLACK_MIN decide "is this frame black", so a change needs the blank-picture cases re-run
+   (test/export-check-black-frame.test.js plus the frame cases); QUIET_DB decides "is this sound audible", so a change
+   needs the audio cases plus app.js's EXPORT_QUIET_DB, which carries the same number; TIMEOUT_MS decides
+   "unknown vs measured", so a change needs the out-of-time cases re-run. */
+const BLACK_MEAN = 8;         // mean 8-bit luma below this is a black frame (PG #394)
+const NON_BLACK_MIN = 1;      // and under this share of pixels off black is black too (a mostly-black frame)
 const BLACK = 40;          // 8-bit luma: limited-range black is 16; a dark but real shot has cells far above 40
 const SOURCE_LIT = 60;
 const QUIET_DB = -50;      // dBFS peak
 const PARALLEL = 4;
-const TIMEOUT_MS = 20000;
+const TIMEOUT_MS = 10000;  // one ffmpeg read of one piece; PG #394: past this it is unchecked, never a pass
 const MAX_POINTS = 64;
 
 /** → {ok, stdout, stderr, timedOut}: timedOut when ffmpeg was stopped for running past timeoutMs (Node kills it then). */
@@ -39,6 +46,19 @@ function run(ffmpeg, args, encoding, timeoutMs = TIMEOUT_MS) {
         timedOut: !!(err && err.killed && err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") }));
   });
 }
+/** The frame at t as 64×36 grey: mean luma, and the share of pixels off black. PG's two tests on #394: the mean says
+ *  how dark the frame is, the share says whether "dark" is the whole frame or a big black area with a lit corner.
+ *  null when no frame could be read. */
+async function frameStats(ffmpeg, file, t) {
+  const r = await run(ffmpeg, ["-hide_banner", "-nostdin", "-v", "error", "-ss", String(Math.max(0, t)), "-i", file,
+    "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=64:36,format=gray", "-f", "rawvideo", "-"], "buffer");
+  if (!r.ok || !r.stdout || r.stdout.length < 64 * 36) return null;
+  let sum = 0, lit = 0;
+  for (let i = 0; i < 64 * 36; i++) { const v = r.stdout[i]; sum += v; if (v > BLACK_MEAN) lit++; }
+  return { mean: sum / (64 * 36), litShare: (lit * 100) / (64 * 36) };
+}
+/** True when this frame is black by PG's two tests (#394): a mean under BLACK_MEAN, or almost no lit pixels at all. */
+const isBlackFrame = (st) => st != null && (st.mean < BLACK_MEAN || st.litShare < NON_BLACK_MIN);
 /** The brightest cell of a 16×9 grey copy of the frame at t (0–255); null when no frame could be read. */
 async function frameMax(ffmpeg, file, t) {
   const r = await run(ffmpeg, ["-hide_banner", "-nostdin", "-v", "error", "-ss", String(Math.max(0, t)), "-i", file,
@@ -124,8 +144,8 @@ async function check(o) {
   let picture = false, sound = false;
   const times = [...new Set(plan.video.map((p) => p.t))];
   if (times.length) {
-    const outs = await pool(times, (t) => frameMax(o.ffmpeg, o.file, t));
-    if (outs.every((v) => v != null && v <= BLACK)) {
+    const outs = await pool(times, (t) => frameStats(o.ffmpeg, o.file, t));
+    if (outs.every(isBlackFrame)) {
       const seen = new Map();
       for (const p of plan.video) { const f = o.resolve(p.src); if (f) seen.set(f + "\0" + p.at.toFixed(3), [f, p.at]); }
       const lit = await pool([...seen.values()], ([f, at]) => frameMax(o.ffmpeg, f, at));
@@ -195,4 +215,4 @@ function withQuiet(report, quiet, unchecked) {
 /** The warnings of an export with no delivery report (a profile export): withQuiet on an empty report, or null. */
 function warningReport(quiet, unchecked) { const r = withQuiet({ ok: true, checks: [], line: "" }, quiet, unchecked); return r.checks.length ? r : null; }
 
-module.exports = { silentFromLoudness, check, cleanPlan, frameMax, soundPeak, soundRead, warningReport, TIMEOUT_MS, failCode, failParams, failText, withQuiet, BLACK, SOURCE_LIT, QUIET_DB };
+module.exports = { frameStats, isBlackFrame, BLACK_MEAN, NON_BLACK_MIN, silentFromLoudness, check, cleanPlan, frameMax, soundPeak, soundRead, warningReport, TIMEOUT_MS, failCode, failParams, failText, withQuiet, BLACK, SOURCE_LIT, QUIET_DB };
