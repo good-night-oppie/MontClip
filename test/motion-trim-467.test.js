@@ -85,3 +85,14 @@ test('a roll edit keeps the graphic on the material, not on the clip start (#467
   a.equal(+(right.in + (at - right.start)).toFixed(4), +inBefore.toFixed(4), 'the material at 8 s did not change');
   a.equal(elapsed(right, at), before, 'so the graphic at 8 s did not change either');
 });
+
+test('a slide moves the clip along the timeline, so the origin travels with it (#467)', () => {
+  const { doc, E } = setup([clip("c", 10, 5)]);
+  const c = doc.clips[0];
+  const before = elapsed(c, 12);                       // 2 s into the clip
+  const d = E.slideClip(c, 2);                         // the clip slides 2 s later, same material
+  a.ok(d !== 0, 'the slide is applied: ' + d);
+  a.equal(+c.start.toFixed(4), 12, 'the clip now starts at 12 s');
+  a.equal(+c.in.toFixed(4), 0, 'and still shows the same material');
+  a.equal(elapsed(c, 14), before, 'two seconds into the clip is still the same frame of the graphic');
+});
