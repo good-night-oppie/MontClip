@@ -772,6 +772,7 @@ async function blankCheck(sess, file, loud, soundless = false) {
     if (process.env.MONTCLIP_EXPORT_CHECK_LOG) console.log("[export-check] " + JSON.stringify(r));
     sess.quiet = r.quiet;   // pieces silent in their files too: a warning in the report (ExportCheck.withQuiet)
     sess.unchecked = r.unchecked;   // pieces whose file took too long to read: the file is kept, with a warning
+    sess.uncheckedPicture = !!r.uncheckedPicture;   // part of the picture could not be read (#463): not a pass, file kept
     return r.ok ? null : { code: ExportCheck.failCode(r), params: ExportCheck.failParams(r), error: ExportCheck.failText(r), check: r };
   } catch { return null; }   // a check that cannot run never fails an export
 }
@@ -3515,7 +3516,7 @@ async function handleRequest(req, res) {
           }
           if (sess.preview) registerPreviewFile(o.outPath, savedPart);   // #325: ours from now on; keep the newest 20
           if (blank) return { file, ok: false, src: exportSrc(sess, file), error: blank.error, code: blank.code, ...(report ? { report } : {}) };
-          return { file, ok: true, src: exportSrc(sess, file), ...(report ? { report: o.spec.audio.codec === "none" ? report : ExportCheck.withQuiet(report, sess.quiet, sess.unchecked) } : {}),
+          return { file, ok: true, src: exportSrc(sess, file), ...(report ? { report: o.spec.audio.codec === "none" ? report : ExportCheck.withQuiet(report, sess.quiet, sess.unchecked, sess.uncheckedPicture) } : {}),
             ...(o.loudnorm ? { mixLoudness: o.loudnorm.input_i } : {}) };
         }));
         cleanupExport(id);
@@ -3538,7 +3539,7 @@ async function handleRequest(req, res) {
       else if (sess.preview) registerPreviewFile(out, savedPart);   // #325: ours from now on; keep the newest 20
       if (blank) throw Object.assign(new Error(`${path.basename(out)}: ${blank.error}`), { code: blank.code, params: blank.params });
       // a profile export has no delivery report: its warnings (a silent piece, one not checked in time) come on their own
-      const warned = ExportCheck.warningReport(sess.quiet, sess.unchecked);
+      const warned = ExportCheck.warningReport(sess.quiet, sess.unchecked, sess.uncheckedPicture);
       sendJSON(res, 200, { ok: true, src: exportSrc(sess, path.basename(out)), ...(warned ? { report: warned } : {}) });
     } catch (e) { cleanupExport(id); sendJSON(res, 500, { error: String(e), ...(e && e.code ? { code: e.code } : {}), ...(e && e.params ? { params: e.params } : {}) }); }
     return;
