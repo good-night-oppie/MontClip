@@ -36,7 +36,7 @@ test('the two new sentences (JJ 定稿, #238): number and time for a piece with 
   a.equal(V.t('zh-CN', 'own.export-clip-unchecked-track', v), '时间线 1:12:04 处的声音在成片里是无声的，软件没能确认原片是不是也没有。成片已经导出，请先自己听一下这一段，再决定要不要发。');
   a.equal(V.t('en', 'own.export-clip-unchecked', v), "Clip 3 (at 1:12:04 on the timeline) has no sound in the export, and we couldn't confirm whether the original has sound there. The export was made; please listen to this part yourself before you share it.");
   a.equal(V.t('en', 'own.export-clip-unchecked-track', v), "The sound at 1:12:04 on the timeline is silent in the export, and we couldn't confirm whether the original has sound there. The export was made; please listen to this part yourself before you share it.");
-  a.match(read('ui-preferences.js'), /JJ 的最终牉 \(2026-11-08, #238 issuecomment-6716851239\)[\s\S]{0,400}"export-clip-unchecked":/, 'marked as final');
+  a.match(read('ui-preferences.js'), /JJ 定稿 \(2026-11-08, #238 issuecomment-6716851239\)[\s\S]{0,400}"export-clip-unchecked":/, 'marked as final');
   a.doesNotMatch(read('ui-preferences.js'), /DRAFT for JJ[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*"(?:own\.)?export-clip-unchecked/, 'no longer a draft');
   // registered like the other texts with a code: errorText says it; no number → the -track sentence
   a.ok(V.ERROR_CODES.includes('EXPORT_CLIP_UNCHECKED'));
