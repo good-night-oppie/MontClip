@@ -224,17 +224,18 @@ test("splitClipAt: the right half keeps the graphic's origin, and elapsed does n
   assert.equal(ed.motionOrigin(again), 2);
 });
 
-test("trimToRange: a head trim moves start but not the graphic's origin", () => {
+test("trimToRange: a head trim keeps the graphic's elapsed time, and repeated trims do not drift", () => {
   const E = require("../edit-ops.js");
+  const origin = (c) => (c.props && c.props.motionStart != null ? c.props.motionStart : c.start);
   let doc = motionDoc(), ed = E.forDoc(doc), k = doc.clips[0];
+  const before = 3.5 - origin(k);                 // 1.5 s into the graphic
   ed.trimToRange(3, null);
   assert.equal(k.start, 3, "the head is cut at 3");
-  assert.equal(k.props.motionStart, 2, "the graphic still counts from 2");
-
-  doc = motionDoc(); ed = E.forDoc(doc); k = doc.clips[0];
-  ed.trimToRange(3, 4);
-  assert.equal(k.props.motionStart, 2, "the head was cut, so the origin is recorded once");
-  assert.equal(ed.motionOrigin(k), 2);
+  assert.equal(k.props.motionStart, 2, "the field still points at the original first frame");
+  assert.equal(3.5 - origin(k), before, "behaviour: the same source time code is still the same moment in the graphic");
+  ed.trimToRange(4, null);                        // trim again, the head moves to 4
+  assert.equal(k.props.motionStart, 2, "idempotent: a second trim does not re-stamp the origin");
+  assert.equal(4.5 - origin(k), 2.5, "and elapsed keeps counting from the original frame, not the new head");
 });
 
 test("a clip without a motion graphic never grows a motionStart key", () => {
