@@ -306,12 +306,30 @@
     /* ── Split ── */
     /* Cut a clip at timeline time t (must fall strictly inside the clip). Leaves
        the left piece as `c` and appends the right piece. */
+    /* A motion graphic counts its life from the clip's first frame. Every head trim and every split moves `start`,
+       which would otherwise restart the graphic; the original first frame travels in props.motionStart instead.
+       These two are the only places that rule lives, so a new trim path cannot forget it in its own way. */
+    function markMotionOrigin(c) {
+      if (c.props && c.props.motionSpec && c.props.motionStart == null) c.props.motionStart = c.start;
+      return c;
+    }
+    /* QQ on #452 (issuecomment-7503764947): the graphic's progress belongs to the material, not the timeline. A cut
+       keeps the progress (markMotionOrigin); a move carries the origin with the clip, so the same moment of the clip
+       shows the same moment of the graphic where it lands - no replay, no jump, no expiring early. */
+    function shiftMotionOrigin(c, delta) {
+      if (!c || !c.props || !c.props.motionSpec || !delta) return;   // call it before c.start changes, or the origin it reads is the new one
+      c.props.motionStart = +(motionOrigin(c) + delta).toFixed(4);
+    }
+    function motionOrigin(c) {
+      return c.props && c.props.motionStart != null ? c.props.motionStart : c.start;
+    }
     function splitClipAt(c, t) {
       if (!(t > c.start + MIN_DUR && t < clipEnd(c) - MIN_DUR)) return null;
       const cut = t - c.start;
       const right = {
         ...c, id: "c_" + uid(), props: { ...c.props },
         start: t, in: +(timeAt(c, t)).toFixed(4), duration: clipEnd(c) - t,
+        ...(c.props && c.props.motionSpec ? { props: { ...c.props, motionStart: motionOrigin(c) } } : {}),   // the right half keeps the graphic's origin
         keyframes: shiftKF(c.keyframes, cut, clipEnd(c) - t),
         transitionIn: undefined,
         linkedId: undefined,
@@ -397,6 +415,7 @@
         if (t1 - t0 < MIN_DUR) { doomed.add(c.id); continue; }
         const dIn = t0 - start;
         if (dIn > 1e-6) {
+          markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
           c.start = t0;
           if (hasSourceTime(c)) c.in += dIn * clipSpeed(c);
           else c.in = 0;
@@ -538,7 +557,7 @@
       // Sync lock: linked partners ride along even on untargeted tracks.
       const movers = withoutLocked(withLinked(P().clips.filter((c) => isEditTarget(c.track) && c.start >= R - GAP_EPS)));
       if (!movers.length) return "Nothing to close at playhead";
-      for (const c of movers) c.start = Math.max(0, c.start - G);
+      for (const c of movers) { const was = c.start, to = Math.max(0, c.start - G); shiftMotionOrigin(c, to - was); c.start = to; }
       return G;
     }
     /* Aligned gaps on targeted tracks inside [t0, t1] — same notion as closeGapAt. */
@@ -761,7 +780,7 @@
       // Sync lock: linked partners ride along even on untargeted tracks; locked
       // groups stay put.
       const movers = withoutLocked(withLinked(project.clips.filter((c) => onTrack(c) && c.start >= at - eps)));
-      for (const c of movers) c.start = +(c.start + duration).toFixed(4);
+      for (const c of movers) { const was = c.start, to = +(c.start + duration).toFixed(4); shiftMotionOrigin(c, to - was); c.start = to; }
       return { clip: placeSourceWindowClips(m, inn, duration, at, stems), at };
     }
     /** Premiere-style Overwrite: place media at `at`, punching the destination
@@ -1004,7 +1023,7 @@
         const gap = t1 - t0;
         const movers = withoutLocked(withLinked(P().clips.filter((c) =>
           isEditTarget(c.track) && c.start >= t1 - 1e-6)));
-        for (const c of movers) c.start = Math.max(0, +(c.start - gap).toFixed(4));
+        for (const c of movers) { const was = c.start, to = Math.max(0, +(c.start - gap).toFixed(4)); shiftMotionOrigin(c, to - was); c.start = to; }
       }
       return null;
     }
@@ -1215,7 +1234,7 @@
     return {
       isTrackLocked, isEditTarget, isClipLocked, isGroupLocked, withoutLocked, editTargetTracks,
       withLinked, relinkClips, duplicateToOverlay,
-      splitClipAt, relinkSplitRights, splitAt, splitAtTimes, trimToRange,
+      splitClipAt, relinkSplitRights, splitAt, splitAtTimes, trimToRange, markMotionOrigin, motionOrigin, shiftMotionOrigin,
       removeClips, rippleDelete,
       gapAt, closeGapAt, listAlignedGaps,
       sourceEditTracks, sourceReplacePunchTracks, placeSourceWindowClips, punchTrackRange, insertAt, overwriteAt,
