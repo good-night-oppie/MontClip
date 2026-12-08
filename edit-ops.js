@@ -1005,7 +1005,7 @@
       if (Math.abs(d) < 1e-9) return 0;
       if (prev) trimGroupTail(prev, prev.duration + d);
       if (next) trimGroupHead(next, d, true);
-      for (const x of withLinked([c])) { markMotionOrigin(x); x.start = +(x.start + d).toFixed(4); }
+      for (const x of withLinked([c])) { shiftMotionOrigin(x, d); x.start = +(x.start + d).toFixed(4); }
       return d;
     }
     /** Lift removes t0→t1 on the targeted tracks and leaves the gap; extract
