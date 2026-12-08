@@ -21718,8 +21718,20 @@ function exportCheckPlan(t0, t1) {
   const dur = t1 - t0, video = [], audio = [];
   if (!(dur > 0)) return { video, audio };
   const round = (v) => Math.round(v * 1000) / 1000;
-  for (let i = 0; i < 8; i++) {
-    const t = ((i + 0.5) / 8) * dur, at = t0 + t;
+  /* Where the check looks (PG on #394, QQ on #463): the first frame, the last frame, and half a second either side of
+     every cut - a black stretch that starts at a cut is only visible if the check looks across it. Eight midpoints alone
+     never see a cut that falls between two of them. A piece shorter than 1 s has no room for the pair, so it gets its two
+     ends; the ends are always there. */
+  const times = new Set([0, round(dur)]);
+  if (dur >= 1) {
+    for (const c of mediaClips()) {
+      for (const edge of [c.start, clipEnd(c)]) {
+        for (const t of [edge - t0 - 0.5, edge - t0 + 0.5]) if (t > 0 && t < dur) times.add(round(t));
+      }
+    }
+  }
+  for (const t of [...times].sort((x, y) => x - y)) {
+    const at = t0 + t;
     for (const c of mediaClips()) {
       if (c.kind !== "video" || !clipRenders(c) || !activeAt(c, at)) continue;
       const m = getMedia(c.mediaId);
@@ -21874,9 +21886,11 @@ function exportSilentSegments(results) {
   for (const r of results) {
     if (!r || r.failed || !r.heard || !r.buf) continue;
     const k = r.n != null ? "n" + r.n : "c" + r.c.id;
+    /* #463 (QQ): -60 is the line, and exactly -60 must mean the same thing here and in the server's check. The rule is
+       "audible only above -60 dBFS", so a piece at exactly -60 is quiet; export-check.js says the same with > QUIET_DB. */
     const rms = exportClipRms(r.buf, r.m0 - r.at, r.m1 - r.m0), s = seg.get(k);
-    if (!s) seg.set(k, { quiet: rms < EXPORT_QUIET_DB, r });
-    else s.quiet &&= rms < EXPORT_QUIET_DB;
+    if (!s) seg.set(k, { quiet: rms <= EXPORT_QUIET_DB, r });
+    else s.quiet &&= rms <= EXPORT_QUIET_DB;
   }
   const round = (v) => Math.round(v * 1000) / 1000;
   return [...seg.values()].filter((s) => s.quiet).map(({ r }) => r).sort((x, y) => x.t - y.t)
