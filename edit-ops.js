@@ -702,6 +702,7 @@
             } else if (end - t1 >= MIN_DUR) {
               // Head is the stub → keep the tail, start it at t1.
               const oldStart = c.start;
+              markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
               c.in = +(timeAt(c, t1)).toFixed(4);
               c.duration = +(end - t1).toFixed(4);
               c.start = +t1.toFixed(4);
@@ -739,6 +740,7 @@
         // Tail overhang: starts inside the window → trim In to t1
         if (c.start < t1 - eps && end > t1 + eps) {
           const oldStart = c.start;
+          markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
           c.in = +(timeAt(c, t1)).toFixed(4);
           c.duration = +(end - t1).toFixed(4);
           c.start = +t1.toFixed(4);
@@ -1003,7 +1005,7 @@
       if (Math.abs(d) < 1e-9) return 0;
       if (prev) trimGroupTail(prev, prev.duration + d);
       if (next) trimGroupHead(next, d, true);
-      for (const x of withLinked([c])) x.start = +(x.start + d).toFixed(4);
+      for (const x of withLinked([c])) { markMotionOrigin(x); x.start = +(x.start + d).toFixed(4); }
       return d;
     }
     /** Lift removes t0→t1 on the targeted tracks and leaves the gap; extract
