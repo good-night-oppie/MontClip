@@ -51,7 +51,7 @@
 
 ## C. MontClip 的证据
 
-依据是 `good-night-oppie/MontClip` 的 `origin/main` @ `b7de39a225a7`（2026-12-08 05:00 北京时间，和 GitHub 上一致；在 `d1e331b0` 基础上合入 #455，此前在 `4192d566` 基础上合入 #339-#450）以及 `good-night-oppie/MontClip-Cindy` 的 `origin/main` @ `bbdce446`（#119 之外的最近合入；`engine-lock.json`（blob `b56861b2`）已随 #120 指向 MontClip `commit 22061e56`，包含 #455 与 #451）。读法是只读的 `gh api` 文件与补丁读取（`contents` / `compare`）加只读的独立克隆 `git fetch`；没有运行仓库脚本，也没装任何依赖。
+依据是 `good-night-oppie/MontClip` 的 `origin/main` @ `1e70cddd1f6d`（2026-12-09 05:00 北京时间，和 GitHub 上一致；在 `b7de39a2` 基础上合入 #451、#467 与上轮同步 #456，此前在 `d1e331b0` 基础上合入 #455，在 `4192d566` 基础上合入 #339-#450）以及 `good-night-oppie/MontClip-Cindy` 的 `origin/main` @ `6ad8f226122a`（含 #120 与 #119；`engine-lock.json`（blob `b56861b2`）已随 #120 指向 MontClip `commit 22061e56`，包含 #455 与 #451，不含 #467）。读法是只读的 `gh api` 文件与补丁读取（`contents` / `compare`）加只读的独立克隆 `git fetch`；没有运行仓库脚本，也没装任何依赖。
 
 **插件说明**：任务里写的 `plugins/montclip-cindy` 在 main 上**不存在**。插件在单独的仓库 `good-night-oppie/MontClip-Cindy` 里（`origin/main` @ `8af4d0cdb918`，2026-11-11 复查）：
 - 工具定义在 `ghost.json`：插件自己的 `montclip_status`（直接调）、`list_tools`、`call_tool`、`montclip_undo`、`montclip_redo`、`montclip_seek`、插件自己的 `montclip_export`（直接调）、`montclip_install_ffmpeg`、`montclip_open_task_view`。
@@ -77,6 +77,7 @@
 | `montclip_review` | 428 | `montclip_track` | 478 |
 | `montclip_lyrics` | 518 | `montclip_danmaku` | 506 |
 | `montclip_lyrics_apply` | 534 | `montclip_proxy` | 374 |
+| `montclip_export_interchange` | 546 | | |
 
 - 多音轨选择（#177，合并提交 `982b1312`）：`mcp-tools.js` 第 206–216 行是 `montclip_audio_track` 的原文参数与约束；`mcp-server.js` 的 `audioTrackTool` 实现列表、`listen` 每轨 6 秒、0 起编号、一次撤销和重跑分析，`audioWindow` 原来让导出固定读 track 0，#397 之后分析、波形、导出混音和导出窗口都读同一条 `audioTrack`。`media-lib.js` 的 `audioTrackOf` 默认 0；`app.js` 第 3414、3518–3600 行是右键〔选音轨…〕、逐条〔试听〕和换轨，`ui-preferences.js` 第 428–448 行是「主播的声音在哪条轨」「第 {n} 轨」「试听」等界面原文。多音轨 MP4 保留全部轨道；技能里只写主播确认后才换轨。
 - 找歌没达标的说法（0.12 / 0.38，门槛 0.6）出自 `mcp-tools.js` 里 `montclip_songs` 的描述，以及 `auto-slices.js` 的 `SONG_GATE` / `SONG_MEASURED`。
@@ -318,4 +319,17 @@
   - `server/asr-local.js`（行号以 `b7de39a2` 为准）：`VAD` 在第 77 行；`speechWords` 在第 113 行；对 `needsWholeFallback` 的调用在第 124 行；`createAsr` 在第 134 行——二者仅在命中时重听整段；中段自然停顿闭合裁静音在第 251 行（`!flushed && audio.length < VAD.maxSpeechDuration * RATE`，裁去 `VAD.minSilenceDuration`（`0.5` 秒）尾段，文件末尾 `vad.flush()` 不裁尾）；在无新增 gap 条件下取 `wordChars(whole.words) > wordChars(merged.words)` 一侧（保留 `#441` 硬切缝单侧字兜底）。
   - `CLAUDE.md` 第 905–916 行、`docs/docs/transcripts/index.html` 第 53 行、`CHANGELOG.md` 第 10 行：如实记录已知边界「带伴奏的长歌唱段分片后仍可能漏个别字」。
 - **未收进 SKILL 正文的增量及原因**：`test/asr-split.test.js`、`test/asr-split-local.test.js` 为纯确定性单测；MontClip-Cindy `main` 已随 #120 把 `engine-lock.json`（blob `b56861b2`）指向 MontClip `commit 22061e56`（含 #455 与 #451），本 SKILL 不因锁变化改写正文。
-- **仍开放 PR（`gh pr list` 核对；**本节为历史快照，截点 `2026-12-08T05:00Z`**）**：当时列表里仍列着 #451（NLE 互换导出；**实际已于 `04:10:14Z` 合入**）、#452、#456（本 PR）；MontClip-Cindy 开着 #119。**当前状态以上方 `06:20Z` 截点为准。**
+- **仍开放 PR（`gh pr list` 核对；**本节为历史快照，截点 `2026-12-08T05:00Z`**）**：当时列表里仍列着 #451（NLE 互换导出；**实际已于 `04:10:14Z` 合入**）、#452、#456（本 PR）；MontClip-Cindy 开着 #119。**当前状态以下方 `2026-12-08T21:00Z` 截点为准。**
+
+**本轮（2026-12-09 05:00 北京时间，即 2026-12-08T21:00Z）新增证据（MontClip main `1e70cddd`，MontClip-Cindy main `6ad8f226`）**：
+- **标准 NLE 时间线交换文件导出（PR #451，合并提交 `22061e56`，对应 #402；补齐界面、REST 与参数细节）**：
+  - `nle-export.js` 与 `server/paths.js`（`resolveSafeExportTarget` / `writeSafeExportFiles`）：纯本地生成 `.otio`（OpenTimelineIO JSON，`RationalTime.1`）、`.fcpxml` 1.10、CMX 3600 `.edl`（支持 `29.97` / `59.94` 的 `dropFrame:true`）、剪后截断 `.srt` + `.time-map.json`（`schema:"montclip.time-map"`, `version:1`, `ticksPerSecond:120000`），仅使用相对路径（`media/…`），经 `fs.realpath` 限在 `exports/` 内，默认拒绝覆盖已存在文件（`EXPORT_EXISTS`），`format:"all"` 在 `.tmp` 暂存后顺序发布，半途出错保留已写目标与 `.bak-*` 并报 `EXPORT_ROLLBACK_INCOMPLETE`。
+  - `server/mcp-tools.js` 第 546–592 行、`server/mcp-server.js` 第 1491–1560 / 2022 / 2736 行、`server/server.js` 第 3314–3386 行、`capabilities.js` 第 68 行、`manifest.json` 第 58 行、`CLAUDE.md` 第 75–79、2680、3225–3238 行：定义并暴露 `montclip_export_interchange` 与 `POST /api/export/interchange`（参数 `format` / `filename` / `sequenceId` / `range` / `keepRanges` / `dropFrame` / `overwrite`）。
+  - `index.html` 第 463–485 行、`app/app.js` 第 23439–23490 行、`ui-preferences.js` 第 726–740 行：导出弹窗折叠区〔导出时间线交换文件〕（`#dlvInterchangeSec`）、格式选择、纯文件名输入、「替换同名已存在文件」勾选框与〔导出交换文件〕按钮。
+- **声明式动效图形渲染与裁剪原点保持（PR #467，合并提交 `6e42caee`，对应 #400，重放并取代已关闭的 #452）**：
+  - `motion-schema.js`（`SCHEMA = "montclip.motion"` 第 22 行、`VERSION = 1` 第 23 行、`EASINGS` 第 28 行、`COMPONENTS` 第 53–130 行内置 `blocks` 与 `lowerThird`、`validate` 第 138 行、`drawLayer` 第 223 行、`draw` 第 236 行）：纯数据 JSON 规格，无 `eval`，整数 `120000 ticks/s` 确定性绘制，校验拒绝不抛错也不半画。
+  - `edit-ops.js` 第 312–340 行（`markMotionOrigin` / `shiftMotionOrigin` / `motionOrigin`）及修剪/切分/波纹移动调用点、`comp.js` 第 111 行、`app/app.js` 第 5973 / 6458 / 7646 / 7658–7660 / 7883–7893 / 7909 / 9102–9107 / 16820–16834 / 16865–16868 / 16978 / 16986 / 17059 行、`index.html` 第 828 行：通过 `clip.props.motionSpec` 与 `props.motionStart` 挂载，`drawMotionSpec` 在预览与导出同一画布的 `drawClipPicture` 中绘制（含动态模糊采样；蒙版轨 `asMatte` 不绘制），片头修剪与切分保持原点、移动与嵌套复合片段随片段平移。当前无界面创建入口。
+- **Cindy 插件工具转发与锁状态核对（MontClip-Cindy `main` `6ad8f226`）**：
+  - `#120`（合并提交 `bbdce446`）将 `engine` 与 `engine-lock.json` 推至 `22061e56`（含 `#451` 与 `#455`，不含 `#467`）；`build.cjs` 第 56–61 行自动打包根目录 `.js` 文件；`main.js` 第 5–20 行与第 831–875 行按引擎 `mcp-tools.js` 动态生成 `list_tools`（未归类工具落入 `other`）并通过 `call_tool` 转发。`#119`（合并提交 `6ad8f226`）为上轮 skill 同步。
+- **未收进 SKILL 正文的增量及原因**：`test/nle-export-402.test.js`、`test/motion-comp-virtual.test.js`、`test/motion-move-452.test.js`、`test/motion-origin-calls.test.js`、`test/motion-schema.test.js`、`test/motion-trim-467.test.js`、`test/capabilities.test.js`、`test/static-roots.test.js` 为纯测试；`docs/demo/*` 与 `docs/docs/*`、`CHANGELOG.md` 为 demo 镜像、站点文档与变更日志；MontClip `#456` 与 MontClip-Cindy `#119` 为上轮同步 PR。
+- **仍开放 PR（`gh pr list` 核对，截点 `2026-12-08T21:00Z`）**：MontClip 开着 **#469**（无头高光候选 REST/MCP 入口）、**#463**（导出成片自检抽样上限与中性文案），均不改 `skills/`；MontClip-Cindy 开着 **#121**（`deja/engine-bump-6e42caee`，升锁到 `#467`，不改 `skills/`）与 **#123**（`deja/362-mirror-skills`，镜像 `MontClip@1e70cddd` 至 Cindy `skills/montclip-clip/`）。
