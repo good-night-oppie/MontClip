@@ -28,6 +28,16 @@ test('the motion-origin helpers are EDIT instance methods, and the page calls th
   a.ok(/EDIT\.markMotionOrigin\(/.test(app), 'it calls markMotionOrigin on EDIT');
 });
 
+test('every EDIT.X the page calls is a method of a real instance (#467)', () => {
+  /* The bug was a call shape, not a name: the page asked the module for something only the instance has. This
+     checks the other shape the same way - if the page writes EDIT.foo( and a real instance has no foo, the page
+     would throw the moment that line runs. */
+  const used = [...new Set([...app.matchAll(/\bEDIT\.([A-Za-z_$][\w$]*)\s*\(/g)].map((m) => m[1]))];
+  a.ok(used.length >= 10, 'the page calls EDIT methods: ' + used.length);
+  const missing = used.filter((n) => typeof instance[n] !== 'function');
+  a.deepEqual(missing, [], 'every EDIT.X the page calls exists on a real instance: ' + missing.join(', '));
+});
+
 test('the two paths Deja named can run the helper on a real clip (#467)', () => {
   const doc = { clips: [{ id: 'c', kind: 'video', track: 'V1', start: 10, in: 0, duration: 5, props: { motionSpec: { blocks: [] } } }], tracks: [{ id: 'V1', kind: 'video' }], settings: {} };
   const E = Edit.forDoc(doc);
