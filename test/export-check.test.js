@@ -89,7 +89,7 @@ test('a piece whose file takes too long to read is not "unreadable": the file is
   // count as "silent in its file too" and let the export pass.
   const guessed = path.join(dir, 'guessed.mp4');
   fs.writeFileSync(guessed, Buffer.concat([Buffer.from('['), Buffer.alloc(64 * 1024)]));   // read as lrc, low score
-  a.deepEqual(await C.soundRead(FF.path('ffmpeg'), guessed, 1, 2), { db: null, timedOut: false }, 'a low-score guess is not a container without sound');
+  a.deepEqual(await C.soundRead(FF.path('ffmpeg'), guessed, 1, 2), { db: null, timedOut: false, noStats: false }, 'a low-score guess is not a container without sound');
 });
 
 /** One profile export through the real routes (/api/export/begin with a profile, no delivery), its plan naming one silent
