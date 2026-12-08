@@ -37,7 +37,10 @@ const SOURCE_LIT = 60;
 const QUIET_DB = -60;      // dBFS RMS (astats "RMS level dB"), the same number as app.js's EXPORT_QUIET_DB
 const PARALLEL = 4;
 const TIMEOUT_MS = 10000;  // one ffmpeg read of one piece; PG #394: past this it is unchecked, never a pass
-const MAX_POINTS = 64;
+/* QQ on #463: 64 points used to be a silent cut, and a long timeline lost its tail - the very cut points PG asked to
+   sample. The cap is now a guard against a runaway plan, not a sampler: everything the page sends is measured, in
+   batches, and a run that cannot measure them all says 未检 instead of reporting a pass. */
+const MAX_POINTS = 4096;
 
 /** → {ok, stdout, stderr, timedOut}: timedOut when ffmpeg was stopped for running past timeoutMs (Node kills it then). */
 function run(ffmpeg, args, encoding, timeoutMs = TIMEOUT_MS) {
@@ -50,8 +53,8 @@ function run(ffmpeg, args, encoding, timeoutMs = TIMEOUT_MS) {
 /** The frame at t as 64×36 grey: mean luma, and the share of pixels off black. PG's two tests on #394: the mean says
  *  how dark the frame is, the share says whether "dark" is the whole frame or a big black area with a lit corner.
  *  null when no frame could be read. */
-async function frameStats(ffmpeg, file, t) {
-  const r = await run(ffmpeg, ["-hide_banner", "-nostdin", "-v", "error", "-ss", String(Math.max(0, t)), "-i", file,
+async function frameStats(ffmpeg, file, t, runner = run) {
+  const r = await runner(ffmpeg, ["-hide_banner", "-nostdin", "-v", "error", "-ss", String(Math.max(0, t)), "-i", file,
     "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=64:36,format=gray", "-f", "rawvideo", "-"], "buffer");
   if (!r.ok || !r.stdout || r.stdout.length < 64 * 36) return null;
   let sum = 0, lit = 0;
@@ -168,7 +171,12 @@ async function check(o) {
   let picture = false, sound = false, uncheckedPicture = false;
   const times = [...new Set(plan.video.map((p) => p.t))];
   if (times.length) {
-    const outs = await pool(times, (t) => frameStats(o.ffmpeg, o.file, t));
+    const deadline = t0 + Math.max(2000, (o.timeoutMs || TIMEOUT_MS) * 2);   // batches, but the whole picture read is bounded
+    const outs = [];
+    for (let i = 0; i < times.length; i += 16) {
+      if (Date.now() > deadline) { outs.push(...new Array(times.length - outs.length).fill(null)); break; }
+      outs.push(...await pool(times.slice(i, i + 16), (t) => frameStats(o.ffmpeg, o.file, t, o.run || run)));
+    }
     /* #463 review: a frame the reader could not get is not evidence that the picture is fine. A sample past the last
        frame (a range export that asks for its own end) used to come back null and quietly turned "black" into "not
        black". An unreadable sample is now 未检: the file is kept, but the report does not pass. */
