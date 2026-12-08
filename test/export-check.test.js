@@ -43,7 +43,7 @@ test('the two new sentences (JJ 定稿, #238): number and time for a piece with 
   a.equal(V.errorText('zh-CN', { code: 'EXPORT_CLIP_UNCHECKED', params: { n: '2', time: '0:10' } }).text, '第 2 段（时间线 0:10 处）在成片里没有声音，软件没能确认原片是不是也没有。成片已经导出，请先自己听一下这一段，再决定要不要发。');
   a.equal(V.errorText('zh-CN', { code: 'EXPORT_CLIP_UNCHECKED', params: { time: '0:10' } }).text, '时间线 0:10 处的声音在成片里是无声的，软件没能确认原片是不是也没有。成片已经导出，请先自己听一下这一段，再决定要不要发。');
   for (const k of ['own.export-clip-unchecked', 'own.export-clip-unchecked-track'])
-    for (const l of ['zh-CN', 'en']) a.doesNotMatch(V.t(l, k, v), /解码|buffer|decode|超晀|timeout|\\{n\\}|\\{time\\}/i, `${l} ${k}`);
+    for (const l of ['zh-CN', 'en']) a.doesNotMatch(V.t(l, k, v), /解码|buffer|decode|超时|timeout|\{n\}|\{time\}/i, `${l} ${k}`);
 });
 
 test('a piece whose file takes too long to read is not "unreadable": the file is kept, with a warning to listen to it', { skip: noFf }, async (t) => {
