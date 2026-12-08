@@ -750,3 +750,178 @@ test("6. EDL single-frame-length invariant & comment ellipsis cap (Rea review #4
   assert.equal(clipCommentVal.length, 200);
   assert.equal(clipCommentVal.endsWith("..."), true);
 });
+
+test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (QQ review #451)", (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mc-nle402-tx-"));
+  const exportsDir = path.join(dataDir, "exports");
+  fs.mkdirSync(exportsDir, { recursive: true });
+  t.after(() => {
+    try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+  });
+
+  const doc = {
+    name: "TxBatch",
+    fps: 24,
+    media: [{ id: "m1", name: "clip.mp4", src: "/media/clip.mp4", duration: 30 }],
+    tracks: [{ id: "V1", kind: "video" }],
+    clips: [{ id: "c1", track: "V1", kind: "video", mediaId: "m1", name: "Shot1", start: 0, in: 1, duration: 4 }],
+    captions: { tracks: [{ id: "cap1", cues: [{ start: 0.5, end: 2.0, text: "Hello" }] }] },
+  };
+  const batch = NleExport.serializeInterchange(doc, { format: "all", filename: "tx_cut" });
+  assert.equal(batch.files.length, 5);
+
+  // 7a. All 5 old outputs exist: fail 2nd commit rename (tmp -> target) AFTER 1st target was replaced
+  const oldSnapshot = new Map();
+  for (const f of batch.files) {
+    const oldBuf = Buffer.from(`OLD_BYTES::${f.filename}::\x00\xff\n`, "utf8");
+    oldSnapshot.set(f.filename, oldBuf);
+    fs.writeFileSync(path.join(exportsDir, f.filename), oldBuf);
+  }
+
+  const origRename = fs.renameSync;
+  let commitRenames = 0;
+  let sawFirstReplacedOnDisk = false;
+  fs.renameSync = function patchedRename(src, dest) {
+    if (String(src).endsWith(".tmp")) {
+      commitRenames++;
+      if (commitRenames === 2) {
+        const firstOnDisk = fs.readFileSync(path.join(exportsDir, batch.files[0].filename), "utf8");
+        sawFirstReplacedOnDisk = firstOnDisk === batch.files[0].content;
+        const err = new Error("EBUSY: target locked during 2nd commit");
+        err.code = "EBUSY";
+        throw err;
+      }
+    }
+    return origRename.call(this, src, dest);
+  };
+  try {
+    assert.throws(
+      () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true }),
+      (err) => err && err.code === "EBUSY"
+    );
+  } finally {
+    fs.renameSync = origRename;
+  }
+  assert.equal(sawFirstReplacedOnDisk, true, "1st target really had been replaced before 2nd commit failed");
+  assert.deepEqual(
+    fs.readdirSync(exportsDir).sort(),
+    batch.files.map((f) => f.filename).sort(),
+    "zero .tmp / .bak residue and exact original file set after 2nd commit rollback"
+  );
+  for (const [name, expectedBuf] of oldSnapshot.entries()) {
+    const actualBuf = fs.readFileSync(path.join(exportsDir, name));
+    assert.equal(Buffer.compare(actualBuf, expectedBuf), 0, `${name} preserved byte-for-byte after rollback`);
+  }
+
+  // 7b. Mixed pre-existing + brand-new files with overwrite:true: fail 3rd commit -> old files preserved, new files removed (no half-batch)
+  for (const f of batch.files) fs.rmSync(path.join(exportsDir, f.filename), { force: true });
+  const preExisting = new Map([
+    [batch.files[0].filename, Buffer.from("KEEP_OLD_0", "utf8")],
+    [batch.files[2].filename, Buffer.from("KEEP_OLD_2", "utf8")],
+  ]);
+  for (const [name, buf] of preExisting.entries()) {
+    fs.writeFileSync(path.join(exportsDir, name), buf);
+  }
+  let mixedCommits = 0;
+  fs.renameSync = function patchedMixedRename(src, dest) {
+    if (String(src).endsWith(".tmp")) {
+      mixedCommits++;
+      if (mixedCommits === 3) {
+        const err = new Error("EACCES: 3rd commit denied");
+        err.code = "EACCES";
+        throw err;
+      }
+    }
+    return origRename.call(this, src, dest);
+  };
+  try {
+    assert.throws(
+      () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true }),
+      (err) => err && err.code === "EACCES"
+    );
+  } finally {
+    fs.renameSync = origRename;
+  }
+  assert.deepEqual(
+    fs.readdirSync(exportsDir).sort(),
+    [...preExisting.keys()].sort(),
+    "brand-new 2nd file removed (no half-batch output) and zero .tmp/.bak residue"
+  );
+  for (const [name, expectedBuf] of preExisting.entries()) {
+    assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, name)), expectedBuf), 0);
+  }
+
+  // 7c. Backup-stage failure (2nd existing file locked when moving target -> .bak): 1st file restored byte-for-byte
+  let backupMoves = 0;
+  fs.renameSync = function patchedBackupRename(src, dest) {
+    if (String(dest).endsWith(".bak")) {
+      backupMoves++;
+      if (backupMoves === 2) {
+        const err = new Error("EPERM: 2nd existing file open in external app");
+        err.code = "EPERM";
+        throw err;
+      }
+    }
+    return origRename.call(this, src, dest);
+  };
+  try {
+    assert.throws(
+      () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true }),
+      (err) => err && err.code === "EPERM"
+    );
+  } finally {
+    fs.renameSync = origRename;
+  }
+  assert.deepEqual(fs.readdirSync(exportsDir).sort(), [...preExisting.keys()].sort());
+  for (const [name, expectedBuf] of preExisting.entries()) {
+    assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, name)), expectedBuf), 0);
+  }
+
+  // 7d. Temp-file write failure (ENOSPC after partial bytes written to 2nd .tmp): zero .tmp residue & old files untouched
+  const origWriteFileSync = fs.writeFileSync;
+  let tmpWrites = 0;
+  let partialTmpPath = null;
+  fs.writeFileSync = function patchedWriteFileSync(file, data, options) {
+    if (typeof file === "string" && file.endsWith(".tmp")) {
+      tmpWrites++;
+      if (tmpWrites === 2) {
+        partialTmpPath = file;
+        origWriteFileSync.call(this, file, Buffer.from("PARTIAL_TMP_BEFORE_ENOSPC", "utf8"), options);
+        const err = new Error("ENOSPC: no space left on device");
+        err.code = "ENOSPC";
+        throw err;
+      }
+    }
+    return origWriteFileSync.call(this, file, data, options);
+  };
+  try {
+    assert.throws(
+      () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true }),
+      (err) => err && err.code === "ENOSPC"
+    );
+  } finally {
+    fs.writeFileSync = origWriteFileSync;
+  }
+  assert.ok(partialTmpPath, "2nd .tmp write fault executed");
+  assert.equal(fs.existsSync(partialTmpPath), false, "partially-written .tmp removed in finally");
+  assert.deepEqual(
+    fs.readdirSync(exportsDir).sort(),
+    [...preExisting.keys()].sort(),
+    "zero .tmp / .bak residue and zero half-batch files after ENOSPC temp write failure"
+  );
+  for (const [name, expectedBuf] of preExisting.entries()) {
+    assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, name)), expectedBuf), 0);
+  }
+
+  // 7e. Subsequent clean overwrite:true succeeds and leaves only the 5 target files
+  const okReceipts = Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true });
+  assert.equal(okReceipts.length, 5);
+  assert.deepEqual(
+    fs.readdirSync(exportsDir).sort(),
+    batch.files.map((f) => f.filename).sort(),
+    "clean commit removes all .tmp and .bak files"
+  );
+  for (const f of batch.files) {
+    assert.equal(fs.readFileSync(path.join(exportsDir, f.filename), "utf8"), f.content);
+  }
+});
