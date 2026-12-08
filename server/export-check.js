@@ -207,7 +207,7 @@ function cleanPlan(plan) {
 async function check(o) {
   const t0 = Date.now();
   const plan = o.plan || { video: [], audio: [] };
-  let picture = false, sound = false, unread = 0, missedMust = 0, uncheckedPicture = plan.dropped > 0;   // #463: a plan we could not take whole is 未检
+  let picture = false, sound = false, unread = 0, uncheckedPicture = plan.dropped > 0;   // #463: a plan we could not take whole is 未检
   const times = [...new Set(plan.video.map((p) => p.t))];
   if (times.length) {
     /* #463 (Deja): the budget must scale with how many points were asked for. A fixed ceiling that ignores real
@@ -224,13 +224,8 @@ async function check(o) {
        frame (a range export that asks for its own end) used to come back null and quietly turned "black" into "not
        black". An unreadable sample is now 未检: the file is kept, but the report does not pass. */
     const read = outs.filter((v) => v != null);
-    /* #463 (QQ): a must point that did not get read is 未检 - never a pass. The plan keeps every must point; this
-       catches the other half, a read that timed out on one of them. */
-    const mustTimes = new Set(plan.video.filter((p) => p.must).map((p) => p.t));
-    for (let i = 0; i < times.length; i++) if (mustTimes.has(times[i]) && outs[i] == null) missedMust++;
     unread = outs.length - read.length;
     if (unread) uncheckedPicture = true;
-    if (missedMust) uncheckedPicture = true;
     const enough = read.length >= Math.ceil(outs.length / 2) && read.length >= 2;
     if (read.length > 0 && !enough && read.every(isBlackFrame)) uncheckedPicture = true;
     if (read.length && enough && read.every(isBlackFrame)) {
