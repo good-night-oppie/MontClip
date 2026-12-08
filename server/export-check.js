@@ -138,7 +138,9 @@ function cleanPlan(plan) {
   }
   for (const p of (plan && Array.isArray(plan.audio) ? plan.audio : []).slice(0, MAX_POINTS)) {
     const track = p && Number.isInteger(p.audioTrack) && p.audioTrack >= 0 && p.audioTrack < 64 ? p.audioTrack : 0;
-    if (p && typeof p.src === "string" && num(p.at) != null && num(p.dur) > 0) audio.push({ src: p.src, at: num(p.at), dur: Math.min(30, num(p.dur)), audioTrack: track });
+    /* noAudio: the page already knows this file has no sound stream at all (#463 review); an export without sound
+       there is correct, not a lost sound. */
+    if (p && typeof p.src === "string" && num(p.at) != null && num(p.dur) > 0) audio.push({ src: p.src, at: num(p.at), dur: Math.min(30, num(p.dur)), audioTrack: track, noAudio: p.noAudio === true });
   }
   for (const p of (plan && Array.isArray(plan.silent) ? plan.silent : []).slice(0, MAX_POINTS)) {
     // n: the number of a piece with a picture, null for a sound on its own; t: where it starts on the timeline
@@ -158,11 +160,15 @@ function cleanPlan(plan) {
 async function check(o) {
   const t0 = Date.now();
   const plan = o.plan || { video: [], audio: [] };
-  let picture = false, sound = false;
+  let picture = false, sound = false, uncheckedPicture = false;
   const times = [...new Set(plan.video.map((p) => p.t))];
   if (times.length) {
     const outs = await pool(times, (t) => frameStats(o.ffmpeg, o.file, t));
-    if (outs.every(isBlackFrame)) {
+    /* #463 review: a frame the reader could not get is not evidence that the picture is fine. A sample past the last
+       frame (a range export that asks for its own end) used to come back null and quietly turned "black" into "not
+       black". An unreadable sample is now 未检: the file is kept, but the report does not pass. */
+    if (outs.some((v) => v == null)) uncheckedPicture = true;
+    else if (outs.every(isBlackFrame)) {
       const seen = new Map();
       for (const p of plan.video) { const f = o.resolve(p.src); if (f) seen.set(f + "\0" + p.at.toFixed(3), [f, p.at]); }
       const lit = await pool([...seen.values()], ([f, at]) => frameMax(o.ffmpeg, f, at));
@@ -175,12 +181,19 @@ async function check(o) {
     if (silent == null) silent = o.mix ? await soundPeak(o.ffmpeg, o.mix).then((db) => db == null || db < QUIET_DB) : true;
     if (silent) {
       const seen = new Map();
-      for (const p of plan.audio) { const f = o.resolve(p.src); if (f) seen.set(f + "\0" + p.at.toFixed(3) + "\0a" + p.audioTrack, [f, p.at, p.dur, p.audioTrack]); }
-      const reads = await pool([...seen.values()], ([f, at, dur, track]) =>
+      /* noAudio: the page already knows this file has no sound stream at all (#463 review) - an export without sound
+         there is the correct result, not a lost sound, so those entries are read but never counted as a loss. */
+      for (const p of plan.audio) {
+        const f = o.resolve(p.src);
+        if (f) seen.set(f + "\0" + p.at.toFixed(3) + "\0a" + p.audioTrack, [f, p.at, p.dur, p.audioTrack, p.noAudio === true]);
+      }
+      const entries = [...seen.values()];
+      const reads = await pool(entries, ([f, at, dur, track]) =>
         soundRead(o.ffmpeg, f, at, dur, o.timeoutMs, o.run || run, track));
       /* A source that couldn't be read never counts as silent (MC-14), and neither does one with no sound stream at
-         all (#394): the timeline says sound plays there, so a file without a track is a lost sound, not a quiet one. */
-      sound = reads.some((x) => x.noStream || x.db == null || x.db > QUIET_DB);
+         all (#394): the timeline says sound plays there, so a file without a track is a lost sound, not a quiet one.
+         The one exception is an entry the page marked noAudio (#463 review). */
+      sound = reads.some((x, i) => !entries[i][4] && (x.noStream || x.db == null || x.db > QUIET_DB));
     }
   }
   const lost = [], quiet = [], unchecked = [];
@@ -197,7 +210,8 @@ async function check(o) {
     silent.forEach((p, i) => ((reads[i].timedOut || reads[i].noStats) ? unchecked : reads[i].db == null || reads[i].db > QUIET_DB ? lost : quiet)
       .push({ n: p.n, t: p.t }));
   }
-  return { ok: !picture && !sound && !lost.length, picture, sound, lost, quiet, unchecked, ms: Date.now() - t0 };
+  return { ok: !picture && !sound && !lost.length, picture, sound, lost, quiet, unchecked, uncheckedPicture,
+    ms: Date.now() - t0 };
 }
 /** The reason code of a failed check (app.js CODE_TEXT says it in the interface language). */
 function failCode(r) {
@@ -227,15 +241,18 @@ function failText(r) {
 /** A delivery report with a warning for each silent piece (EXPORT_CLIP_SILENT, n) and each piece that could not be
  *  checked in time (EXPORT_CLIP_UNCHECKED, n): the report is then not "passed", however loud the whole export measured.
  *  The page says them in the interface language (app.js exportCheckText). */
-function withQuiet(report, quiet, unchecked) {
+function withQuiet(report, quiet, unchecked, uncheckedPicture = false) {
   const warn = [...(quiet || []).map(({ n, t }) => ({ ok: false, code: "EXPORT_CLIP_SILENT", n, t, text: `${clipsText([{ n, t }])} is silent — check that it is meant to be` })),
     ...(unchecked || []).map(({ n, t }) => ({ ok: false, code: "EXPORT_CLIP_UNCHECKED", n, t,
-      text: `${n != null ? "the sound of " : ""}${clipsText([{ n, t }])} could not be checked in time — the file was kept; listen to it` }))];
+      text: `${n != null ? "the sound of " : ""}${clipsText([{ n, t }])} could not be checked in time — the file was kept; listen to it` })),
+    /* #463 review: part of the picture could not be read, so "not black" was never actually checked. */
+    ...(uncheckedPicture ? [{ ok: false, code: "EXPORT_PICTURE_UNCHECKED",
+      text: "part of the picture could not be read, so this export was not checked all the way — watch it yourself" }] : [])];
   if (!report || !warn.length) return report;
   const checks = [...report.checks, ...warn];
   return { ...report, ok: false, checks, line: checks.map((x) => (x.ok ? "" : "⚠ ") + x.text).join(" · ") };
 }
 /** The warnings of an export with no delivery report (a profile export): withQuiet on an empty report, or null. */
-function warningReport(quiet, unchecked) { const r = withQuiet({ ok: true, checks: [], line: "" }, quiet, unchecked); return r.checks.length ? r : null; }
+function warningReport(quiet, unchecked, uncheckedPicture = false) { const r = withQuiet({ ok: true, checks: [], line: "" }, quiet, unchecked, uncheckedPicture); return r.checks.length ? r : null; }
 
 module.exports = { frameStats, isBlackFrame, BLACK_MEAN, NON_BLACK_MIN, silentFromLoudness, check, cleanPlan, frameMax, soundPeak, soundRead, warningReport, TIMEOUT_MS, failCode, failParams, failText, withQuiet, BLACK, SOURCE_LIT, QUIET_DB };
