@@ -47,3 +47,31 @@ test('exactly -60 dBFS is silent; -59.9 is sound (#463)', async () => {
   const above = await at(-59.9);
   a.deepEqual([above.lost, above.quiet], [[{ n: 2, t: 10 }], []], 'a tenth above the line: sound, so lost');
 });
+
+/* #463 review, finding 1: the page tells the check which files have no sound stream at all, and only those may be
+   silent in the export. A file with a stream that is merely quiet is still judged by its RMS. */
+test('an entry the page marked noAudio may be silent in the export (#463)', async () => {
+  const plan = C.cleanPlan({ video: [], audio: [{ src: '/media/screen.mp4', at: 0, dur: 2, noAudio: true }], silent: [] });
+  const r = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve: () => 'screen.mp4', silent: true, mix: null,
+    timeoutMs: 1000, run: said("Stream map '0:a:0' matches no streams.\n") });
+  a.deepEqual([r.ok, r.sound], [true, false], 'a picture-only recording exported without sound is not a failure');
+});
+
+test('the same file without the mark is still a lost sound (#463)', async () => {
+  const plan = C.cleanPlan({ video: [], audio: [{ src: '/media/a.mp4', at: 0, dur: 2 }], silent: [] });
+  const r = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan: plan, resolve: () => 'a.mp4', silent: true, mix: null,
+    timeoutMs: 1000, run: said("Stream map '0:a:0' matches no streams.\n") });
+  a.deepEqual([r.ok, r.sound], [false, true], 'the #394 rule stands when the page did not say the file has no sound');
+});
+
+/* #463 review, finding 2: a frame the reader could not get is not evidence that the picture is fine. */
+test('an unreadable frame is unchecked, never "not black" (#463)', async () => {
+  const plan = C.cleanPlan({ video: [{ src: '/media/a.mp4', t: 0, at: 0 }], audio: [], silent: [] });
+  const noFrames = async () => ({ ok: true, stdout: Buffer.alloc(0), stderr: '', timedOut: false });
+  const r = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve: () => 'a.mp4', silent: false, mix: null, timeoutMs: 1000, run: noFrames });
+  a.equal(r.picture, false, 'nothing says it was black');
+  a.equal(r.uncheckedPicture, true, 'and nothing says it was fine either');
+  const warned = C.warningReport(r.quiet, r.unchecked, r.uncheckedPicture);
+  a.deepEqual(warned.checks.map((c) => c.code), ['EXPORT_PICTURE_UNCHECKED']);
+  a.equal(warned.ok, false, 'not a pass');
+});
