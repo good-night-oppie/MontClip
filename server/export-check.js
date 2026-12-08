@@ -64,8 +64,8 @@ async function frameStats(ffmpeg, file, t, runner = run) {
 /** True when this frame is black by PG's two tests (#394): a mean under BLACK_MEAN, or almost no lit pixels at all. */
 const isBlackFrame = (st) => st != null && (st.mean < BLACK_MEAN || st.litShare < NON_BLACK_MIN);
 /** The brightest cell of a 16×9 grey copy of the frame at t (0–255); null when no frame could be read. */
-async function frameMax(ffmpeg, file, t) {
-  const r = await run(ffmpeg, ["-hide_banner", "-nostdin", "-v", "error", "-ss", String(Math.max(0, t)), "-i", file,
+async function frameMax(ffmpeg, file, t, runner = run) {
+  const r = await runner(ffmpeg, ["-hide_banner", "-nostdin", "-v", "error", "-ss", String(Math.max(0, t)), "-i", file,
     "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=16:9,format=gray", "-f", "rawvideo", "-"], "buffer");
   if (!r.ok || !r.stdout || r.stdout.length < 144) return null;
   let max = 0;
@@ -175,7 +175,7 @@ function cleanPlan(plan) {
 async function check(o) {
   const t0 = Date.now();
   const plan = o.plan || { video: [], audio: [] };
-  let picture = false, sound = false, uncheckedPicture = plan.dropped > 0;   // #463: a plan we could not take whole is 未检
+  let picture = false, sound = false, unread = 0, uncheckedPicture = plan.dropped > 0;   // #463: a plan we could not take whole is 未检
   const times = [...new Set(plan.video.map((p) => p.t))];
   if (times.length) {
     /* #463 (Deja): the budget must scale with how many points were asked for. A fixed ceiling that ignores real
@@ -191,11 +191,15 @@ async function check(o) {
     /* #463 review: a frame the reader could not get is not evidence that the picture is fine. A sample past the last
        frame (a range export that asks for its own end) used to come back null and quietly turned "black" into "not
        black". An unreadable sample is now 未检: the file is kept, but the report does not pass. */
-    if (outs.some((v) => v == null)) uncheckedPicture = true;
-    else if (outs.every(isBlackFrame)) {
+    const read = outs.filter((v) => v != null);
+    unread = outs.length - read.length;
+    if (unread) uncheckedPicture = true;
+    const enough = read.length >= Math.ceil(outs.length / 2) && read.length >= 2;
+    if (read.length > 0 && !enough && read.every(isBlackFrame)) uncheckedPicture = true;
+    if (read.length && enough && read.every(isBlackFrame)) {
       const seen = new Map();
       for (const p of plan.video) { const f = o.resolve(p.src); if (f) seen.set(f + "\0" + p.at.toFixed(3), [f, p.at]); }
-      const lit = await pool([...seen.values()], ([f, at]) => frameMax(o.ffmpeg, f, at));
+      const lit = await pool([...seen.values()], ([f, at]) => frameMax(o.ffmpeg, f, at, o.run || run));
       picture = lit.some((v) => v != null && v > SOURCE_LIT);
     }
   }
@@ -238,7 +242,7 @@ async function check(o) {
      "no failure found" as "checked". The file is still kept - a read that ran out of time is not a reason to
      delete the user's export - which is why ok:false and a kept file travel together. */
   const passed = !picture && !sound && !lost.length && !unchecked.length && !uncheckedPicture;
-  return { ok: passed, picture, sound, lost, quiet, unchecked, uncheckedPicture,
+  return { ok: passed, picture, sound, lost, quiet, unchecked, uncheckedPicture, unread,
     ms: Date.now() - t0 };
 }
 /** The reason code of a failed check (app.js CODE_TEXT says it in the interface language). */
