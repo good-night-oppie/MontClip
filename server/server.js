@@ -3372,7 +3372,12 @@ async function handleRequest(req, res) {
     } catch (e) {
       const status = Number.isInteger(e && e.status) ? e.status : 400;
       const code = (e && e.code) || "EXPORT_INTERCHANGE_FAILED";
-      sendJSON(res, status, { ok: false, code, error: X.maskUserPath(String((e && e.message) || "Interchange export failed")) });
+      sendJSON(res, status, {
+        ok: false,
+        code,
+        error: X.maskUserPath(String((e && e.message) || "Interchange export failed")),
+        ...(e && e.recovery ? { recovery: e.recovery } : {}),
+      });
     }
     return;
   }
