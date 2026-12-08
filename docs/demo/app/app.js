@@ -7643,6 +7643,7 @@ function startTrimToolGesture(e, c, mode) {
   const cloneTr = (tr) => (tr ? { ...tr } : tr);
   const base = new Map(project.clips.map((x) => [x.id, {
     start: x.start, in: x.in, duration: x.duration, keyframes: x.keyframes,
+    motionStart: x.props && x.props.motionSpec ? x.props.motionStart : undefined,   // every step starts from the originals (#467)
     transitionIn: cloneTr(x.transitionIn), transitionOut: cloneTr(x.transitionOut),
     masks: x.props && x.props.masks,   // head trims re-base mask keys: each step starts from the originals
     tracks: x.props && x.props.tracks,
@@ -7654,6 +7655,9 @@ function startTrimToolGesture(e, c, mode) {
       if (!b) continue;
       x.start = b.start; x.in = b.in; x.duration = b.duration; x.keyframes = b.keyframes;
       x.transitionIn = cloneTr(b.transitionIn); x.transitionOut = cloneTr(b.transitionOut);
+      if (x.props && x.props.motionSpec) {
+        if (b.motionStart != null) x.props.motionStart = b.motionStart; else delete x.props.motionStart;
+      }
       if (x.props) {
         if (b.masks) x.props.masks = b.masks; else delete x.props.masks;
         if (b.tracks) x.props.tracks = b.tracks; else delete x.props.tracks;
@@ -9095,7 +9099,12 @@ function renderInspector(lite) {
         c.props.bgRemove = false; scheduleSave(); renderInspector();
       });
       if (k === "name") { c.name = String(v); state.dirtyTimeline = true; }
-      else if (k === "start") { c.start = Math.max(0, +v || 0); state.dirtyTimeline = true; inspPropGen++; }
+      else if (k === "start") {
+        /* #400/#467: typing a new start moves the clip without moving its material, so the graphic travels with it. */
+        const to = Math.max(0, +v || 0);
+        MontClipEdit.shiftMotionOrigin(c, to - c.start);
+        c.start = to; state.dirtyTimeline = true; inspPropGen++;
+      }
       else if (k === "duration") { c.duration = Math.max(MIN_DUR, +v || MIN_DUR); state.dirtyTimeline = true; inspPropGen++; }
       else if (k === "transIn" || k === "transOut") {
         const key = k === "transIn" ? "transitionIn" : "transitionOut";
