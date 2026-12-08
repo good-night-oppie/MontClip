@@ -236,6 +236,10 @@
     "bg-export-cancelling": ["Cancelling…", "正在取消…"],
     "bg-export-cancelled": ["Export cancelled. No file was kept.", "导出已取消，没有留下文件。"],
     "bg-export-done": ["Exported {file}.", "导出完成：{file}。"],
+    /* JJ (PG #394 7509379978 4/6, comment 7509423043): the sentence after a clean self-check, and the wait hint.
+       Neither claims a full check: with thinning the check saw samples, and the sentence only says it found nothing. */
+    "bg-export-check-clean": ["The automatic check found no black or silent spots.", "自动检查没有发现黑屏或没声音的地方。"],
+    "bg-export-check-running": ["Checking the video for black or silent spots…", "正在检查成片里有没有黑屏或没声音…"],
     "bg-export-version-changed": ["Exported {file}. This file is how things were at {time}, when you clicked Export. Edits made after that are not in it. To include them, export again.","导出完成：{file}。这个文件是你 {time} 点「导出」时的样子，之后的改动不在里面。想带上新改动，请再导出一次。"],
     // MC-14 / MC-15: JJ 定稿, both languages, word for word (#231 issuecomment-6714366423). {n}: the number of a piece with a
     // picture (app.js exportSegmentNumbers), {time}: where it is on the timeline (MontClipAutoSlices.hms) — several are
@@ -1049,6 +1053,13 @@
     "export-blank-picture": ["The export went wrong: the video is black from start to finish, but the clips on the timeline have picture. Don't use this file. Your originals are unchanged. Export again, and if it's still black, click “Copy problem details” and send it to us.", "导出出了问题：成片从头到尾都是黑屏，但时间线上的素材是有画面的。这个文件先别用，原片没有改动。请再导出一次；还是黑屏的话，点〔复制问题信息〕发给我们。"],
     "export-blank-sound": ["The export went wrong: the video has no sound from start to finish, but the clips on the timeline have sound. Don't use this file. Your originals are unchanged. Export again, and if there's still no sound, click “Copy problem details” and send it to us.", "导出出了问题：成片从头到尾都没有声音，但时间线上的素材是有声音的。这个文件先别用，原片没有改动。请再导出一次；还是没声音的话，点〔复制问题信息〕发给我们。"],
     "export-blank-both": ["The export went wrong: the video is black and silent from start to finish, but the clips on the timeline have picture and sound. Don't use this file. Your originals are unchanged. Export again, and if it happens again, click “Copy problem details” and send it to us.", "导出出了问题：成片从头到尾都是黑屏、也没有声音，但时间线上的素材有画面也有声音。这个文件先别用，原片没有改动。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。"],
+    /* 定稿 #394 7510396513 items 4-6 and their status lines (the lines 〔复制问题信息〕 copies). */
+    "export-picture-unchecked": ["The picture at {times} in the video couldn't be read, so we couldn't finish checking it for black screens. The export was made; please watch it yourself from start to finish before you share it.", "成片 {times} 处的画面没读出来，所以没能查完有没有黑屏。成片已经导出，请先自己从头看一遍，再决定要不要发。"],
+    "export-picture-unchecked-status": ["Part of the picture couldn't be read, so the check for black screens didn't finish. The export was made.", "有的地方画面没读出来，没能查完有没有黑屏。成片已经导出。"],
+    "export-originals-missing": ["Parts of the video are black or silent, but we couldn't find the originals to compare them with, so we can't tell whether that's how they should be. The export was made; please watch and listen to it yourself from start to finish before you share it.", "成片里有的地方是黑屏或没有声音，但对照用的原片找不到了，没法确认是不是本来就这样。成片已经导出，请先自己从头看一遍、听一遍，再决定要不要发。"],
+    "export-originals-missing-status": ["Parts of the video are black or silent, and the originals to compare them with couldn't be found. The export was made.", "成片里有黑屏或没声音的地方，对照用的原片找不到了。成片已经导出。"],
+    "export-check-incomplete": ["The export was made, but the check after exporting couldn't finish, so we can't confirm whether it has black or silent parts. Please watch and listen to it yourself from start to finish before you share it.", "成片已经导出，但导出后的检查没能做完，没法确认里面有没有黑屏或没声音的地方。请先自己从头看一遍、听一遍，再决定要不要发。"],
+    "export-check-incomplete-status": ["The check after exporting couldn't finish. The export was made.", "导出后的检查没能做完。成片已经导出。"],
     // after 〔复制问题信息〕: what was taken out and where to send it (JJ 定稿, #161; the brackets only since
     // test/problem-details.test.js shows it). {email} is PROBLEM_EMAIL, shown so it can be selected — never a second copy
     // button, which would overwrite what was just copied.

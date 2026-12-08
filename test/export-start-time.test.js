@@ -145,10 +145,13 @@ test("the self-check: black or silent only counts when the footage at those mome
   a.deepEqual([sounding.picture, sounding.sound], [true, false], "the mix has sound: only the picture is lost");
   const fine = await ExportCheck.check({ ffmpeg: ffmpeg(), file: src, plan, resolve, silent: false, mix: null });
   a.equal(fine.ok, true, "a file with its picture and sound passes");
-  // a black source exported black is what was asked for; a missing source is never a reason to fail
+  // A black source exported black is what was asked for. A missing source used to be "not a reason to fail", which in
+  // practice also meant "not a reason to doubt" - one missing original was enough to turn a black export into a pass.
+  // Deja/QQ on #463: a spot whose original cannot be found is 未检, so the "found no black or silent spots" sentence
+  // cannot be shown. It is still not a failure, and the file is kept.
   const dark = await ExportCheck.check({ ffmpeg: ffmpeg(), file: black, resolve: (s) => (s === "/media/black.mp4" ? black : null),
     plan: ExportCheck.cleanPlan({ video: [{ t: 1, src: "/media/black.mp4", at: 1 }, { t: 2, src: "/media/gone.mp4", at: 2 }], audio: [{ src: "/media/black.mp4", at: 0, dur: 5 }] }), silent: true });
-  a.equal(dark.ok, true, JSON.stringify(dark));
+  a.deepEqual([dark.ok, dark.picture, dark.uncheckedPicture], [false, false, true], JSON.stringify(dark));
   a.deepEqual(ExportCheck.cleanPlan({ video: [{ t: -1, src: "/m", at: 1 }, { t: 1, src: 3, at: 1 }, null], audio: [{ src: "/m", at: 0, dur: 0 }] }), { video: [], audio: [], silent: [] });
 });
 

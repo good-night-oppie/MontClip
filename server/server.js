@@ -774,7 +774,12 @@ async function blankCheck(sess, file, loud, soundless = false) {
     if (process.env.MONTCLIP_EXPORT_CHECK_LOG) console.log("[export-check] " + JSON.stringify(r));
     sess.quiet = r.quiet;   // pieces silent in their files too: a warning in the report (ExportCheck.withQuiet)
     sess.unchecked = r.unchecked;   // pieces whose file took too long to read: the file is kept, with a warning
-    return r.ok ? null : { code: ExportCheck.failCode(r), params: ExportCheck.failParams(r), error: ExportCheck.failText(r), check: r };
+    sess.uncheckedPicture = !!r.uncheckedPicture;   // part of the picture could not be read (#463): not a pass, file kept
+    /* #463 (Deja): ok:false means "not a pass", which is not the same as "the export is broken". An export whose check
+       ran out of time still produced its file and gets a warning in the report; only a measured failure (black picture,
+       lost sound, an unreadable piece) is an error here. Reading ok as the error switch turned 未检 into 静音. */
+    const failed = r.picture || r.sound || (r.lost && r.lost.length > 0);
+    return failed ? { code: ExportCheck.failCode(r), params: ExportCheck.failParams(r), error: ExportCheck.failText(r), check: r } : null;
   } catch { return null; }   // a check that cannot run never fails an export
 }
 /** Spawn one ffmpeg per output of a delivery session. */
@@ -3587,7 +3592,10 @@ async function handleRequest(req, res) {
           }
           if (sess.preview) registerPreviewFile(o.outPath, savedPart);   // #325: ours from now on; keep the newest 20
           if (blank) return { file, ok: false, src: exportSrc(sess, file), error: blank.error, code: blank.code, ...(report ? { report } : {}) };
-          return { file, ok: true, src: exportSrc(sess, file), ...(report ? { report: o.spec.audio.codec === "none" ? report : ExportCheck.withQuiet(report, sess.quiet, sess.unchecked) } : {}),
+          /* `ok` here has always meant "the file was written", never "the self-check passed" (#463, Deja).
+             The verdict is `report.ok`. `ok` stays for the callers that already read it; `exported` names the
+             same thing without the ambiguity. Do not reuse `ok` for a verdict. */
+          return { file, ok: true, exported: true, note: "ok means the file was written; the check's verdict is report.ok", src: exportSrc(sess, file), ...(report ? { report: ExportCheck.withQuiet(report, sess.quiet, sess.unchecked, sess.uncheckedPicture)  /* #463: the no-audio profile (codec "none") returned the report untouched, so an unchecked picture looked passed */ } : {}),
             ...(o.loudnorm ? { mixLoudness: o.loudnorm.input_i } : {}) };
         }));
         cleanupExport(id);
@@ -3610,8 +3618,10 @@ async function handleRequest(req, res) {
       else if (sess.preview) registerPreviewFile(out, savedPart);   // #325: ours from now on; keep the newest 20
       if (blank) throw Object.assign(new Error(`${path.basename(out)}: ${blank.error}`), { code: blank.code, params: blank.params });
       // a profile export has no delivery report: its warnings (a silent piece, one not checked in time) come on their own
-      const warned = ExportCheck.warningReport(sess.quiet, sess.unchecked);
-      sendJSON(res, 200, { ok: true, src: exportSrc(sess, path.basename(out)), ...(warned ? { report: warned } : {}) });
+      const warned = ExportCheck.warningReport(sess.quiet, sess.unchecked, sess.uncheckedPicture);
+      /* Same two names as the delivery report above (#463, Deja): `ok` here means "the file was written", the
+         verdict is `report.ok`. Without this, one path says "not a pass" and the other says a bare `ok: true`. */
+      sendJSON(res, 200, { ok: true, exported: true, note: "ok means the file was written; the check's verdict is report.ok", src: exportSrc(sess, path.basename(out)), ...(warned ? { report: warned } : {}) });
     } catch (e) { cleanupExport(id); sendJSON(res, 500, { error: String(e), ...(e && e.code ? { code: e.code } : {}), ...(e && e.params ? { params: e.params } : {}) }); }
     return;
   }

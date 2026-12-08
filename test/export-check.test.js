@@ -46,7 +46,7 @@ test('the two new sentences (JJ 定稿, #238): number and time for a piece with 
     for (const l of ['zh-CN', 'en']) a.doesNotMatch(V.t(l, k, v), /解码|buffer|decode|超时|timeout|\{n\}|\{time\}/i, `${l} ${k}`);
 });
 
-test('a piece whose file takes too long to read is not "unreadable": the file is kept, with a warning to listen to it', { skip: noFf }, async (t) => {
+test('a piece whose file takes too long to read is not "unreadable": the file is kept, with a warning - and it is not a pass either', { skip: noFf }, async (t) => {
   const dir = tmp(t, 'mcto-');
   const frag = path.join(dir, 'frag.mp4'), junk = path.join(dir, 'junk.mp4'), out = path.join(dir, 'out.wav');
   fragmentedQuiet(frag);
@@ -54,14 +54,14 @@ test('a piece whose file takes too long to read is not "unreadable": the file is
   execFileSync(FF.path('ffmpeg'), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=3', out], { windowsHide: true });
   const resolve = (src) => path.join(dir, src.replace('/media/', ''));
   const plan = C.cleanPlan({ video: [], audio: [], silent: [{ n: 2, t: 10, src: '/media/frag.mp4', at: 300, dur: 5 }, { n: null, t: 75, src: '/media/frag.mp4', at: 500, dur: 3 }] });
-  a.deepEqual(await C.soundRead(FF.path('ffmpeg'), frag, 300, 5, 1), { db: null, timedOut: true }, 'stopped for time');
+  a.deepEqual(await C.soundRead(FF.path('ffmpeg'), frag, 300, 5, 1), { db: null, timedOut: true, noStats: false }, 'stopped for time');
   // read in time: quiet in its file too — the warning #231 already gives
   // (cases that must finish their read get 120 s: a loaded CI machine can take 20 s over 6,000 fragments — this very bug)
   const r0 = await C.check({ ffmpeg: FF.path('ffmpeg'), file: out, plan, resolve, silent: false, mix: null, timeoutMs: 120000 });
   a.deepEqual([r0.ok, r0.lost, r0.unchecked], [true, [], []]); a.deepEqual(r0.quiet, [{ n: 2, t: 10 }, { n: null, t: 75 }]);
   // out of time (the slow disk): neither lost nor quiet — the file stays, with a warning per piece
   const r = await C.check({ ffmpeg: FF.path('ffmpeg'), file: out, plan, resolve, silent: false, mix: null, timeoutMs: 1 });
-  a.equal(r.ok, true, 'not a failure: ' + JSON.stringify(r));
+  a.equal(r.ok, false, 'not a pass, not a failure either (the verdict carries 未检 since A): ' + JSON.stringify(r));
   a.deepEqual([r.lost, r.quiet], [[], []]); a.deepEqual(r.unchecked, [{ n: 2, t: 10 }, { n: null, t: 75 }]);
   a.equal(C.failCode(r), null);
   const report = C.warningReport(r.quiet, r.unchecked);
@@ -83,13 +83,13 @@ test('a piece whose file takes too long to read is not "unreadable": the file is
   const r2 = await C.check({ ffmpeg: FF.path('ffmpeg'), file: out, plan: bad, resolve, silent: false, mix: null, timeoutMs: 120000 });
   a.deepEqual([r2.ok, r2.lost, r2.unchecked], [false, [{ n: 4, t: 30 }], []]);
   a.equal(C.failCode(r2), 'EXPORT_AUDIO_FAILED');
-  a.deepEqual(await C.soundRead(FF.path('ffmpeg'), junk, 1, 2), { db: null, timedOut: false }, 'the fixed junk really cannot be read');
+  a.deepEqual(await C.soundRead(FF.path('ffmpeg'), junk, 1, 2), { db: null, timedOut: false, noStats: false }, 'the fixed junk really cannot be read');
   // #310: a "[mm:ss]" line makes libavformat guess lrc (a text subtitle format) for junk bytes. That guess has no
   // sound stream, but the file could not be read — it is not a container without sound (-Infinity), which would
   // count as "silent in its file too" and let the export pass.
   const guessed = path.join(dir, 'guessed.mp4');
   fs.writeFileSync(guessed, Buffer.concat([Buffer.from('['), Buffer.alloc(64 * 1024)]));   // read as lrc, low score
-  a.deepEqual(await C.soundRead(FF.path('ffmpeg'), guessed, 1, 2), { db: null, timedOut: false }, 'a low-score guess is not a container without sound');
+  a.deepEqual(await C.soundRead(FF.path('ffmpeg'), guessed, 1, 2), { db: null, timedOut: false, noStats: false }, 'a low-score guess is not a container without sound');
 });
 
 /** One profile export through the real routes (/api/export/begin with a profile, no delivery), its plan naming one silent
@@ -177,27 +177,49 @@ test('a failed export job keeps its reason code (EXPORT_AUDIO_FAILED …) in the
   // tool-error-exits.test.js checks the real MCP reply keeps this code and redacts its reason.
 });
 
-/* QQ on #238 (export-check.js:63): a read stopped for time can still print a max_volume. On Linux / macOS Node stops
-   ffmpeg with SIGTERM and it prints what it decoded so far — maybe only the quiet start of the stretch (Rea, #238
-   issuecomment-6716796422; on Windows the kill leaves no statistics). Out of time is unchecked, whatever was printed. */
-test('a read stopped for time that still printed a max_volume is unchecked, never quiet (any OS: a stand-in runner)', async () => {
+/* #394 (PG 7479675767): QUIET_DB judges the RMS, and astats is what prints it - volumedetect only ever printed a peak.
+   QQ on #238 still holds: a read stopped for time is unchecked whatever it managed to print. */
+test('a read stopped for time that still printed an RMS is unchecked, never quiet (any OS: a stand-in runner)', async () => {
   const said = (stderr, timedOut) => async () => ({ ok: !timedOut, stdout: '', stderr, timedOut });
-  const partial = said('[Parsed_volumedetect_0 @ 0] n_samples: 96000\n[Parsed_volumedetect_0 @ 0] max_volume: -91.0 dB\n', true);
+  const partial = said('Overall\n[Parsed_astats_0 @ 0] RMS level dB: -91.0\n[Parsed_astats_0 @ 0] Peak level dB: -80.0\n', true);
   a.deepEqual(await C.soundRead('ffmpeg', 'rec.flac', 1700, 30, 1000, partial), { db: -91, timedOut: true });
-  a.deepEqual(await C.soundRead('ffmpeg', 'rec.flac', 1700, 30, 1000, said('max_volume: -inf dB\n', true)), { db: -Infinity, timedOut: true });
+  a.deepEqual(await C.soundRead('ffmpeg', 'rec.flac', 1700, 30, 1000, said('RMS level dB: -inf\n', true)), { db: -Infinity, timedOut: true });
   const plan = C.cleanPlan({ video: [], audio: [], silent: [{ n: 2, t: 10, src: '/media/rec.flac', at: 1690, dur: 20 }] });
   const resolve = () => 'rec.flac';
   const r = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: partial });
-  a.deepEqual([r.ok, r.lost, r.quiet, r.unchecked], [true, [], [], [{ n: 2, t: 10 }]], 'unchecked, not quiet');
+  a.deepEqual([r.ok, r.lost, r.quiet, r.unchecked], [false, [], [], [{ n: 2, t: 10 }]], 'unchecked: not quiet, and not a pass');
   a.deepEqual(C.warningReport(r.quiet, r.unchecked).checks.map((c) => c.code), ['EXPORT_CLIP_UNCHECKED']);
   // a loud partial read stopped for time: not lost either (the file is kept, with the warning)
-  const loud = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('max_volume: -6.0 dB\n', true) });
-  a.deepEqual([loud.ok, loud.lost, loud.quiet, loud.unchecked], [true, [], [], [{ n: 2, t: 10 }]]);
+  const loud = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('RMS level dB: -6.0\n', true) });
+  a.deepEqual([loud.ok, loud.lost, loud.quiet, loud.unchecked], [false, [], [], [{ n: 2, t: 10 }]], 'unchecked either way');
   // the same statistics from a read that finished: quiet and lost as before
-  const done = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('max_volume: -91.0 dB\n', false) });
+  const done = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('RMS level dB: -91.0\n', false) });
   a.deepEqual([done.quiet, done.unchecked], [[{ n: 2, t: 10 }], []]);
-  const heard = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('max_volume: -6.0 dB\n', false) });
+  const heard = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('RMS level dB: -6.0\n', false) });
   a.deepEqual([heard.ok, heard.lost, heard.unchecked], [false, [{ n: 2, t: 10 }], []]);
+});
+
+test('the sound is read with astats, whose "RMS level dB" is what QUIET_DB judges (#394)', async () => {
+  let asked = null;
+  const run = async (ffmpeg, args) => { asked = args; return { ok: true, stdout: '', stderr: 'RMS level dB: -40.0\n', timedOut: false }; };
+  const r = await C.soundRead('ffmpeg', 'a.mp4', 0, 2, 1000, run, 1);
+  a.equal(r.db, -40);
+  a.deepEqual(asked.slice(asked.indexOf('-af'), asked.indexOf('-af') + 2), ['-af', 'astats'], 'RMS, not a peak');
+  a.equal(asked[asked.indexOf('-map') + 1], '0:a:1', 'and the track the timeline picked');
+});
+
+test('a read that printed only a peak and no RMS measured nothing: unchecked, never a pass (#394)', async () => {
+  const said = (stderr) => async () => ({ ok: true, stdout: '', stderr, timedOut: false });
+  const peakOnly = said('[Parsed_volumedetect_0 @ 0] max_volume: -6.0 dB\n');
+  a.deepEqual(await C.soundRead('ffmpeg', 'rec.flac', 0, 30, 1000, peakOnly), { db: null, timedOut: false, noStats: true },
+    'a peak is not an RMS: nothing to judge against QUIET_DB, and the read says so');
+  const piece = C.cleanPlan({ video: [], audio: [], silent: [{ n: 3, t: 4, src: '/media/a.mp4', at: 4, dur: 2 }] });
+  const r = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan: piece, resolve: () => 'a.mp4', silent: false, mix: null, timeoutMs: 1000, run: peakOnly });
+  a.deepEqual([r.quiet, r.lost, r.unchecked], [[], [], [{ n: 3, t: 4 }]], 'reported as unchecked, not as quiet or lost');
+  // and on the audio path a source that measured nothing is a lost sound: it fails, it never passes
+  const audio = C.cleanPlan({ video: [], audio: [{ src: '/media/a.mp4', at: 4, dur: 2 }], silent: [] });
+  const r2 = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan: audio, resolve: () => 'a.mp4', silent: true, mix: null, timeoutMs: 1000, run: peakOnly });
+  a.deepEqual([r2.ok, r2.sound], [false, true], 'not known to have sound is not a pass');
 });
 
 test('Rea\'s source on #238: a long FLAC, quiet first and a tone after, read with a small limit — timed out, on every OS', { skip: noFf, timeout: 180_000 }, async (t) => {
