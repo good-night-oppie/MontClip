@@ -795,27 +795,49 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
     }
     return origLink.call(this, src, dest);
   };
+  let err7a = null;
   try {
-    assert.throws(
-      () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true }),
-      (err) => err && err.code === "EBUSY" && err.recovery && err.recovery.status === "rolled_back"
-    );
+    Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true });
+  } catch (e) {
+    err7a = e;
   } finally {
     fs.linkSync = origLink;
   }
-  assert.equal(sawFirstReplacedOnDisk, true, "1st target really had been replaced before 2nd commit failed");
+  assert.equal(sawFirstReplacedOnDisk, true, "1st target really had been published before 2nd commit failed");
+  assert.ok(err7a && err7a.code === "EXPORT_ROLLBACK_INCOMPLETE");
+  assert.equal(err7a.status, 500);
+  assert.equal(err7a.originalCode, "EBUSY");
+  assert.equal(err7a.recovery.status, "incomplete");
+  assert.equal(err7a.recovery.preservedTargets.length, 1);
+  assert.equal(err7a.recovery.preservedTargets[0].target, "exports/" + batch.files[0].filename);
+  assert.equal(err7a.recovery.preservedTargets[0].reasonCode, "PUBLISHED_TARGET_PRESERVED");
+  assert.equal(err7a.recovery.retainedBackups.length, 1);
+  const kept7a = err7a.recovery.retainedBackups[0];
+  assert.equal(kept7a.filename, batch.files[0].filename);
+  assert.equal(kept7a.reasonCode, "EEXIST");
+  assert.equal(fs.readFileSync(path.join(exportsDir, batch.files[0].filename), "utf8"), batch.files[0].content);
+  assert.equal(
+    Buffer.compare(fs.readFileSync(path.join(exportsDir, kept7a.backupFilename)), oldSnapshot.get(batch.files[0].filename)),
+    0,
+    "1st file displaced original bytes preserved byte-for-byte in reported .bak-*"
+  );
+  for (const idx of [1, 2, 3, 4]) {
+    const name = batch.files[idx].filename;
+    assert.equal(
+      Buffer.compare(fs.readFileSync(path.join(exportsDir, name)), oldSnapshot.get(name)),
+      0,
+      `unpublished ${name} restored byte-for-byte after 2nd commit failure`
+    );
+  }
   assert.deepEqual(
     fs.readdirSync(exportsDir).sort(),
-    batch.files.map((f) => f.filename).sort(),
-    "zero .tmp / .bak residue and exact original file set after 2nd commit rollback"
+    [...batch.files.map((f) => f.filename), kept7a.backupFilename].sort(),
+    "zero .tmp residue and exact 5 targets + 1 reported backup after non-destructive rollback"
   );
-  for (const [name, expectedBuf] of oldSnapshot.entries()) {
-    const actualBuf = fs.readFileSync(path.join(exportsDir, name));
-    assert.equal(Buffer.compare(actualBuf, expectedBuf), 0, `${name} preserved byte-for-byte after rollback`);
-  }
 
-  // 7b. Mixed pre-existing + brand-new files with overwrite:true: fail 3rd commit -> old files preserved, new files removed (no half-batch)
-  for (const f of batch.files) fs.rmSync(path.join(exportsDir, f.filename), { force: true });
+  // 7b. Mixed pre-existing + brand-new files with overwrite:true: fail 3rd commit -> published 0..1 preserved (not unlinked),
+  // old 0 retained in .bak-*, unpublished old 2 restored byte-for-byte, unpublished new 3..4 absent, zero .tmp
+  for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
   const preExisting = new Map([
     [batch.files[0].filename, Buffer.from("KEEP_OLD_0", "utf8")],
     [batch.files[2].filename, Buffer.from("KEEP_OLD_2", "utf8")],
@@ -835,24 +857,40 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
     }
     return origLink.call(this, src, dest);
   };
+  let err7b = null;
   try {
-    assert.throws(
-      () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true }),
-      (err) => err && err.code === "EACCES" && err.recovery && err.recovery.status === "rolled_back"
-    );
+    Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true });
+  } catch (e) {
+    err7b = e;
   } finally {
     fs.linkSync = origLink;
   }
+  assert.ok(err7b && err7b.code === "EXPORT_ROLLBACK_INCOMPLETE");
+  assert.equal(err7b.status, 500);
+  assert.equal(err7b.originalCode, "EACCES");
+  assert.deepEqual(
+    err7b.recovery.preservedTargets.map((p) => p.target),
+    ["exports/" + batch.files[0].filename, "exports/" + batch.files[1].filename]
+  );
+  assert.equal(err7b.recovery.retainedBackups.length, 1);
+  const kept7b = err7b.recovery.retainedBackups[0];
+  assert.equal(kept7b.filename, batch.files[0].filename);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, kept7b.backupFilename)), preExisting.get(batch.files[0].filename)), 0);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[2].filename)), preExisting.get(batch.files[2].filename)), 0);
   assert.deepEqual(
     fs.readdirSync(exportsDir).sort(),
-    [...preExisting.keys()].sort(),
-    "brand-new 2nd file removed (no half-batch output) and zero .tmp/.bak residue"
+    [batch.files[0].filename, batch.files[1].filename, batch.files[2].filename, kept7b.backupFilename].sort(),
+    "published targets 0..1 + restored target 2 + reported backup 0; zero .tmp and unpublished 3..4 absent"
   );
-  for (const [name, expectedBuf] of preExisting.entries()) {
-    assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, name)), expectedBuf), 0);
+
+  // Reset exportsDir to preExisting [0, 2] for pre-publish Stage 2 & Stage 1 fault tests (7c, 7d)
+  for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
+  for (const [name, buf] of preExisting.entries()) {
+    fs.writeFileSync(path.join(exportsDir, name), buf);
   }
 
-  // 7c. Backup-stage failure (2nd existing file locked when moving target -> .bak-*): 1st file restored byte-for-byte
+  // 7c. Backup-stage failure (2nd existing file locked when moving target -> .bak-* BEFORE any target is published):
+  // 1st file restored byte-for-byte with status === "rolled_back"
   let backupMoves = 0;
   fs.renameSync = function patchedBackupRename(src, dest) {
     if (String(dest).includes(".bak-")) {
@@ -868,7 +906,7 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
   try {
     assert.throws(
       () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true }),
-      (err) => err && err.code === "EPERM"
+      (err) => err && err.code === "EPERM" && err.recovery && err.recovery.status === "rolled_back"
     );
   } finally {
     fs.renameSync = origRename;
@@ -898,7 +936,7 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
   try {
     assert.throws(
       () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true }),
-      (err) => err && err.code === "ENOSPC"
+      (err) => err && err.code === "ENOSPC" && err.recovery && err.recovery.status === "rolled_back"
     );
   } finally {
     fs.writeFileSync = origWriteFileSync;
@@ -927,7 +965,7 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
   }
 });
 
-test("8. Concurrent target creation, committed-file ownership & non-swallowed restore failure recovery (QQ review #451 round 2)", (t) => {
+test("8. Concurrent target creation, non-destructive public-path preservation & non-swallowed restore failure recovery (QQ review #451 rounds 2-4)", (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mc-nle402-conc-"));
   const exportsDir = path.join(dataDir, "exports");
   fs.mkdirSync(exportsDir, { recursive: true });
@@ -953,8 +991,9 @@ test("8. Concurrent target creation, committed-file ownership & non-swallowed re
   const origLink = fs.linkSync;
   const origCopy = fs.copyFileSync;
 
-  // 8a. Concurrent writer creates 2nd target AFTER backup moved old files aside:
-  // rollback MUST NOT clobber the concurrent writer's file, MUST retain old backup, and MUST report locatable relative paths.
+  // 8a. Concurrent writer creates 2nd target AFTER backup moved old files aside and 1st target published:
+  // rollback MUST NOT clobber concurrent 2nd target OR unlink published 1st target; retains old backups for 0 and 1,
+  // restores unpublished 2..4, and reports locatable relative paths.
   const old5 = new Map();
   for (const f of batch.files) {
     const b = Buffer.from(`ORIG_V1::${f.filename}`, "utf8");
@@ -988,50 +1027,65 @@ test("8. Concurrent target creation, committed-file ownership & non-swallowed re
   assert.equal(err8a.status, 409);
   assert.equal(err8a.originalCode, "EXPORT_EXISTS");
   assert.equal(err8a.recovery.status, "incomplete");
-  assert.equal(err8a.recovery.retainedBackups.length, 1);
-  const kept8a = err8a.recovery.retainedBackups[0];
-  assert.equal(kept8a.filename, batch.files[1].filename);
-  assert.equal(kept8a.target, "exports/" + batch.files[1].filename);
-  assert.equal(kept8a.backup, "exports/" + kept8a.backupFilename);
-  assert.equal(kept8a.reasonCode, "EEXIST");
-  assert.equal(err8a.message.includes(kept8a.backup), true, "error message names relative backup path");
+  assert.equal(err8a.recovery.preservedTargets.length, 1);
+  assert.equal(err8a.recovery.preservedTargets[0].target, "exports/" + batch.files[0].filename);
+  assert.equal(err8a.recovery.preservedTargets[0].reasonCode, "PUBLISHED_TARGET_PRESERVED");
+  assert.equal(err8a.recovery.retainedBackups.length, 2);
+  const kept8aItem1 = err8a.recovery.retainedBackups.find((b) => b.filename === batch.files[1].filename);
+  const kept8aItem0 = err8a.recovery.retainedBackups.find((b) => b.filename === batch.files[0].filename);
+  assert.ok(kept8aItem1 && kept8aItem0);
+  assert.equal(kept8aItem1.target, "exports/" + batch.files[1].filename);
+  assert.equal(kept8aItem1.backup, "exports/" + kept8aItem1.backupFilename);
+  assert.equal(kept8aItem1.reasonCode, "EEXIST");
+  assert.equal(kept8aItem0.backup, "exports/" + kept8aItem0.backupFilename);
+  assert.equal(kept8aItem0.reasonCode, "EEXIST");
+  assert.equal(err8a.message.includes(kept8aItem1.backup), true, "error message names relative backup path");
+  assert.equal(err8a.message.includes("exports/" + batch.files[0].filename), true, "error message names preserved target");
   assert.equal(err8a.message.includes(dataDir), false, "zero host path leak in error message");
 
   // Verify REST & MCP sanitizers preserve the locatable relative backup path without masking or leaking host paths
   const restMasked = X.maskUserPath(err8a.message);
-  assert.equal(restMasked.includes(kept8a.backup), true);
+  assert.equal(restMasked.includes(kept8aItem1.backup), true);
   assert.equal(restMasked.includes(dataDir), false);
   const mcpSanitized = Idempotency.sanitizeReceipt(
     toolError({ ok: false, code: err8a.code, message: err8a.message, recovery: err8a.recovery }, { dataDir }),
     { dataDir }
   );
-  assert.equal(mcpSanitized.recovery.retainedBackups[0].backup, kept8a.backup);
+  assert.equal(
+    mcpSanitized.recovery.retainedBackups.find((b) => b.filename === batch.files[1].filename).backup,
+    kept8aItem1.backup
+  );
   assert.equal(JSON.stringify(mcpSanitized).includes(dataDir), false);
 
-  // Concurrent writer's file is byte-for-byte untouched; old backup is preserved; other 4 files restored to ORIG_V1
+  // Concurrent writer's file is byte-for-byte untouched; published 1st target is preserved; both displaced backups preserved; 2..4 restored
   assert.equal(
     Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[1].filename)), concurrentFcpxml),
     0,
     "concurrent writer file was NOT overwritten during rollback"
   );
+  assert.equal(fs.readFileSync(path.join(exportsDir, batch.files[0].filename), "utf8"), batch.files[0].content);
   assert.equal(
-    Buffer.compare(fs.readFileSync(path.join(exportsDir, kept8a.backupFilename)), old5.get(batch.files[1].filename)),
+    Buffer.compare(fs.readFileSync(path.join(exportsDir, kept8aItem1.backupFilename)), old5.get(batch.files[1].filename)),
     0,
     "retained backup holds exact original bytes of 2nd file"
   );
-  for (const idx of [0, 2, 3, 4]) {
+  assert.equal(
+    Buffer.compare(fs.readFileSync(path.join(exportsDir, kept8aItem0.backupFilename)), old5.get(batch.files[0].filename)),
+    0,
+    "retained backup holds exact original bytes of 1st file"
+  );
+  for (const idx of [2, 3, 4]) {
     const name = batch.files[idx].filename;
     assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, name)), old5.get(name)), 0, `${name} restored`);
   }
   assert.deepEqual(
     fs.readdirSync(exportsDir).sort(),
-    [...batch.files.map((f) => f.filename), kept8a.backupFilename].sort(),
-    "only the 5 targets + 1 reported backup exist; zero .tmp or unreported .bak"
+    [...batch.files.map((f) => f.filename), kept8aItem0.backupFilename, kept8aItem1.backupFilename].sort(),
+    "only the 5 targets + 2 reported backups exist; zero .tmp or unreported .bak"
   );
-  fs.rmSync(path.join(exportsDir, kept8a.backupFilename), { force: true });
 
-  // 8b. Committed-file ownership check: if a concurrent writer replaces item 0 AND modifies fresh item 1 in-place
-  // before item 2 fails, rollback MUST NOT delete either concurrent writer's file, and retains item 0's backup.
+  // 8b. Published-target non-destructive preservation: if a concurrent writer replaces item 0 AND modifies fresh item 1 in-place
+  // before item 2 fails, rollback never unlinks public targets, leaving both concurrent files intact and retaining item 0's backup.
   for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
   const oldOtio8b = Buffer.from("OLD_OTIO_8B", "utf8");
   const oldEdl8b = Buffer.from("OLD_EDL_8B", "utf8");
@@ -1071,7 +1125,7 @@ test("8. Concurrent target creation, committed-file ownership & non-swallowed re
   assert.equal(err8b.status, 500);
   assert.equal(err8b.originalCode, "EBUSY");
   assert.deepEqual(
-    err8b.recovery.concurrentlyReplaced.map((x) => x.target).sort(),
+    err8b.recovery.preservedTargets.map((x) => x.target).sort(),
     ["exports/" + batch.files[0].filename, "exports/" + batch.files[1].filename].sort()
   );
   assert.equal(err8b.recovery.retainedBackups.length, 1);
@@ -1086,7 +1140,8 @@ test("8. Concurrent target creation, committed-file ownership & non-swallowed re
     [batch.files[0].filename, batch.files[1].filename, batch.files[2].filename, kept8b.backupFilename].sort()
   );
 
-  // 8c. Restore failure itself (EIO on backup restore) is NEVER swallowed: backup retained & reported with relative path
+  // 8c. Restore failure itself (EIO when restoring unpublished item 1's backup) is NEVER swallowed:
+  // escalates status to 500, retains item 1's backup with reasonCode EIO + item 0's backup with EEXIST, and restores 2..4
   for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
   for (const [name, buf] of old5.entries()) fs.writeFileSync(path.join(exportsDir, name), buf);
   let tmpCommits8c = 0;
@@ -1099,7 +1154,7 @@ test("8. Concurrent target creation, committed-file ownership & non-swallowed re
         throw err;
       }
     }
-    if (String(src).includes(".bak-") && String(dest).endsWith(batch.files[0].filename)) {
+    if (String(src).includes(".bak-") && String(dest).endsWith(batch.files[1].filename)) {
       const err = new Error("EIO: simulated I/O error during backup restore");
       err.code = "EIO";
       throw err;
@@ -1118,19 +1173,27 @@ test("8. Concurrent target creation, committed-file ownership & non-swallowed re
   assert.equal(err8c.code, "EXPORT_ROLLBACK_INCOMPLETE");
   assert.equal(err8c.status, 500);
   assert.equal(err8c.originalCode, "EBUSY");
-  assert.equal(err8c.recovery.retainedBackups.length, 1);
-  const kept8c = err8c.recovery.retainedBackups[0];
-  assert.equal(kept8c.filename, batch.files[0].filename);
-  assert.equal(kept8c.reasonCode, "EIO");
-  assert.equal(kept8c.backup, "exports/" + kept8c.backupFilename);
-  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, kept8c.backupFilename)), old5.get(batch.files[0].filename)), 0);
-  for (const idx of [1, 2, 3, 4]) {
+  assert.equal(err8c.recovery.retainedBackups.length, 2);
+  const kept8cEio = err8c.recovery.retainedBackups.find((b) => b.filename === batch.files[1].filename);
+  const kept8cItem0 = err8c.recovery.retainedBackups.find((b) => b.filename === batch.files[0].filename);
+  assert.ok(kept8cEio && kept8cItem0);
+  assert.equal(kept8cEio.reasonCode, "EIO");
+  assert.equal(kept8cEio.backup, "exports/" + kept8cEio.backupFilename);
+  assert.equal(kept8cItem0.reasonCode, "EEXIST");
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, kept8cEio.backupFilename)), old5.get(batch.files[1].filename)), 0);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, kept8cItem0.backupFilename)), old5.get(batch.files[0].filename)), 0);
+  for (const idx of [2, 3, 4]) {
     const name = batch.files[idx].filename;
     assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, name)), old5.get(name)), 0);
   }
   assert.deepEqual(
     fs.readdirSync(exportsDir).sort(),
-    [kept8c.backupFilename, ...batch.files.slice(1).map((f) => f.filename)].sort()
+    [
+      batch.files[0].filename,
+      kept8cItem0.backupFilename,
+      kept8cEio.backupFilename,
+      ...batch.files.slice(2).map((f) => f.filename),
+    ].sort()
   );
 
   // 8d. Non-hardlink filesystem fallback (ENOTSUP -> COPYFILE_EXCL): still refuses to clobber concurrent writer
@@ -1165,16 +1228,15 @@ test("8. Concurrent target creation, committed-file ownership & non-swallowed re
   assert.equal(err8d.code, "EXPORT_ROLLBACK_INCOMPLETE");
   assert.equal(err8d.status, 409);
   assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[1].filename)), concurrentFcpxml), 0);
+  const kept8dItem1 = err8d.recovery.retainedBackups.find((b) => b.filename === batch.files[1].filename);
+  assert.ok(kept8dItem1);
   assert.equal(
-    Buffer.compare(
-      fs.readFileSync(path.join(exportsDir, err8d.recovery.retainedBackups[0].backupFilename)),
-      old5.get(batch.files[1].filename)
-    ),
+    Buffer.compare(fs.readFileSync(path.join(exportsDir, kept8dItem1.backupFilename)), old5.get(batch.files[1].filename)),
     0
   );
 });
 
-test("9. Non-overwrite partial staging failure & zero-inode / unverified-ownership preservation (QQ review #451 round 3)", (t) => {
+test("9. Non-overwrite partial staging, zero-inode preservation & zero public-path unlink syscall proof (QQ review #451 rounds 3-4)", (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mc-nle402-own-"));
   const exportsDir = path.join(dataDir, "exports");
   fs.mkdirSync(exportsDir, { recursive: true });
@@ -1192,10 +1254,13 @@ test("9. Non-overwrite partial staging failure & zero-inode / unverified-ownersh
   };
   const batch = NleExport.serializeInterchange(doc, { format: "all", filename: "own_cut" });
   assert.equal(batch.files.length, 5);
+  const publicNames = new Set(batch.files.map((f) => f.filename));
 
   const origWriteFileSync = fs.writeFileSync;
   const origLstatSync = fs.lstatSync;
   const origLinkSync = fs.linkSync;
+  const origUnlinkSync = fs.unlinkSync;
+  const origRmSync = fs.rmSync;
 
   // 9a. overwrite:false partial write failure mid-staging while another writer creates the target path:
   // writes happen strictly in private .tmp files before publish, so concurrent writer's target is NEVER unlinked!
@@ -1234,8 +1299,8 @@ test("9. Non-overwrite partial staging failure & zero-inode / unverified-ownersh
   );
 
   // 9b. Unreliable / zero inode (ino === 0n) + concurrent target replacement on overwrite:false:
-  // unknown ownership MUST NOT be treated as owned, MUST NOT unlink concurrent writer's file, and MUST return EXPORT_ROLLBACK_INCOMPLETE!
-  for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
+  // published public paths are never unlinked, preserving concurrent writer's file and returning EXPORT_ROLLBACK_INCOMPLETE!
+  for (const f of fs.readdirSync(exportsDir)) origRmSync(path.join(exportsDir, f), { force: true });
   const otherNoIno0 = Buffer.from("OTHER_WRITER_ZERO_INO_0", "utf8");
   const otherNoIno1 = Buffer.from("OTHER_WRITER_ZERO_INO_1", "utf8");
   fs.lstatSync = function zeroInoLstat(p, opts) {
@@ -1255,7 +1320,7 @@ test("9. Non-overwrite partial staging failure & zero-inode / unverified-ownersh
       if (pubLinks9b === 1) {
         const r = origLinkSync.call(this, src, dest);
         // Concurrent writer replaces target 0 and creates target 1!
-        fs.rmSync(path.join(exportsDir, batch.files[0].filename), { force: true });
+        origRmSync(path.join(exportsDir, batch.files[0].filename), { force: true });
         fs.writeFileSync(path.join(exportsDir, batch.files[0].filename), otherNoIno0);
         fs.writeFileSync(path.join(exportsDir, batch.files[1].filename), otherNoIno1);
         return r;
@@ -1279,7 +1344,7 @@ test("9. Non-overwrite partial staging failure & zero-inode / unverified-ownersh
   assert.equal(err9b.recovery.status, "incomplete");
   assert.equal(err9b.recovery.preservedTargets.length, 1);
   assert.equal(err9b.recovery.preservedTargets[0].target, "exports/" + batch.files[0].filename);
-  assert.equal(err9b.recovery.preservedTargets[0].reasonCode, "OWNERSHIP_UNVERIFIABLE");
+  assert.equal(err9b.recovery.preservedTargets[0].reasonCode, "PUBLISHED_TARGET_PRESERVED");
   assert.equal(err9b.message.includes("exports/" + batch.files[0].filename), true);
   assert.equal(err9b.message.includes(dataDir), false);
   assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[0].filename)), otherNoIno0), 0);
@@ -1291,8 +1356,8 @@ test("9. Non-overwrite partial staging failure & zero-inode / unverified-ownersh
   );
 
   // 9c. overwrite:false WITH reliable inode, target 0 replaced by concurrent writer before target 1 conflicts:
-  // preserves concurrent writer's file and returns EXPORT_ROLLBACK_INCOMPLETE with TARGET_REPLACED even without .bak files!
-  for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
+  // preserves concurrent writer's file and returns EXPORT_ROLLBACK_INCOMPLETE even without .bak files!
+  for (const f of fs.readdirSync(exportsDir)) origRmSync(path.join(exportsDir, f), { force: true });
   const otherWithIno0 = Buffer.from("OTHER_WRITER_REAL_INO_0", "utf8");
   const otherWithIno1 = Buffer.from("OTHER_WRITER_REAL_INO_1", "utf8");
   let pubLinks9c = 0;
@@ -1301,7 +1366,7 @@ test("9. Non-overwrite partial staging failure & zero-inode / unverified-ownersh
       pubLinks9c++;
       if (pubLinks9c === 1) {
         const r = origLinkSync.call(this, src, dest);
-        fs.rmSync(path.join(exportsDir, batch.files[0].filename), { force: true });
+        origRmSync(path.join(exportsDir, batch.files[0].filename), { force: true });
         fs.writeFileSync(path.join(exportsDir, batch.files[0].filename), otherWithIno0);
         fs.writeFileSync(path.join(exportsDir, batch.files[1].filename), otherWithIno1);
         return r;
@@ -1322,9 +1387,108 @@ test("9. Non-overwrite partial staging failure & zero-inode / unverified-ownersh
   assert.equal(err9c.status, 409);
   assert.equal(err9c.recovery.preservedTargets.length, 1);
   assert.equal(err9c.recovery.preservedTargets[0].target, "exports/" + batch.files[0].filename);
-  assert.equal(err9c.recovery.preservedTargets[0].reasonCode, "TARGET_REPLACED");
+  assert.equal(err9c.recovery.preservedTargets[0].reasonCode, "PUBLISHED_TARGET_PRESERVED");
   assert.equal(err9c.message.includes("exports/" + batch.files[0].filename), true);
   assert.equal(err9c.message.includes(dataDir), false);
   assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[0].filename)), otherWithIno0), 0);
   assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[1].filename)), otherWithIno1), 0);
+
+  // 9d. Syscall-level TOCTOU proof (QQ review #451 round 4):
+  // Spy on fs.unlinkSync and fs.rmSync across BOTH overwrite:false and overwrite:true mid-publish failures,
+  // while injecting a late same-name replacement onto target 0 inside rollback (post-lstat window).
+  // Assert zero unlink/rm syscalls EVER target any public export filename; only private .nle-*.tmp or *.bak-* paths are removed.
+  for (const overwriteMode of [false, true]) {
+    for (const f of fs.readdirSync(exportsDir)) origRmSync(path.join(exportsDir, f), { force: true });
+    const old0 = Buffer.from(`PRIOR_9D_0::${overwriteMode}`, "utf8");
+    const old2 = Buffer.from(`PRIOR_9D_2::${overwriteMode}`, "utf8");
+    if (overwriteMode) {
+      fs.writeFileSync(path.join(exportsDir, batch.files[0].filename), old0);
+      fs.writeFileSync(path.join(exportsDir, batch.files[2].filename), old2);
+    }
+    const lateNewcomer0 = Buffer.from(`LATE_SWAP_AFTER_LSTAT_0::${overwriteMode}`, "utf8");
+    const deletedTargets = [];
+    let stage3Failed = false;
+    let swappedAfterFail = false;
+    let pubLinks9d = 0;
+
+    fs.unlinkSync = function spyUnlink(p) {
+      deletedTargets.push({ op: "unlinkSync", base: path.basename(String(p)) });
+      return origUnlinkSync.call(this, p);
+    };
+    fs.rmSync = function spyRm(p, opts) {
+      deletedTargets.push({ op: "rmSync", base: path.basename(String(p)) });
+      return origRmSync.call(this, p, opts);
+    };
+    fs.linkSync = function patchedLink9d(src, dest) {
+      if (String(src).endsWith(".tmp")) {
+        pubLinks9d++;
+        if (pubLinks9d === 2) {
+          stage3Failed = true;
+          const err = new Error("EBUSY: 2nd publish failed");
+          err.code = "EBUSY";
+          throw err;
+        }
+      }
+      return origLinkSync.call(this, src, dest);
+    };
+    fs.lstatSync = function lateSwapLstat(p, opts) {
+      const st = origLstatSync.call(this, p, opts);
+      // If rollback calls lstat on ANY path, simulate another process swapping target 0 right after lstat returns!
+      if (stage3Failed && !swappedAfterFail) {
+        swappedAfterFail = true;
+        const p0 = path.join(exportsDir, batch.files[0].filename);
+        origUnlinkSync(p0);
+        origWriteFileSync(p0, lateNewcomer0);
+      }
+      return st;
+    };
+
+    let err9d = null;
+    try {
+      Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: overwriteMode });
+    } catch (e) {
+      err9d = e;
+      if (!swappedAfterFail) {
+        // When overwrite:false has no backups, rollback never even calls lstat on target 0; swap right after catch to verify file intact
+        const p0 = path.join(exportsDir, batch.files[0].filename);
+        origUnlinkSync(p0);
+        origWriteFileSync(p0, lateNewcomer0);
+      }
+    } finally {
+      fs.unlinkSync = origUnlinkSync;
+      fs.rmSync = origRmSync;
+      fs.linkSync = origLinkSync;
+      fs.lstatSync = origLstatSync;
+    }
+
+    assert.ok(err9d && err9d.code === "EXPORT_ROLLBACK_INCOMPLETE");
+    assert.equal(err9d.status, 500);
+    assert.equal(err9d.originalCode, "EBUSY");
+    assert.equal(err9d.recovery.preservedTargets.length, 1);
+    assert.equal(err9d.recovery.preservedTargets[0].target, "exports/" + batch.files[0].filename);
+
+    // Crucial invariant: ZERO unlinkSync or rmSync calls on ANY public export filename!
+    for (const d of deletedTargets) {
+      assert.equal(
+        publicNames.has(d.base),
+        false,
+        `${d.op} must NEVER be called on public export filename ${d.base} (overwrite=${overwriteMode})`
+      );
+      assert.match(
+        d.base,
+        /^\.nle-[0-9a-f-]+-\d+\.tmp$|\.bak-[0-9a-f-]+-\d+$/,
+        `only private .tmp or .bak-* files may be unlinked, saw ${d.op}(${d.base})`
+      );
+    }
+
+    assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[0].filename)), lateNewcomer0), 0);
+    if (overwriteMode) {
+      assert.equal(swappedAfterFail, true, "post-lstat concurrent swap executed during rollback");
+      assert.equal(err9d.recovery.retainedBackups.length, 1);
+      const kept9d = err9d.recovery.retainedBackups[0];
+      assert.equal(kept9d.filename, batch.files[0].filename);
+      assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, kept9d.backupFilename)), old0), 0);
+      assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[2].filename)), old2), 0);
+    }
+  }
 });
