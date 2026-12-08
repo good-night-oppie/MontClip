@@ -266,3 +266,35 @@ test("every tool respects the tightest linked partner's source", () => {
   near(w.slideClip(w.byId("Y"), -5), -1, "sliding left is limited by the 2× stem after it");
   near(w.byId("z").in, 0);
 });
+
+/* Rea's behaviour claim for #400, third path: cutting the IN at the playhead must not restart a motion graphic.
+   `trimToPlayhead` reads state.selId, so the fixture sets it directly (the sandbox's selectClip only fills selIds). */
+const SPEC400 = { schema: "montclip.motion", version: 1, component: "lowerThird",
+  params: { text: "x", x: 0, y: 0, w: 10, h: 10, duration: 360000 } };
+const originOf = (c) => (c.props && c.props.motionStart != null ? c.props.motionStart : c.start);
+
+test("trimToPlayhead: cutting the IN keeps the graphic's elapsed time and does not drift", () => {
+  const w = world({ clips: [clip("A", "V1", 2, 6, { props: { motionSpec: SPEC400 } })] });
+  const c = w.byId("A");
+  const before = 3.5 - originOf(c);            // 1.5 s into the graphic
+  w.state.selId = "A";
+  w.state.time = 3.5;
+  w.trimToPlayhead("in");
+  near(c.start, 3.5, "the head is cut at the playhead");
+  near(c.in, 1.5, "and the source In moves with it");
+  assert.equal(c.props.motionStart, 2, "the origin is the clip's original first frame");
+  near(3.5 - originOf(c), before, "behaviour: the same source time code is still the same moment in the graphic");
+  w.trimToPlayhead("in");                       // nothing left in front: refused, and nothing drifts
+  near(c.start, 3.5);
+  assert.equal(c.props.motionStart, 2, "a refused cut does not re-stamp the origin");
+});
+
+test("trimToPlayhead: a clip without a graphic grows no motionStart key", () => {
+  const w = world({ clips: [clip("B", "V1", 2, 6)] });
+  const c = w.byId("B");
+  w.state.selId = "B";
+  w.state.time = 3.5;
+  w.trimToPlayhead("in");
+  near(c.start, 3.5);
+  assert.equal("motionStart" in c.props, false, "no graphic, no key");
+});
