@@ -6455,6 +6455,7 @@ function trimToPlayhead(side) {
   pushUndo();
   if (side === "in" && t > c.start && t < clipEnd(c) - MIN_DUR) {
     const d = t - c.start;
+    if (c.props && c.props.motionSpec) c.props.motionStart = c.props.motionStart ?? c.start;   // the graphic keeps its origin
     c.start = t; c.in += d * clipSpeed(c); c.duration -= d;
   } else if (side === "out" && t > c.start + MIN_DUR && t < clipEnd(c)) {
     c.duration = t - c.start;
