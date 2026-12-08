@@ -75,7 +75,12 @@ async function soundRead(ffmpeg, file, at = 0, dur = null, timeoutMs = TIMEOUT_M
        passes the export; null fails it (EXPORT_AUDIO_FAILED). */
     const guessed = /detected only with low score|misdetection possible/i.test(r.stderr);
     const textOnly = /Stream #\d+:\d+[^\n]*: Subtitle:/.test(r.stderr) && !/Stream #\d+:\d+[^\n]*: (?:Video|Audio):/.test(r.stderr);
-    return { db: noSound && !guessed && !textOnly ? -Infinity : null, timedOut: r.timedOut };
+    /* "Matched no streams" is a file without a sound stream; -inf from volumedetect is a stream that is digitally
+       silent. Both used to come back as -Infinity, so a source with no sound track at all was read as "silent in its
+       file too" and the export passed (#394, PG 7479675767: a missing track is a failure, never a silence). */
+    return noSound && !guessed && !textOnly
+      ? { db: -Infinity, noStream: true, timedOut: r.timedOut }
+      : { db: null, timedOut: r.timedOut };
   }
   return { db: m[1] === "-inf" ? -Infinity : Number(m[1]), timedOut: r.timedOut };
 }
@@ -134,9 +139,11 @@ async function check(o) {
     if (silent) {
       const seen = new Map();
       for (const p of plan.audio) { const f = o.resolve(p.src); if (f) seen.set(f + "\0" + p.at.toFixed(3) + "\0a" + p.audioTrack, [f, p.at, p.dur, p.audioTrack]); }
-      const peaks = await pool([...seen.values()], ([f, at, dur, track]) => soundPeak(o.ffmpeg, f, at, dur, track));
-      // a source that couldn't be read never counts as silent (MC-14): the export can't be shown to be right
-      sound = peaks.some((db) => db == null || db > QUIET_DB);
+      const reads = await pool([...seen.values()], ([f, at, dur, track]) =>
+        soundRead(o.ffmpeg, f, at, dur, o.timeoutMs, o.run || run, track));
+      /* A source that couldn't be read never counts as silent (MC-14), and neither does one with no sound stream at
+         all (#394): the timeline says sound plays there, so a file without a track is a lost sound, not a quiet one. */
+      sound = reads.some((x) => x.noStream || x.db == null || x.db > QUIET_DB);
     }
   }
   const lost = [], quiet = [], unchecked = [];
