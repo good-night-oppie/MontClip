@@ -16801,7 +16801,8 @@ function drawMotionSpec(c, W, H, t) {
   if (!spec || runtime.paintingMatte) return;   // a graphic drawn into a matte would change what it cuts
   const M = self.MotionSchema, S = self.MontClipScenes;
   if (!M || !S) return;                     // the scripts are not loaded: nothing to draw, nothing to guess
-  const r = M.drawLayer(ctx2d, spec, { nowTicks: S.toTicks(t), clipStartTicks: S.toTicks(c.start), W, H });
+  const origin = c.props.motionStart != null ? c.props.motionStart : c.start;   // a split half keeps the first half's origin
+  const r = M.drawLayer(ctx2d, spec, { nowTicks: S.toTicks(t), clipStartTicks: S.toTicks(origin), W, H });
   runtime.motionRefusals = runtime.motionRefusals || new Map();
   if (r.drew) { runtime.motionRefusals.delete(c.id); return; }
   if (!r.reason || runtime.motionRefusals.get(c.id) === r.reason) return;
