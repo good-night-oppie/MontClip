@@ -5,14 +5,15 @@
 
    The editor sends a plan with /api/export/begin (app.js exportCheckPlan): at 8 moments of the range, the video clips on
    screen and where in their file they are, and up to 8 stretches of sound the mix plays. After the file is written:
-     • picture: the file's frames at those moments, a 16×9 grey copy each. Brightest cell ≤ BLACK in every one = black.
+     • picture: the file's frames at those moments, a 64×36 grey copy each. Mean under BLACK_MEAN, or under
+       NON_BLACK_MIN % of pixels off black, in every one = black (#394, PG 7479675767).
        Only then are the source frames read (ffmpeg -ss, the same media time the editor uses): one brighter than SOURCE_LIT
        means the footage had a picture the export lost.
-     • sound: silent = the measured loudness says so (delivery report), or the mix sent with the export peaks under
+     • sound: silent = the measured loudness says so (delivery report), or the mix sent with the export is under
        QUIET_DB, or there was no mix although the plan has sound. Only then are the sources' stretches read
-       (volumedetect): one louder than QUIET_DB means the footage had sound the export lost.
+       (astats, RMS level dB): one above QUIET_DB means the footage had sound the export lost.
      • each piece (MC-14): the editor names the pieces (第 N 段) whose sound was silent where the mix played them
-       (app.js exportSilentSegments). Each one's part of its file is read (volumedetect): louder than QUIET_DB there means
+       (app.js exportSilentSegments). Each one's part of its file is read (astats, RMS): above QUIET_DB there means
        the mix lost it — the export failed (EXPORT_AUDIO_FAILED, with N; the file is deleted); silent there too is a
        warning in the report (EXPORT_CLIP_SILENT, 「第 N 段是无声的」), so loud music over the whole export never hides it.
        A read that ran out of time (TIMEOUT_MS) is neither (#231 follow-up, Video on europa): the file is kept, with a warning
@@ -33,7 +34,7 @@ const BLACK_MEAN = 8;         // mean 8-bit luma below this is a black frame (PG
 const NON_BLACK_MIN = 1;      // and under this share of pixels off black is black too (a mostly-black frame)
 const BLACK = 40;          // 8-bit luma: limited-range black is 16; a dark but real shot has cells far above 40
 const SOURCE_LIT = 60;
-const QUIET_DB = -50;      // dBFS peak
+const QUIET_DB = -60;      // dBFS RMS (astats "RMS level dB"), the same number as app.js's EXPORT_QUIET_DB
 const PARALLEL = 4;
 const TIMEOUT_MS = 10000;  // one ffmpeg read of one piece; PG #394: past this it is unchecked, never a pass
 const MAX_POINTS = 64;
@@ -75,6 +76,8 @@ async function frameMax(ffmpeg, file, t) {
  *  `track`: which audio stream of the source to read — the one the timeline's entry picks (#397, #425): a recording whose
  *  voice is on track 1 while track 0 is the game (or silent) must be read on track 1, or a lost sound looks like a file
  *  that never had one. */
+/* The name says peak for history; what it answers is the RMS of the stretch (astats), which is what QUIET_DB judges
+   (#394). Keep the name: callers and tests use it, and renaming would move every one of them for no behaviour. */
 async function soundPeak(ffmpeg, file, at = 0, dur = null, track = 0) { return (await soundRead(ffmpeg, file, at, dur, TIMEOUT_MS, run, track)).db; }
 /** soundPeak's answer, and whether the read ran out of time: {db, timedOut}. timedOut says nothing about the file.
  *  A read stopped for time stays timedOut even when ffmpeg printed a max_volume (QQ on #238): on Linux / macOS it is
@@ -83,8 +86,13 @@ async function soundPeak(ffmpeg, file, at = 0, dur = null, track = 0) { return (
 async function soundRead(ffmpeg, file, at = 0, dur = null, timeoutMs = TIMEOUT_MS, runner = run, track = 0) {
   const map = "0:a:" + (Number.isInteger(track) && track >= 0 ? track : 0);
   const r = await runner(ffmpeg, ["-hide_banner", "-nostdin", "-nostats", ...(at > 0 ? ["-ss", String(at)] : []), "-i", file,
-    ...(dur > 0 ? ["-t", String(dur)] : []), "-map", map, "-af", "volumedetect", "-f", "null", "-"], "utf8", timeoutMs);
-  const m = /max_volume:\s*(-?[\d.]+|-inf)\s*dB/.exec(r.stderr);
+    ...(dur > 0 ? ["-t", String(dur)] : []), "-map", map, "-af", "astats", "-f", "null", "-"], "utf8", timeoutMs);
+  /* #394 (PG 7479675767): the sound is judged by its RMS, not its peak. volumedetect only ever printed max_volume (a
+     peak), so this reads astats' "RMS level dB" instead - a different measurement, not a different number. A peak with
+     no RMS is a read that measured nothing we can judge: null (unchecked), never a pass. astats prints one line per
+     channel plus an Overall; the loudest of them is the piece's RMS. */
+  const rms = [...r.stderr.matchAll(/RMS level dB:\s*(-?[\d.]+|-inf)/g)].map((x) => (x[1] === "-inf" ? -Infinity : Number(x[1])));
+  const m = rms.length ? [null, String(Math.max(...rms))] : null;
   if (!m) {
     // no sound stream at all, in older ffmpeg's words and in 8 / 9's ("Failed to set value '0:a:0' for option 'map'")
     const esc = map.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -100,7 +108,8 @@ async function soundRead(ffmpeg, file, at = 0, dur = null, timeoutMs = TIMEOUT_M
        file too" and the export passed (#394, PG 7479675767: a missing track is a failure, never a silence). */
     return noSound && !guessed && !textOnly
       ? { db: -Infinity, noStream: true, timedOut: r.timedOut }
-      : { db: null, timedOut: r.timedOut };
+      // finished, but nothing an RMS could be read from: a measurement that was not taken (#394, PG 7479675767)
+      : { db: null, timedOut: r.timedOut, noStats: !r.timedOut };
   }
   return { db: m[1] === "-inf" ? -Infinity : Number(m[1]), timedOut: r.timedOut };
 }
@@ -172,7 +181,11 @@ async function check(o) {
     const reads = await pool(silent, (p) => { const f = o.resolve(p.src); return f ? soundRead(o.ffmpeg, f, p.at, p.dur, o.timeoutMs, o.run || run, p.audioTrack) : { db: null, timedOut: false }; });
     // out of time: not known either way — kept, with a warning; sound there, or its file couldn't be read: lost — never
     // "silent in its file too"
-    silent.forEach((p, i) => (reads[i].timedOut ? unchecked : reads[i].db == null || reads[i].db > QUIET_DB ? lost : quiet).push({ n: p.n, t: p.t }));
+    /* #394 (PG 7479675767): a piece whose file was never measured is 未检 (kept, with a warning) - out of time, or a
+       read that finished without an RMS. Neither may pass as quiet, and neither deletes a file over a measurement that
+       did not happen. Only a measurement that says the piece has sound makes it lost. */
+    silent.forEach((p, i) => ((reads[i].timedOut || reads[i].noStats) ? unchecked : reads[i].db == null || reads[i].db > QUIET_DB ? lost : quiet)
+      .push({ n: p.n, t: p.t }));
   }
   return { ok: !picture && !sound && !lost.length, picture, sound, lost, quiet, unchecked, ms: Date.now() - t0 };
 }
