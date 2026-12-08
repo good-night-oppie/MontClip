@@ -230,7 +230,11 @@ async function check(o) {
     silent.forEach((p, i) => ((reads[i].timedOut || reads[i].noStats) ? unchecked : reads[i].db == null || reads[i].db > QUIET_DB ? lost : quiet)
       .push({ n: p.n, t: p.t }));
   }
-  return { ok: !picture && !sound && !lost.length, picture, sound, lost, quiet, unchecked, uncheckedPicture,
+  /* #463 (Deja, A): 未检 is not a pass. `ok` carries both kinds of unchecked now, so a caller cannot read
+     "no failure found" as "checked". The file is still kept - a read that ran out of time is not a reason to
+     delete the user's export - which is why ok:false and a kept file travel together. */
+  const passed = !picture && !sound && !lost.length && !unchecked.length && !uncheckedPicture;
+  return { ok: passed, picture, sound, lost, quiet, unchecked, uncheckedPicture,
     ms: Date.now() - t0 };
 }
 /** The reason code of a failed check (app.js CODE_TEXT says it in the interface language). */
