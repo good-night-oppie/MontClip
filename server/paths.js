@@ -504,8 +504,9 @@ function resolveSafeExportTarget(exportsDir, rawName, { dataDir, overwrite = fal
   };
 }
 
-/** Atomically pre-check and write a batch of export files [{role?, filename, content}] under exports/.
- *  Returns sanitized receipts with project-relative `/exports/...` paths only (never host paths). */
+/** Pre-validate, stage in private `.tmp` files, and publish a batch of export files [{role?, filename, content}] under exports/.
+ *  Never destructively unlinks an already-published public target path on mid-publish failure; preserves published targets
+ *  and displaced `.bak-*` backups with `EXPORT_ROLLBACK_INCOMPLETE`. Returns project-relative `/exports/...` receipts only. */
 function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false } = {}) {
   if (!Array.isArray(entries) || !entries.length) {
     const err = new Error("No export files to write");
@@ -540,7 +541,6 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
       content,
       buf: Buffer.from(content, "utf8"),
       tmp: null,
-      ownedStat: null,
     });
   }
 
@@ -559,21 +559,6 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
     }
   }
 
-  function verifyOwnedTarget(entry, cur) {
-    if (!cur || !cur.isFile()) return { owned: false, reasonCode: "TARGET_NOT_REGULAR_FILE" };
-    const st = entry.ownedStat;
-    if (!st || typeof st.ino !== "bigint" || typeof cur.ino !== "bigint" || st.ino <= 0n || cur.ino <= 0n) {
-      return { owned: false, reasonCode: "OWNERSHIP_UNVERIFIABLE" };
-    }
-    if (cur.dev !== st.dev || cur.ino !== st.ino) {
-      return { owned: false, reasonCode: "TARGET_REPLACED" };
-    }
-    if (cur.size !== st.size || cur.mtimeNs !== st.mtimeNs) {
-      return { owned: false, reasonCode: "TARGET_MODIFIED" };
-    }
-    return { owned: true, reasonCode: null };
-  }
-
   function linkOrCopyExcl(srcPath, destPath) {
     try {
       fs.linkSync(srcPath, destPath);
@@ -589,6 +574,12 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
   }
 
   function restoreBackupNoClobber(b) {
+    const bakStat = lstatBigIntOrNull(b.bak);
+    if (!bakStat || !bakStat.isFile()) {
+      const err = new Error("Backup entry is missing or not a regular file");
+      err.code = bakStat ? "EPERM" : "ENOENT";
+      throw err;
+    }
     const existing = lstatBigIntOrNull(b.file);
     if (existing) {
       const err = new Error("Target path already exists during backup restore");
@@ -607,7 +598,7 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
   }
 
   try {
-    // Stage 1: Always complete every write inside a private .tmp file before publishing any target path.
+    // Stage 1: Complete every write inside a private .tmp file before touching or publishing any public target path.
     for (let i = 0; i < plans.length; i++) {
       const plan = plans[i];
       const recheck = resolveSafeExportTarget(exportsDir, plan.filename, { dataDir, overwrite: overwrite === true });
@@ -620,7 +611,12 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
       const tmp = path.join(plan.realExports, `.nle-${batchId}-${i}.tmp`);
       plan.tmp = tmp;
       tmps.push(tmp);
-      fs.writeFileSync(tmp, plan.buf, { flag: "wx" });
+      try {
+        fs.writeFileSync(tmp, plan.buf, { flag: "wx" });
+      } catch (writeErr) {
+        if (writeErr && writeErr.code === "EEXIST") tmps.pop();
+        throw writeErr;
+      }
       const realTmp = realpathStrictSync(tmp);
       if (!isStrictlyInside(plan.realExports, realTmp)) {
         const err = new Error("Temporary export file escaped exports/");
@@ -628,8 +624,6 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
         err.code = "EXPORT_PATH_OUTSIDE_ROOT";
         throw err;
       }
-      const st = lstatBigIntOrNull(tmp);
-      plan.ownedStat = st && st.isFile() && typeof st.ino === "bigint" && st.ino > 0n ? st : null;
     }
 
     // Stage 2: When overwrite:true, move existing regular targets aside to visible single-segment backups.
@@ -681,11 +675,8 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
         err.code = isUnsafe ? "EXPORT_PATH_OUTSIDE_ROOT" : "EXPORT_EXISTS";
         throw err;
       }
-      let ownedStat = plan.ownedStat;
       try {
-        const mode = linkOrCopyExcl(plan.tmp, plan.file);
-        // Without a hardlink sharing the private .tmp inode, path-based post-copy stat cannot prove exclusive ownership.
-        if (mode !== "linked") ownedStat = null;
+        linkOrCopyExcl(plan.tmp, plan.file);
       } catch (commitMoveErr) {
         if (commitMoveErr && commitMoveErr.code === "EEXIST") {
           const nowStat = (() => { try { return lstatBigIntOrNull(plan.file); } catch { return null; } })();
@@ -706,7 +697,6 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
         file: plan.file,
         filename: plan.filename,
         relPath: plan.relPath,
-        ownedStat,
       });
       try { fs.unlinkSync(plan.tmp); } catch {}
       const realWritten = realpathStrictSync(plan.file);
@@ -725,49 +715,18 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
     }
 
     for (const b of backups) {
-      try { fs.rmSync(b.bak, { force: true }); } catch {}
+      try { fs.unlinkSync(b.bak); } catch {}
     }
   } catch (commitErr) {
-    const removedCommitted = [];
-    const preservedTargets = [];
-    const uncleanedCommitted = [];
-
-    for (let i = committed.length - 1; i >= 0; i--) {
-      const c = committed[i];
-      let cur = null;
-      try {
-        cur = lstatBigIntOrNull(c.file);
-      } catch (statErr) {
-        uncleanedCommitted.push({
-          filename: c.filename,
-          target: c.relPath,
-          reasonCode: String((statErr && statErr.code) || "STAT_FAILED"),
-        });
-        continue;
-      }
-      if (!cur) continue;
-      const check = verifyOwnedTarget(c, cur);
-      if (!check.owned) {
-        preservedTargets.push({
-          filename: c.filename,
-          target: c.relPath,
-          reasonCode: check.reasonCode,
-        });
-        continue;
-      }
-      try {
-        fs.unlinkSync(c.file);
-        removedCommitted.push(c.relPath);
-      } catch (unlinkErr) {
-        if (!unlinkErr || unlinkErr.code !== "ENOENT") {
-          uncleanedCommitted.push({
-            filename: c.filename,
-            target: c.relPath,
-            reasonCode: String((unlinkErr && unlinkErr.code) || "UNLINK_FAILED"),
-          });
-        }
-      }
-    }
+    // Never unlink or rm a published public target path: pathname unlink cannot atomically confirm
+    // ownership if another writer replaces the same filename in exports/. Preserve already-published
+    // targets and displaced .bak-* backups on disk, restore only unpublished targets whose public path
+    // is free, and report EXPORT_ROLLBACK_INCOMPLETE with project-relative paths.
+    const preservedTargets = committed.map((c) => ({
+      filename: c.filename,
+      target: c.relPath,
+      reasonCode: "PUBLISHED_TARGET_PRESERVED",
+    }));
 
     const restored = [];
     const retainedBackups = [];
@@ -788,7 +747,7 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
       }
     }
 
-    if (retainedBackups.length > 0 || preservedTargets.length > 0 || uncleanedCommitted.length > 0) {
+    if (retainedBackups.length > 0 || preservedTargets.length > 0) {
       const origCode = (commitErr && commitErr.code) || "EXPORT_INTERCHANGE_FAILED";
       const origMsg = String((commitErr && commitErr.message) || "Batch export failed");
       const keptText = retainedBackups
@@ -797,33 +756,25 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
       const preservedText = preservedTargets
         .map((p) => `${p.target} (${p.reasonCode})`)
         .join(", ");
-      const uncleanedText = uncleanedCommitted
-        .map((u) => `${u.target} (${u.reasonCode})`)
-        .join(", ");
       const detailParts = [
         origMsg,
         retainedBackups.length ? `retained backup(s): ${keptText}` : "",
-        preservedTargets.length ? `preserved target(s): ${preservedText}` : "",
-        uncleanedCommitted.length ? `uncleaned committed file(s): ${uncleanedText}` : "",
+        preservedTargets.length ? `preserved published target(s): ${preservedText}` : "",
       ].filter(Boolean);
-      const allConflict =
-        Boolean(commitErr && commitErr.status === 409) &&
-        uncleanedCommitted.length === 0 &&
+      const preserveHttpStatus =
+        Boolean(commitErr && (commitErr.status === 409 || commitErr.status === 403)) &&
         retainedBackups.every((b) => b.reasonCode === "EEXIST");
       const rollbackErr = new Error(`Batch export rollback incomplete — ${detailParts.join("; ")}`);
       rollbackErr.code = "EXPORT_ROLLBACK_INCOMPLETE";
-      rollbackErr.status = allConflict ? 409 : 500;
+      rollbackErr.status = preserveHttpStatus ? commitErr.status : 500;
       rollbackErr.originalCode = origCode;
       rollbackErr.cause = commitErr;
       rollbackErr.recovery = {
         status: "incomplete",
         originalCode: origCode,
         restored,
-        removedCommitted,
-        concurrentlyReplaced: preservedTargets,
         preservedTargets,
         retainedBackups,
-        uncleanedCommitted,
       };
       throw rollbackErr;
     }
@@ -832,17 +783,14 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
       commitErr.recovery = {
         status: "rolled_back",
         restored,
-        removedCommitted,
-        concurrentlyReplaced: [],
         preservedTargets: [],
         retainedBackups: [],
-        uncleanedCommitted: [],
       };
     }
     throw commitErr;
   } finally {
     for (const tmp of tmps) {
-      try { fs.rmSync(tmp, { force: true }); } catch {}
+      try { fs.unlinkSync(tmp); } catch {}
     }
   }
   return receipts;
