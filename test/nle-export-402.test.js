@@ -1173,3 +1173,158 @@ test("8. Concurrent target creation, committed-file ownership & non-swallowed re
     0
   );
 });
+
+test("9. Non-overwrite partial staging failure & zero-inode / unverified-ownership preservation (QQ review #451 round 3)", (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mc-nle402-own-"));
+  const exportsDir = path.join(dataDir, "exports");
+  fs.mkdirSync(exportsDir, { recursive: true });
+  t.after(() => {
+    try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+  });
+
+  const doc = {
+    name: "OwnBatch",
+    fps: 24,
+    media: [{ id: "m1", name: "clip.mp4", src: "/media/clip.mp4", duration: 30 }],
+    tracks: [{ id: "V1", kind: "video" }],
+    clips: [{ id: "c1", track: "V1", kind: "video", mediaId: "m1", name: "Shot1", start: 0, in: 1, duration: 4 }],
+    captions: { tracks: [{ id: "cap1", cues: [{ start: 0.5, end: 2.0, text: "Hello" }] }] },
+  };
+  const batch = NleExport.serializeInterchange(doc, { format: "all", filename: "own_cut" });
+  assert.equal(batch.files.length, 5);
+
+  const origWriteFileSync = fs.writeFileSync;
+  const origLstatSync = fs.lstatSync;
+  const origLinkSync = fs.linkSync;
+
+  // 9a. overwrite:false partial write failure mid-staging while another writer creates the target path:
+  // writes happen strictly in private .tmp files before publish, so concurrent writer's target is NEVER unlinked!
+  const otherOtio = Buffer.from("OTHER_WRITER_OTIO_9A", "utf8");
+  const otherFcpxml = Buffer.from("OTHER_WRITER_FCPXML_9A", "utf8");
+  let tmpWrites9a = 0;
+  fs.writeFileSync = function patchedWrite9a(file, data, options) {
+    if (typeof file === "string" && file.endsWith(".tmp")) {
+      tmpWrites9a++;
+      if (tmpWrites9a === 2) {
+        // Another writer concurrently lands files at target paths 0 and 1 right before 2nd .tmp hits ENOSPC
+        origWriteFileSync.call(this, path.join(exportsDir, batch.files[0].filename), otherOtio);
+        origWriteFileSync.call(this, path.join(exportsDir, batch.files[1].filename), otherFcpxml);
+        origWriteFileSync.call(this, file, Buffer.from("PARTIAL_TMP_9A", "utf8"), options);
+        const err = new Error("ENOSPC: disk full while staging 2nd .tmp");
+        err.code = "ENOSPC";
+        throw err;
+      }
+    }
+    return origWriteFileSync.call(this, file, data, options);
+  };
+  try {
+    assert.throws(
+      () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: false }),
+      (err) => err && err.code === "ENOSPC"
+    );
+  } finally {
+    fs.writeFileSync = origWriteFileSync;
+  }
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[0].filename)), otherOtio), 0);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[1].filename)), otherFcpxml), 0);
+  assert.deepEqual(
+    fs.readdirSync(exportsDir).sort(),
+    [batch.files[0].filename, batch.files[1].filename].sort(),
+    "both concurrent writer files preserved and zero .tmp left behind"
+  );
+
+  // 9b. Unreliable / zero inode (ino === 0n) + concurrent target replacement on overwrite:false:
+  // unknown ownership MUST NOT be treated as owned, MUST NOT unlink concurrent writer's file, and MUST return EXPORT_ROLLBACK_INCOMPLETE!
+  for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
+  const otherNoIno0 = Buffer.from("OTHER_WRITER_ZERO_INO_0", "utf8");
+  const otherNoIno1 = Buffer.from("OTHER_WRITER_ZERO_INO_1", "utf8");
+  fs.lstatSync = function zeroInoLstat(p, opts) {
+    const st = origLstatSync.call(this, p, opts);
+    if (st && opts && opts.bigint) {
+      return Object.create(Object.getPrototypeOf(st), {
+        ...Object.getOwnPropertyDescriptors(st),
+        ino: { value: 0n, enumerable: true },
+      });
+    }
+    return st;
+  };
+  let pubLinks9b = 0;
+  fs.linkSync = function patchedLink9b(src, dest) {
+    if (String(src).endsWith(".tmp")) {
+      pubLinks9b++;
+      if (pubLinks9b === 1) {
+        const r = origLinkSync.call(this, src, dest);
+        // Concurrent writer replaces target 0 and creates target 1!
+        fs.rmSync(path.join(exportsDir, batch.files[0].filename), { force: true });
+        fs.writeFileSync(path.join(exportsDir, batch.files[0].filename), otherNoIno0);
+        fs.writeFileSync(path.join(exportsDir, batch.files[1].filename), otherNoIno1);
+        return r;
+      }
+    }
+    return origLinkSync.call(this, src, dest);
+  };
+  let err9b = null;
+  try {
+    Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: false });
+  } catch (e) {
+    err9b = e;
+  } finally {
+    fs.linkSync = origLinkSync;
+    fs.lstatSync = origLstatSync;
+  }
+  assert.ok(err9b);
+  assert.equal(err9b.code, "EXPORT_ROLLBACK_INCOMPLETE");
+  assert.equal(err9b.status, 409);
+  assert.equal(err9b.originalCode, "EXPORT_EXISTS");
+  assert.equal(err9b.recovery.status, "incomplete");
+  assert.equal(err9b.recovery.preservedTargets.length, 1);
+  assert.equal(err9b.recovery.preservedTargets[0].target, "exports/" + batch.files[0].filename);
+  assert.equal(err9b.recovery.preservedTargets[0].reasonCode, "OWNERSHIP_UNVERIFIABLE");
+  assert.equal(err9b.message.includes("exports/" + batch.files[0].filename), true);
+  assert.equal(err9b.message.includes(dataDir), false);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[0].filename)), otherNoIno0), 0);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[1].filename)), otherNoIno1), 0);
+  assert.deepEqual(
+    fs.readdirSync(exportsDir).sort(),
+    [batch.files[0].filename, batch.files[1].filename].sort(),
+    "concurrent writer files preserved under zero-inode rollback and zero .tmp left"
+  );
+
+  // 9c. overwrite:false WITH reliable inode, target 0 replaced by concurrent writer before target 1 conflicts:
+  // preserves concurrent writer's file and returns EXPORT_ROLLBACK_INCOMPLETE with TARGET_REPLACED even without .bak files!
+  for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
+  const otherWithIno0 = Buffer.from("OTHER_WRITER_REAL_INO_0", "utf8");
+  const otherWithIno1 = Buffer.from("OTHER_WRITER_REAL_INO_1", "utf8");
+  let pubLinks9c = 0;
+  fs.linkSync = function patchedLink9c(src, dest) {
+    if (String(src).endsWith(".tmp")) {
+      pubLinks9c++;
+      if (pubLinks9c === 1) {
+        const r = origLinkSync.call(this, src, dest);
+        fs.rmSync(path.join(exportsDir, batch.files[0].filename), { force: true });
+        fs.writeFileSync(path.join(exportsDir, batch.files[0].filename), otherWithIno0);
+        fs.writeFileSync(path.join(exportsDir, batch.files[1].filename), otherWithIno1);
+        return r;
+      }
+    }
+    return origLinkSync.call(this, src, dest);
+  };
+  let err9c = null;
+  try {
+    Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: false });
+  } catch (e) {
+    err9c = e;
+  } finally {
+    fs.linkSync = origLinkSync;
+  }
+  assert.ok(err9c);
+  assert.equal(err9c.code, "EXPORT_ROLLBACK_INCOMPLETE");
+  assert.equal(err9c.status, 409);
+  assert.equal(err9c.recovery.preservedTargets.length, 1);
+  assert.equal(err9c.recovery.preservedTargets[0].target, "exports/" + batch.files[0].filename);
+  assert.equal(err9c.recovery.preservedTargets[0].reasonCode, "TARGET_REPLACED");
+  assert.equal(err9c.message.includes("exports/" + batch.files[0].filename), true);
+  assert.equal(err9c.message.includes(dataDir), false);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[0].filename)), otherWithIno0), 0);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[1].filename)), otherWithIno1), 0);
+});
