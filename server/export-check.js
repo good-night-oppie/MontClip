@@ -91,8 +91,13 @@ async function soundRead(ffmpeg, file, at = 0, dur = null, timeoutMs = TIMEOUT_M
      peak), so this reads astats' "RMS level dB" instead - a different measurement, not a different number. A peak with
      no RMS is a read that measured nothing we can judge: null (unchecked), never a pass. astats prints one line per
      channel plus an Overall; the loudest of them is the piece's RMS. */
-  const rms = [...r.stderr.matchAll(/RMS level dB:\s*(-?[\d.]+|-inf)/g)].map((x) => (x[1] === "-inf" ? -Infinity : Number(x[1])));
-  const m = rms.length ? [null, String(Math.max(...rms))] : null;
+  /* astats prints one line per channel plus an Overall. QQ on #463: the page pools every channel (one RMS over all
+     samples), which is astats' Overall - so the check reads the Overall line, not the loudest channel (they differ by
+     3 dB on a one-sided source, and more on 5.1). When no Overall line is there, the loudest channel is all we have. */
+  const overall = /Overall[\s\S]{0,400}?RMS level dB:\s*(-?[\d.]+|-inf)/.exec(r.stderr);
+  const anyRms = [...r.stderr.matchAll(/RMS level dB:\s*(-?[\d.]+|-inf)/g)].map((x) => (x[1] === "-inf" ? -Infinity : Number(x[1])));
+  const pick = overall ? (overall[1] === "-inf" ? -Infinity : Number(overall[1])) : (anyRms.length ? Math.max(...anyRms) : null);
+  const m = pick == null ? null : [null, String(pick)];
   if (!m) {
     // no sound stream at all, in older ffmpeg's words and in 8 / 9's ("Failed to set value '0:a:0' for option 'map'")
     const esc = map.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -108,8 +113,11 @@ async function soundRead(ffmpeg, file, at = 0, dur = null, timeoutMs = TIMEOUT_M
        file too" and the export passed (#394, PG 7479675767: a missing track is a failure, never a silence). */
     return noSound && !guessed && !textOnly
       ? { db: -Infinity, noStream: true, timedOut: r.timedOut }
-      // finished, but nothing an RMS could be read from: a measurement that was not taken (#394, PG 7479675767)
-      : { db: null, timedOut: r.timedOut, noStats: !r.timedOut };
+      /* #463 (QQ): a read that did not fail but shows no sound statistics at all is not the same as a read that ran and
+         simply had no RMS line. A file ffmpeg could not open (a truncated MP4, junk bytes) must stay EXPORT_AUDIO_FAILED
+         - the file is deleted - and never be softened into 未检 (kept, with a warning). So noStats needs positive proof
+         that the decoder actually measured sound: any statistic line from the filter. */
+      : { db: null, timedOut: r.timedOut, noStats: !!r.ok && !r.timedOut && /(?:RMS level dB|Peak level dB|n_samples|max_volume|mean_volume):/i.test(r.stderr) };
   }
   return { db: m[1] === "-inf" ? -Infinity : Number(m[1]), timedOut: r.timedOut };
 }
@@ -183,7 +191,9 @@ async function check(o) {
     // "silent in its file too"
     /* #394 (PG 7479675767): a piece whose file was never measured is 未检 (kept, with a warning) - out of time, or a
        read that finished without an RMS. Neither may pass as quiet, and neither deletes a file over a measurement that
-       did not happen. Only a measurement that says the piece has sound makes it lost. */
+       did not happen. Only a measurement that says the piece has sound makes it lost. #463 (QQ): -60 is the line and it
+       lands on the same side in both places - audible only above -60, so exactly -60 is silent; app.js writes the same
+       rule as `rms <= EXPORT_QUIET_DB`. */
     silent.forEach((p, i) => ((reads[i].timedOut || reads[i].noStats) ? unchecked : reads[i].db == null || reads[i].db > QUIET_DB ? lost : quiet)
       .push({ n: p.n, t: p.t }));
   }
