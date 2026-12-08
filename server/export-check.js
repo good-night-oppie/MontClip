@@ -153,32 +153,23 @@ function cleanPlan(plan) {
     + Math.max(0, ((plan && plan.silent) || []).length - MAX_POINTS);
   /* Thin the raw list, not the 4096-guard slice: the guard is about what one plan may carry, while what a slow
      machine can actually read is a separate question, and the last point has to stay the last point of the film. */
-  /* #463 (QQ): thinning may only take optional samples. A point the page marked `must` - the first frame, the last
-     frame, and half a second either side of every cut - is never given up: it takes its place first, and the even
-     filling happens with whatever room is left. If there are more must points than MAX_SAMPLES the plan simply gets
-     bigger than the budget, because a check that skips a cut is not a check. */
+  /* #463 (PG, comment 7509379978): at or below MAX_SAMPLES every point is measured - no thinning at all, because
+     there is nothing to save. Above it the first and last points are kept and the rest are taken evenly, which
+     covers the film without promising that every cut got its own sample: that promise is what this cannot keep. */
   const rawVideo = (plan && Array.isArray(plan.video) ? plan.video : [])
-    .map((p) => (p && typeof p.src === "string" && num(p.t) != null && num(p.at) != null
-      ? { t: num(p.t), src: p.src, at: num(p.at), must: p.must === true || p.must === 1 } : null))
+    .map((p) => (p && typeof p.src === "string" && num(p.t) != null && num(p.at) != null ? { t: num(p.t), src: p.src, at: num(p.at) } : null))
     .filter(Boolean);
-  const seenMust = new Set();
-  const must = rawVideo.filter((p) => p.must && !seenMust.has(p.t) && seenMust.add(p.t));
-  const optional = rawVideo.filter((p) => !p.must);
+  const planned = rawVideo.length;
   let thinned = 0;
   if (rawVideo.length > MAX_SAMPLES) {
-    const room = Math.max(0, MAX_SAMPLES - must.length);
-    const picked = must.slice();
-    if (room > 0 && optional.length) {
-      for (let i = 0; i < room; i++) picked.push(optional[Math.round(i * (optional.length - 1) / Math.max(1, room - 1))]);
-    }
+    const picked = [];
+    for (let i = 0; i < MAX_SAMPLES; i++) picked.push(rawVideo[Math.round(i * (rawVideo.length - 1) / (MAX_SAMPLES - 1))]);
     const seen = new Set();
     video.push(...picked.filter((p) => (seen.has(p.t) ? false : seen.add(p.t))).sort((a, b) => a.t - b.t));
     thinned = rawVideo.length - video.length;
   } else {
     video.push(...rawVideo.slice(0, MAX_POINTS).sort((a, b) => a.t - b.t));
-    thinned = Math.max(0, rawVideo.length - video.length);
   }
-  const mustTotal = rawVideo.filter((p) => p.must).length;
   for (const p of (plan && Array.isArray(plan.audio) ? plan.audio : []).slice(0, MAX_POINTS)) {
     const track = p && Number.isInteger(p.audioTrack) && p.audioTrack >= 0 && p.audioTrack < 64 ? p.audioTrack : 0;
     /* noAudio: the page already knows this file has no sound stream at all (#463 review); an export without sound
@@ -192,8 +183,8 @@ function cleanPlan(plan) {
         audioTrack: Number.isInteger(p.audioTrack) && p.audioTrack >= 0 && p.audioTrack < 64 ? p.audioTrack : 0 });
   }
   const out = { video, audio, silent };
-  if (thinned) { out.sampled = video.length; out.thinned = thinned; }
-  if (mustTotal) out.must = mustTotal;
+  /* PG: three numbers, so the page can say what was measured without claiming what was not. */
+  out.planned = planned; out.sampled = video.length; out.thinned = thinned;
   if (dropped) out.dropped = dropped;
   return out;
 }
@@ -279,7 +270,7 @@ async function check(o) {
      delete the user's export - which is why ok:false and a kept file travel together. */
   const passed = !picture && !sound && !lost.length && !unchecked.length && !uncheckedPicture;
   return { ok: passed, picture, sound, lost, quiet, unchecked, uncheckedPicture, unread,
-    sampled: plan.video.length, thinned: plan.thinned || 0, must: plan.must || 0, missedMust,
+    planned: plan.planned != null ? plan.planned : plan.video.length, sampled: plan.video.length, thinned: plan.thinned || 0,
     ms: Date.now() - t0 };
 }
 /** The reason code of a failed check (app.js CODE_TEXT says it in the interface language). */
