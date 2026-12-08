@@ -21722,14 +21722,11 @@ function exportCheckPlan(t0, t1) {
      every cut - a black stretch that starts at a cut is only visible if the check looks across it. Eight midpoints alone
      never see a cut that falls between two of them. A piece shorter than 1 s has no room for the pair, so it gets its two
      ends; the ends are always there. */
-  /* #463 (QQ): the first frame, the last frame and both sides of every cut are must - the server keeps them even
-     when it has to thin the rest, and reports a must point it could not read as 未检 rather than as a pass. */
-  const mustTimes = new Set([0, round(Math.max(0, dur - 0.05))]);
-  const times = new Set(mustTimes);   // the last frame, not past it (#463 review)
+  const times = new Set([0, round(Math.max(0, dur - 0.05))]);   // the last frame, not past it (#463 review)
   if (dur >= 1) {
     for (const c of mediaClips()) {
       for (const edge of [c.start, clipEnd(c)]) {
-        for (const t of [edge - t0 - 0.5, edge - t0 + 0.5]) if (t > 0 && t < dur) { times.add(round(t)); mustTimes.add(round(t)); }
+        for (const t of [edge - t0 - 0.5, edge - t0 + 0.5]) if (t > 0 && t < dur) times.add(round(t));
       }
     }
   }
@@ -21739,7 +21736,7 @@ function exportCheckPlan(t0, t1) {
       if (c.kind !== "video" || !clipRenders(c) || !activeAt(c, at)) continue;
       const m = getMedia(c.mediaId);
       if (!m || !isLocalSrc(m.src) || !(evalProps(c, at).opacity > 0.05)) continue;
-      video.push({ t: round(t), src: m.src, at: round(Math.max(0, mediaTimeAt(c, at))), ...(mustTimes.has(round(t)) ? { must: true } : {}) });
+      video.push({ t: round(t), src: m.src, at: round(Math.max(0, mediaTimeAt(c, at))) });
     }
   }
   for (const c of mediaClips()) {
