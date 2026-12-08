@@ -139,7 +139,7 @@ test("agent: addComp, inComp, precompose, updateComp, removeComp and the compact
   assert.equal(comp("badge").clips.find((c) => c.id === "ring").props.shapes[0].stroke, "#ffd166");
   assert.equal(doc().clips.length, 4, "nothing leaked onto the main timeline");
 
-  r = await patch({ op: "precompose", ids: ["c_v", c_t"], name: "Intro", id: "intro" });
+  r = await patch({ op: "precompose", ids: ["c_v", "c_t"], name: "Intro", id: "intro" });
   assert.equal(r.isError, false, r.text);
   assert.deepEqual(comp("intro").clips.map((c) => c.id).sort(), ["c_t", "c_v"]);
   assert.ok(doc().clips.some((c) => c.kind === "comp" && c.compId === "intro"));
@@ -168,10 +168,10 @@ test("agent: addComp, inComp, precompose, updateComp, removeComp and the compact
   assert.equal(doc().master, undefined, "the master chain was left alone");
 
   const compact = await mcp.callTool("montclip_get_project", { compact: true });
-  assert.match(compact.text, /c_b V3 2s\3s comp\(badge\)/);
+  assert.match(compact.text, /c_b V3 2s\+3s comp\(badge\)/);
   assert.match(compact.text, /COMPS \(2\)/);
   assert.match(compact.text, /badge "Badge" 400x400 3s, 3 clips/);
-  assert.match(compact.text, / {4}ring V1 0s\3s shape/);
+  assert.match(compact.text, / {4}ring V1 0s\+3s shape/);
 
   // a whole document with a comp loop is refused
   const bad = doc();
