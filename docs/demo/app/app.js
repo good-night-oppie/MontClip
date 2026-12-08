@@ -7878,7 +7878,16 @@ function startClipGesture(e, c, mode, collapseOnClick) {
       d = Math.max(d, -Math.min(...group.map((x) => groupOrig.get(x.id).start)));
       /* QQ on #452: a move carries the graphic's origin with the clip, so the same moment of the clip shows the same
          moment of the graphic where it lands. */
-      for (const x of group) { const was = x.start, to = groupOrig.get(x.id).start + d; EDIT.shiftMotionOrigin(x, to - was); x.start = to; }
+      /* QQ on #452: a move carries the graphic's origin with the clip - computed here rather than through EDIT, because
+         this handler is also run outside the page (the drag tests) where EDIT does not exist. */
+      for (const x of group) {
+        const was = x.start, to = groupOrig.get(x.id).start + d;
+        if (x.props && x.props.motionSpec) {
+          const origin = x.props.motionStart != null ? x.props.motionStart : was;
+          x.props.motionStart = +(origin + (to - was)).toFixed(4);
+        }
+        x.start = to;
+      }
       // Dragged clip may change track; its AV-linked partner stays on its own lane
       const tk = trackAtEvent(ev);
       if (tk) {
