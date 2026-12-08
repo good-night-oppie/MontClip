@@ -46,7 +46,7 @@ test('the two new sentences (JJ 定稿, #238): number and time for a piece with 
     for (const l of ['zh-CN', 'en']) a.doesNotMatch(V.t(l, k, v), /解码|buffer|decode|超时|timeout|\{n\}|\{time\}/i, `${l} ${k}`);
 });
 
-test('a piece whose file takes too long to read is not "unreadable": the file is kept, with a warning to listen to it', { skip: noFf }, async (t) => {
+test('a piece whose file takes too long to read is not "unreadable": the file is kept, with a warning - and it is not a pass either', { skip: noFf }, async (t) => {
   const dir = tmp(t, 'mcto-');
   const frag = path.join(dir, 'frag.mp4'), junk = path.join(dir, 'junk.mp4'), out = path.join(dir, 'out.wav');
   fragmentedQuiet(frag);
@@ -61,7 +61,7 @@ test('a piece whose file takes too long to read is not "unreadable": the file is
   a.deepEqual([r0.ok, r0.lost, r0.unchecked], [true, [], []]); a.deepEqual(r0.quiet, [{ n: 2, t: 10 }, { n: null, t: 75 }]);
   // out of time (the slow disk): neither lost nor quiet — the file stays, with a warning per piece
   const r = await C.check({ ffmpeg: FF.path('ffmpeg'), file: out, plan, resolve, silent: false, mix: null, timeoutMs: 1 });
-  a.equal(r.ok, true, 'not a failure: ' + JSON.stringify(r));
+  a.equal(r.ok, false, 'not a pass, not a failure either (the verdict carries 未检 since A): ' + JSON.stringify(r));
   a.deepEqual([r.lost, r.quiet], [[], []]); a.deepEqual(r.unchecked, [{ n: 2, t: 10 }, { n: null, t: 75 }]);
   a.equal(C.failCode(r), null);
   const report = C.warningReport(r.quiet, r.unchecked);
