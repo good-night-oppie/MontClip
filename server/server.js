@@ -773,7 +773,11 @@ async function blankCheck(sess, file, loud, soundless = false) {
     sess.quiet = r.quiet;   // pieces silent in their files too: a warning in the report (ExportCheck.withQuiet)
     sess.unchecked = r.unchecked;   // pieces whose file took too long to read: the file is kept, with a warning
     sess.uncheckedPicture = !!r.uncheckedPicture;   // part of the picture could not be read (#463): not a pass, file kept
-    return r.ok ? null : { code: ExportCheck.failCode(r), params: ExportCheck.failParams(r), error: ExportCheck.failText(r), check: r };
+    /* #463 (Deja): ok:false means "not a pass", which is not the same as "the export is broken". An export whose check
+       ran out of time still produced its file and gets a warning in the report; only a measured failure (black picture,
+       lost sound, an unreadable piece) is an error here. Reading ok as the error switch turned 未检 into 静音. */
+    const failed = r.picture || r.sound || (r.lost && r.lost.length > 0);
+    return failed ? { code: ExportCheck.failCode(r), params: ExportCheck.failParams(r), error: ExportCheck.failText(r), check: r } : null;
   } catch { return null; }   // a check that cannot run never fails an export
 }
 /** Spawn one ffmpeg per output of a delivery session. */
