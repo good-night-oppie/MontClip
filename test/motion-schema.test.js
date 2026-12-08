@@ -273,3 +273,17 @@ test("a lower third reads from its own left edge, whatever the caller's text ali
     assert.equal(ctx.textAlign, "left", "the component sets its own alignment (" + align + ")");
   }
 });
+
+test("a component name must be one of ours, not something the prototype chain offers", () => {
+  for (const name of ["toString", "constructor", "__proto__", "hasOwnProperty", "valueOf"]) {
+    const spec = { schema: "montclip.motion", version: 1, component: name, params: {} };
+    const v = M.validate(spec);
+    assert.equal(v.ok, false, "component " + name);
+    assert.match(M.describeErrors(v), /unknown component/, "component " + name);
+
+    const { ctx, calls } = recorder();
+    const r = M.draw(ctx, spec, { ticks: 1, W: 100, H: 100 });
+    assert.equal(r.drew, false, "draw " + name);
+    assert.equal(calls.length, 0, "nothing painted for " + name);
+  }
+});
