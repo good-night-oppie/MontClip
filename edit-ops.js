@@ -312,6 +312,9 @@
       const right = {
         ...c, id: "c_" + uid(), props: { ...c.props },
         start: t, in: +(timeAt(c, t)).toFixed(4), duration: clipEnd(c) - t,
+        /* A motion graphic counts its life from the picture it belongs to. Without this the right half would
+           restart the graphic (a lower third reappears mid-shot), so the original start travels with it. */
+        ...(c.props && c.props.motionSpec ? { props: { ...c.props, motionStart: c.props.motionStart ?? c.start } } : {}),
         keyframes: shiftKF(c.keyframes, cut, clipEnd(c) - t),
         transitionIn: undefined,
         linkedId: undefined,
