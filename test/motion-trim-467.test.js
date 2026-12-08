@@ -55,16 +55,6 @@ test('a plain clip with no graphic is untouched by all of this (#467 review)', (
   a.equal(+c.duration.toFixed(4), 3, 'and so does its length');
 });
 
-test('a transition pushes the group left, and the origins travel with it (#467)', () => {
-  const src = (id, start, dur, ind) => ({ id, kind: "video", start, in: ind, duration: dur, track: "V1", props: { motionSpec: spec } });
-  const { doc, E } = setup([src("a", 0, 4, 0), src("b", 4, 5, 2)]);          // b has 2 s of head handle
-  const b = doc.clips[1];
-  const before = elapsed(b, 6);
-  E.crossfadeCut(doc.clips[0], doc.clips[1], 1);
-  a.ok(b.start < 4, 'the right group came left for the crossfade: ' + b.start);
-  a.equal(elapsed(b, +(b.start + 2).toFixed(4)), before, 'its graphic did not jump');
-});
-
 /* What this case proves, exactly: look at one timeline instant. If the material shown at that instant did not
    change, the graphic must not change either. It does NOT prove that the graphic follows a position inside the
    clip - a reader who confuses the two will move the timeline (compare t=7 with t=8) and get a false failure,
@@ -116,4 +106,16 @@ test('the drag base carries motionStart, so three steps add to 3 and not to 6 (#
   const withoutRestore = [1, 2, 3].reduce((o, d) => o + d, 0);          // 6
   a.equal(withRestore, 3, 'three steps land on the origin plus 3');
   a.notEqual(withoutRestore, withRestore, 'and that is not what adding step on step would give');
+});
+
+test('a crossfade moves start and In together, so the graphic keeps its origin (#467 review)', () => {
+  const src = (id, start, dur, ind) => ({ id, kind: "video", start, in: ind, duration: dur, track: "V1", props: { motionSpec: spec } });
+  const { doc, E } = setup([src("a", 0, 4, 0), src("b", 4, 5, 2)]);          // b has 2 s of head handle
+  const b = doc.clips[1];
+  const at = 6;
+  const matBefore = b.in + (at - b.start), progBefore = elapsed(b, at);
+  E.crossfadeCut(doc.clips[0], doc.clips[1], 1);
+  a.ok(b.start < 4, 'the right group came left for the crossfade: ' + b.start);
+  a.equal(+(b.in + (at - b.start)).toFixed(4), +matBefore.toFixed(4), 'the material at 6 s did not change');
+  a.equal(elapsed(b, at), progBefore, 'so the graphic at 6 s did not change either');
 });

@@ -1076,7 +1076,10 @@
         for (const x of ga) x.duration = +(x.duration + e1).toFixed(4);
         for (const x of gb) {
           const sp = clipSpeed(x);
-          shiftMotionOrigin(x, -e2);
+          /* Both start and In move by e2, so the material under any timeline instant is unchanged - and the graphic
+             hangs on the material. It must keep its origin, not travel (#467 review): shifting it here advanced the
+             animation on frames that did not change. */
+          markMotionOrigin(x);
           x.start = +(x.start - e2).toFixed(4);
           x.in = +Math.max(0, x.in - e2 * sp).toFixed(4);
           x.duration = +(x.duration + e2).toFixed(4);
