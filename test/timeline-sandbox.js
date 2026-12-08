@@ -29,18 +29,18 @@ const MIN_DUR = +/const MIN_DUR = ([\d.]+);/.exec(SRC)[1];
 const CODE = [
   slice("function isTrackEnabled(", "function syncTrackDisabledUI("),
   slice("function audioTrackIds(", "function nextTrackId("),
-  slice("function defaultTrackFor(", "function syncLinkedTiming("),
+  slice("function defaultTrackFor(", "function audioChannelShort("),
   slice("function toastNoSourceTarget(", "/** Apply Source In→Out to a timeline clip"),
   slice("function deleteSelected(", "const GAP_EPS = "),
   slice("const GAP_EPS = ", "function clearFocusedTransition("),
-  slice("function splitAtPlayhead(", "function trimToPlayhead("),
+  slice("function splitAtPlayhead(", "/** Lift (;) removes IN→OUT"),
   slice("/** Lift (;) removes IN→OUT", "function hasWorkArea("),
 ].join("\n");
 
 const EXPORTS = [
   "sourceEditTracks", "placeSourceWindowClips", "punchTrackRange", "insertSourceAtPlayhead",
   "replaceSourceAtPlayhead", "deleteSelected", "rippleDeleteSelected", "duplicateSelectedToOverlay", "closeGapAtPlayhead",
-  "splitAtPlayhead", "relinkClips", "toggleClipsDisabled", "toggleClipsLocked",
+  "splitAtPlayhead", "trimToPlayhead", "relinkClips", "toggleClipsDisabled", "toggleClipsLocked",
   "toggleLinkSelected", "linkRefusal", "isGroupLocked", "isEditTarget", "clipRenders",
   "rippleTrim", "rollEdit", "slipClip", "slideClip", "liftExtract", "adjacentClip",
   "crossfadeCuts", "crossfadeCut", "crossfadeSelected",
