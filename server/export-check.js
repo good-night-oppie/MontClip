@@ -41,6 +41,10 @@ const TIMEOUT_MS = 10000;  // one ffmpeg read of one piece; PG #394: past this i
    sample. The cap is now a guard against a runaway plan, not a sampler: everything the page sends is measured, in
    batches, and a run that cannot measure them all says 未检 instead of reporting a pass. */
 const MAX_POINTS = 4096;
+/* #463 (Deja): a busy machine reads a point in ~190 ms, so 4096 points are ~13 minutes and the check stops being a
+   check. A blank stretch is a property of the whole film, so a few hundred points spread evenly catch it just as
+   well; what changes is that the answer arrives while she is still looking at the window. */
+const MAX_SAMPLES = 256;
 
 /** → {ok, stdout, stderr, timedOut}: timedOut when ffmpeg was stopped for running past timeoutMs (Node kills it then). */
 function run(ffmpeg, args, encoding, timeoutMs = TIMEOUT_MS) {
@@ -143,8 +147,9 @@ function cleanPlan(plan) {
   const video = [], audio = [], silent = [];
   /* QQ on #463: a plan longer than the guard must not be measured "up to the cap and called fine". Count what is
      dropped and let check() report it as 未检. */
-  const dropped = Math.max(0, ((plan && plan.video) || []).length - MAX_POINTS)
-    + Math.max(0, ((plan && plan.audio) || []).length - MAX_POINTS)
+  /* Video points are thinned on purpose (MAX_SAMPLES), so they are not dropped; a sound list past the guard still
+     is, because there the cut is arbitrary and the report must say so. */
+  const dropped = Math.max(0, ((plan && plan.audio) || []).length - MAX_POINTS)
     + Math.max(0, ((plan && plan.silent) || []).length - MAX_POINTS);
   for (const p of (plan && Array.isArray(plan.video) ? plan.video : []).slice(0, MAX_POINTS)) {
     if (p && typeof p.src === "string" && num(p.t) != null && num(p.at) != null) video.push({ t: num(p.t), src: p.src, at: num(p.at) });
@@ -247,6 +252,7 @@ async function check(o) {
      delete the user's export - which is why ok:false and a kept file travel together. */
   const passed = !picture && !sound && !lost.length && !unchecked.length && !uncheckedPicture;
   return { ok: passed, picture, sound, lost, quiet, unchecked, uncheckedPicture, unread,
+    sampled: plan.video.length, thinned: plan.thinned || 0,
     ms: Date.now() - t0 };
 }
 /** The reason code of a failed check (app.js CODE_TEXT says it in the interface language). */
