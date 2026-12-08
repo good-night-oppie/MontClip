@@ -228,9 +228,22 @@ async function check(o) {
          blank-picture report. Those moments stay reported as unread (uncheckedPicture above). */
       const wasRead = new Set(times.filter((_, i) => outs[i] != null));
       const seen = new Map();
-      for (const p of plan.video) { if (!wasRead.has(p.t)) continue; const f = o.resolve(p.src); if (f) seen.set(f + "\0" + p.at.toFixed(3), [f, p.at]); }
+      let unresolved = 0;
+      for (const p of plan.video) {
+        if (!wasRead.has(p.t)) continue;
+        const f = o.resolve(p.src);
+        if (f) seen.set(f + "\0" + p.at.toFixed(3), [f, p.at]);
+        /* #463 (Deja/JJ): the export frame here is black and there is nothing to compare it with. Not evidence of a
+           lost picture, and equally not evidence that the picture is fine - 未检, so the "found no black or silent
+           spots" sentence cannot rest on a comparison that never happened. This is the 定稿's item 5
+           (EXPORT_ORIGINALS_MISSING), never item 6: we only look for originals once the export is already measured as
+           black or silent, so "it is black" is a measured fact here. Item 6 means the check itself broke, and using it
+           would hide that measurement. */
+        else unresolved++;
+      }
       const lit = await pool([...seen.values()], ([f, at]) => frameMax(o.ffmpeg, f, at, o.run || run));
       picture = lit.some((v) => v != null && v > SOURCE_LIT);
+      if (unresolved) uncheckedPicture = true;
     }
   }
   if (plan.audio.length) {
