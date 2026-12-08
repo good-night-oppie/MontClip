@@ -495,7 +495,7 @@
       for (const c of solo) {
         if (isClipLocked(c)) continue; // locked clips stay put
         const d = shiftFor(rangesByTrack.get(c.track) || [], c.start);
-        if (d > 0) c.start = Math.max(0, +(c.start - d).toFixed(4));
+        if (d > 0) { const to = Math.max(0, +(c.start - d).toFixed(4)); shiftMotionOrigin(c, to - c.start); c.start = to; }
       }
       for (const g of groups) {
         if (g.clips.some(isClipLocked)) continue; // a locked member pins the whole group
@@ -514,7 +514,7 @@
         }
         for (const c of g.clips) {
           const d = shiftFor(merged, c.start);
-          if (d > 0) c.start = Math.max(0, +(c.start - d).toFixed(4));
+          if (d > 0) { const to = Math.max(0, +(c.start - d).toFixed(4)); shiftMotionOrigin(c, to - c.start); c.start = to; }
         }
       }
       return result;
@@ -856,6 +856,7 @@
      *  the clip keeps its start and only its source In advances (ripple). */
     function trimGroupHead(c, d, moveStart) {
       for (const x of withLinked([c])) {
+        markMotionOrigin(x);   // the head moves; the graphic keeps counting from the original first frame
         if (moveStart) x.start = +(x.start + d).toFixed(4);
         if (hasSourceTime(x)) x.in = +(x.in + d * clipSpeed(x)).toFixed(4);
         x.duration = +(x.duration - d).toFixed(4);
@@ -900,7 +901,7 @@
       if (Math.abs(d) < 1e-9) return 0;
       if (side === "out") trimGroupTail(c, c.duration + d); else trimGroupHead(c, d, false);
       const shift = side === "out" ? d : -d;
-      for (const x of movers) x.start = +(x.start + shift).toFixed(4);
+      for (const x of movers) { shiftMotionOrigin(x, shift); x.start = +(x.start + shift).toFixed(4); }
       return d;
     }
     /** Roll edit: move the cut on c's head or tail. The clip on the other side
