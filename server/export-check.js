@@ -183,8 +183,9 @@ function cleanPlan(plan) {
         audioTrack: Number.isInteger(p.audioTrack) && p.audioTrack >= 0 && p.audioTrack < 64 ? p.audioTrack : 0 });
   }
   const out = { video, audio, silent };
-  /* PG: three numbers, so the page can say what was measured without claiming what was not. */
-  out.planned = planned; out.sampled = video.length; out.thinned = thinned;
+  /* PG: three numbers, so the page can say what was measured without claiming what was not. An empty plan keeps the
+     shape it always had - a caller that compares the whole object should not see counters for nothing. */
+  if (planned) { out.planned = planned; out.sampled = video.length; out.thinned = thinned; }
   if (dropped) out.dropped = dropped;
   return out;
 }
