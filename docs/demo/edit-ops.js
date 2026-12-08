@@ -306,15 +306,23 @@
     /* ── Split ── */
     /* Cut a clip at timeline time t (must fall strictly inside the clip). Leaves
        the left piece as `c` and appends the right piece. */
+    /* A motion graphic counts its life from the clip's first frame. Every head trim and every split moves `start`,
+       which would otherwise restart the graphic; the original first frame travels in props.motionStart instead.
+       These two are the only places that rule lives, so a new trim path cannot forget it in its own way. */
+    function markMotionOrigin(c) {
+      if (c.props && c.props.motionSpec && c.props.motionStart == null) c.props.motionStart = c.start;
+      return c;
+    }
+    function motionOrigin(c) {
+      return c.props && c.props.motionStart != null ? c.props.motionStart : c.start;
+    }
     function splitClipAt(c, t) {
       if (!(t > c.start + MIN_DUR && t < clipEnd(c) - MIN_DUR)) return null;
       const cut = t - c.start;
       const right = {
         ...c, id: "c_" + uid(), props: { ...c.props },
         start: t, in: +(timeAt(c, t)).toFixed(4), duration: clipEnd(c) - t,
-        /* A motion graphic counts its life from the picture it belongs to. Without this the right half would
-           restart the graphic (a lower third reappears mid-shot), so the original start travels with it. */
-        ...(c.props && c.props.motionSpec ? { props: { ...c.props, motionStart: c.props.motionStart ?? c.start } } : {}),
+        ...(c.props && c.props.motionSpec ? { props: { ...c.props, motionStart: motionOrigin(c) } } : {}),   // the right half keeps the graphic's origin
         keyframes: shiftKF(c.keyframes, cut, clipEnd(c) - t),
         transitionIn: undefined,
         linkedId: undefined,
@@ -400,9 +408,7 @@
         if (t1 - t0 < MIN_DUR) { doomed.add(c.id); continue; }
         const dIn = t0 - start;
         if (dIn > 1e-6) {
-          /* Trimming the head moves `start`, which is also where a motion graphic counts its life from: without
-             this the graphic restarts at the new head instead of continuing. */
-          if (c.props && c.props.motionSpec) c.props.motionStart = c.props.motionStart ?? start;
+          markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
           c.start = t0;
           if (hasSourceTime(c)) c.in += dIn * clipSpeed(c);
           else c.in = 0;
@@ -1221,7 +1227,7 @@
     return {
       isTrackLocked, isEditTarget, isClipLocked, isGroupLocked, withoutLocked, editTargetTracks,
       withLinked, relinkClips, duplicateToOverlay,
-      splitClipAt, relinkSplitRights, splitAt, splitAtTimes, trimToRange,
+      splitClipAt, relinkSplitRights, splitAt, splitAtTimes, trimToRange, markMotionOrigin, motionOrigin,
       removeClips, rippleDelete,
       gapAt, closeGapAt, listAlignedGaps,
       sourceEditTracks, sourceReplacePunchTracks, placeSourceWindowClips, punchTrackRange, insertAt, overwriteAt,
