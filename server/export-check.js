@@ -141,6 +141,11 @@ async function pool(items, fn) {
 function cleanPlan(plan) {
   const num = (v) => (Number.isFinite(+v) && +v >= 0 ? +v : null);
   const video = [], audio = [], silent = [];
+  /* QQ on #463: a plan longer than the guard must not be measured "up to the cap and called fine". Count what is
+     dropped and let check() report it as 未检. */
+  const dropped = Math.max(0, ((plan && plan.video) || []).length - MAX_POINTS)
+    + Math.max(0, ((plan && plan.audio) || []).length - MAX_POINTS)
+    + Math.max(0, ((plan && plan.silent) || []).length - MAX_POINTS);
   for (const p of (plan && Array.isArray(plan.video) ? plan.video : []).slice(0, MAX_POINTS)) {
     if (p && typeof p.src === "string" && num(p.t) != null && num(p.at) != null) video.push({ t: num(p.t), src: p.src, at: num(p.at) });
   }
@@ -156,7 +161,9 @@ function cleanPlan(plan) {
       silent.push({ n: p.n ?? null, t: num(p.t), src: p.src, at: num(p.at), dur: Math.min(30, num(p.dur)),
         audioTrack: Number.isInteger(p.audioTrack) && p.audioTrack >= 0 && p.audioTrack < 64 ? p.audioTrack : 0 });
   }
-  return { video, audio, silent };
+  const out = { video, audio, silent };
+  if (dropped) out.dropped = dropped;
+  return out;
 }
 /** → {ok, picture, sound, lost, quiet, unchecked, ms}: picture / sound true when the file lost the footage's picture / sound;
  *  lost: the pieces (N) whose sound the mix lost; quiet: the pieces silent in their files too (a warning); unchecked: the
@@ -168,7 +175,7 @@ function cleanPlan(plan) {
 async function check(o) {
   const t0 = Date.now();
   const plan = o.plan || { video: [], audio: [] };
-  let picture = false, sound = false, uncheckedPicture = false;
+  let picture = false, sound = false, uncheckedPicture = plan.dropped > 0;   // #463: a plan we could not take whole is 未检
   const times = [...new Set(plan.video.map((p) => p.t))];
   if (times.length) {
     const deadline = t0 + Math.max(2000, (o.timeoutMs || TIMEOUT_MS) * 2);   // batches, but the whole picture read is bounded
