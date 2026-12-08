@@ -54,3 +54,13 @@ test('a plain clip with no graphic is untouched by all of this (#467 review)', (
   a.equal(+c.start.toFixed(4), 12, 'a plain head trim behaves exactly as before');
   a.equal(+c.duration.toFixed(4), 3, 'and so does its length');
 });
+
+test('a transition pushes the group left, and the origins travel with it (#467)', () => {
+  const src = (id, start, dur, ind) => ({ id, kind: "video", start, in: ind, duration: dur, track: "V1", props: { motionSpec: spec } });
+  const { doc, E } = setup([src("a", 0, 4, 0), src("b", 4, 5, 2)]);          // b has 2 s of head handle
+  const b = doc.clips[1];
+  const before = elapsed(b, 6);
+  E.crossfadeCut(doc.clips[0], doc.clips[1], 1);
+  a.ok(b.start < 4, 'the right group came left for the crossfade: ' + b.start);
+  a.equal(elapsed(b, +(b.start + 2).toFixed(4)), before, 'its graphic did not jump');
+});
