@@ -187,11 +187,11 @@ test('a read stopped for time that still printed an RMS is unchecked, never quie
   const plan = C.cleanPlan({ video: [], audio: [], silent: [{ n: 2, t: 10, src: '/media/rec.flac', at: 1690, dur: 20 }] });
   const resolve = () => 'rec.flac';
   const r = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: partial });
-  a.deepEqual([r.ok, r.lost, r.quiet, r.unchecked], [true, [], [], [{ n: 2, t: 10 }]], 'unchecked, not quiet');
+  a.deepEqual([r.ok, r.lost, r.quiet, r.unchecked], [false, [], [], [{ n: 2, t: 10 }]], 'unchecked: not quiet, and not a pass');
   a.deepEqual(C.warningReport(r.quiet, r.unchecked).checks.map((c) => c.code), ['EXPORT_CLIP_UNCHECKED']);
   // a loud partial read stopped for time: not lost either (the file is kept, with the warning)
   const loud = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('RMS level dB: -6.0\n', true) });
-  a.deepEqual([loud.ok, loud.lost, loud.quiet, loud.unchecked], [true, [], [], [{ n: 2, t: 10 }]]);
+  a.deepEqual([loud.ok, loud.lost, loud.quiet, loud.unchecked], [false, [], [], [{ n: 2, t: 10 }]], 'unchecked either way');
   // the same statistics from a read that finished: quiet and lost as before
   const done = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('RMS level dB: -91.0\n', false) });
   a.deepEqual([done.quiet, done.unchecked], [[{ n: 2, t: 10 }], []]);
