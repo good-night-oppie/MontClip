@@ -1554,6 +1554,33 @@ async function exportInterchangeTool(args = {}) {
   );
 }
 
+async function highlightCandidatesTool(args) {
+  const signals = require("./signals").createSignals({ dir: path.join(ANALYSIS_DIR, "signals"), ffmpeg: () => FF.path("ffmpeg") });
+  let projectFile;
+  try {
+    projectFile = scopedProjectFile();
+  } catch (e) {
+    const err = new Error(`PROJECT_NOT_FOUND: ${e && e.message ? e.message : String(e)}`);
+    err.code = "PROJECT_NOT_FOUND";
+    err.status = 404;
+    throw err;
+  }
+  try {
+    const result = await require("./highlight-candidates-service").findHighlightCandidates(args, {
+      projectFile,
+      resolveSrc: mediaFile,
+      signals,
+    });
+    return JSON.stringify(sanitizeMcp(result), null, 2);
+  } catch (e) {
+    const code = (e && e.code) || "HIGHLIGHT_CANDIDATES_FAILED";
+    const err = new Error(`${code}: ${e && e.message ? e.message : String(e)}`);
+    err.code = code;
+    err.status = e && e.status;
+    throw err;
+  }
+}
+
 async function exportTool(args) {
   Idempotency.assertNoForbiddenFields(args);
   const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
@@ -2035,6 +2062,8 @@ async function runTool(name, args, attempt = 0) {
       return reframeTool(args);
     case "montclip_highlights":
       return highlightsTool(args);
+    case "montclip_highlight_candidates":
+      return highlightCandidatesTool(args);
     case "montclip_songs":
       return songsTool(args);
     case "montclip_audio_track":
