@@ -274,6 +274,14 @@ test("a lower third reads from its own left edge, whatever the caller's text ali
   }
 });
 
+test("the component table is plain data: only our own keys, no inherited names", () => {
+  assert.deepEqual(Object.getOwnPropertyNames(M.COMPONENTS).sort(), ["blocks", "lowerThird"]);
+  assert.equal(Object.getPrototypeOf(M.COMPONENTS), Object.prototype, "no exotic prototype to inherit from");
+  for (const name of ["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"]) {
+    assert.equal(Object.prototype.hasOwnProperty.call(M.COMPONENTS, name), false, name + " is not a component");
+  }
+});
+
 test("a component name must be one of ours, not something the prototype chain offers", () => {
   for (const name of ["toString", "constructor", "__proto__", "hasOwnProperty", "valueOf"]) {
     const spec = { schema: "montclip.motion", version: 1, component: name, params: {} };
