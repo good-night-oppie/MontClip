@@ -197,8 +197,12 @@ async function check(o) {
     const enough = read.length >= Math.ceil(outs.length / 2) && read.length >= 2;
     if (read.length > 0 && !enough && read.every(isBlackFrame)) uncheckedPicture = true;
     if (read.length && enough && read.every(isBlackFrame)) {
+      /* #463 review: judge only the samples we actually read. A sample whose export frame could not be read says
+         nothing about what was shown there, so its bright source frame must not turn a correct export into a
+         blank-picture report. Those moments stay reported as unread (uncheckedPicture above). */
+      const wasRead = new Set(times.filter((_, i) => outs[i] != null));
       const seen = new Map();
-      for (const p of plan.video) { const f = o.resolve(p.src); if (f) seen.set(f + "\0" + p.at.toFixed(3), [f, p.at]); }
+      for (const p of plan.video) { if (!wasRead.has(p.t)) continue; const f = o.resolve(p.src); if (f) seen.set(f + "\0" + p.at.toFixed(3), [f, p.at]); }
       const lit = await pool([...seen.values()], ([f, at]) => frameMax(o.ffmpeg, f, at, o.run || run));
       picture = lit.some((v) => v != null && v > SOURCE_LIT);
     }
