@@ -1076,6 +1076,7 @@
         for (const x of ga) x.duration = +(x.duration + e1).toFixed(4);
         for (const x of gb) {
           const sp = clipSpeed(x);
+          shiftMotionOrigin(x, -e2);
           x.start = +(x.start - e2).toFixed(4);
           x.in = +Math.max(0, x.in - e2 * sp).toFixed(4);
           x.duration = +(x.duration + e2).toFixed(4);
@@ -1221,7 +1222,9 @@
         const copy = JSON.parse(JSON.stringify(item.source));
         copy.id = "c_" + uid();
         copy.track = item.track;
-        copy.start = item.source.start;
+        copy.start = item.source.start;   // equal today, so motionStart needs no shift. If an import ever puts the copy
+                                           // elsewhere, shift it by (copy.start - item.source.start) too: otherwise the
+                                           // graphic starts that many seconds late (or before its own first frame).
         if (item.source.in !== undefined) copy.in = item.source.in;
         copy.duration = item.source.duration;
         delete copy.locked;
