@@ -184,7 +184,9 @@ function cleanPlan(plan) {
   }
   const out = { video, audio, silent };
   /* PG: three numbers, so the page can say what was measured without claiming what was not. An empty plan keeps the
-     shape it always had - a caller that compares the whole object should not see counters for nothing. */
+     shape it always had - a caller that compares the whole object should not see counters for nothing.
+     Absent means 0, not "not counted": when there is nothing to count the three fields are left out, and any reader
+     that adds them up should treat a missing one as zero. */
   if (planned) { out.planned = planned; out.sampled = video.length; out.thinned = thinned; }
   if (dropped) out.dropped = dropped;
   return out;
