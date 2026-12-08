@@ -3547,7 +3547,9 @@ async function handleRequest(req, res) {
       if (blank) throw Object.assign(new Error(`${path.basename(out)}: ${blank.error}`), { code: blank.code, params: blank.params });
       // a profile export has no delivery report: its warnings (a silent piece, one not checked in time) come on their own
       const warned = ExportCheck.warningReport(sess.quiet, sess.unchecked, sess.uncheckedPicture);
-      sendJSON(res, 200, { ok: true, src: exportSrc(sess, path.basename(out)), ...(warned ? { report: warned } : {}) });
+      /* Same two names as the delivery report above (#463, Deja): `ok` here means "the file was written", the
+         verdict is `report.ok`. Without this, one path says "not a pass" and the other says a bare `ok: true`. */
+      sendJSON(res, 200, { ok: true, exported: true, note: "ok means the file was written; the check's verdict is report.ok", src: exportSrc(sess, path.basename(out)), ...(warned ? { report: warned } : {}) });
     } catch (e) { cleanupExport(id); sendJSON(res, 500, { error: String(e), ...(e && e.code ? { code: e.code } : {}), ...(e && e.params ? { params: e.params } : {}) }); }
     return;
   }
