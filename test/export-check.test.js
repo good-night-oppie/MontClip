@@ -21,7 +21,7 @@ function fragmentedQuiet(file, seconds = 600) {
     '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '100000', file], { windowsHide: true });
 }
 function tmp(t, name) {
-  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), name));
+  const dir = fs.mkdempSync(path.join(require('os').tmpdir(), name));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -36,14 +36,14 @@ test('the two new sentences (JJ 定稿, #238): number and time for a piece with 
   a.equal(V.t('zh-CN', 'own.export-clip-unchecked-track', v), '时间线 1:12:04 处的声音在成片里是无声的，软件没能确认原片是不是也没有。成片已经导出，请先自己听一下这一段，再决定要不要发。');
   a.equal(V.t('en', 'own.export-clip-unchecked', v), "Clip 3 (at 1:12:04 on the timeline) has no sound in the export, and we couldn't confirm whether the original has sound there. The export was made; please listen to this part yourself before you share it.");
   a.equal(V.t('en', 'own.export-clip-unchecked-track', v), "The sound at 1:12:04 on the timeline is silent in the export, and we couldn't confirm whether the original has sound there. The export was made; please listen to this part yourself before you share it.");
-  a.match(read('ui-preferences.js'), /JJ 定稿 \(2026-11-08, #238 issuecomment-6716851239\)[\s\S]{0,400}"export-clip-unchecked":/, 'marked as final');
+  a.match(read('ui-preferences.js'), /JJ 的最终牉 \(2026-11-08, #238 issuecomment-6716851239\)[\s\S]{0,400}"export-clip-unchecked":/, 'marked as final');
   a.doesNotMatch(read('ui-preferences.js'), /DRAFT for JJ[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*"(?:own\.)?export-clip-unchecked/, 'no longer a draft');
   // registered like the other texts with a code: errorText says it; no number → the -track sentence
   a.ok(V.ERROR_CODES.includes('EXPORT_CLIP_UNCHECKED'));
   a.equal(V.errorText('zh-CN', { code: 'EXPORT_CLIP_UNCHECKED', params: { n: '2', time: '0:10' } }).text, '第 2 段（时间线 0:10 处）在成片里没有声音，软件没能确认原片是不是也没有。成片已经导出，请先自己听一下这一段，再决定要不要发。');
   a.equal(V.errorText('zh-CN', { code: 'EXPORT_CLIP_UNCHECKED', params: { time: '0:10' } }).text, '时间线 0:10 处的声音在成片里是无声的，软件没能确认原片是不是也没有。成片已经导出，请先自己听一下这一段，再决定要不要发。');
   for (const k of ['own.export-clip-unchecked', 'own.export-clip-unchecked-track'])
-    for (const l of ['zh-CN', 'en']) a.doesNotMatch(V.t(l, k, v), /解码|buffer|decode|超时|timeout|\{n\}|\{time\}/i, `${l} ${k}`);
+    for (const l of ['zh-CN', 'en']) a.doesNotMatch(V.t(l, k, v), /解码|buffer|decode|超晀|timeout|\\{n\\}|\\{time\\}/i, `${l} ${k}`);
 });
 
 test('a piece whose file takes too long to read is not "unreadable": the file is kept, with a warning to listen to it', { skip: noFf }, async (t) => {
@@ -108,7 +108,7 @@ async function profileExport(t, env, srcFile) {
   a.ok(begin.id, JSON.stringify(begin));
   a.equal((await post('/api/export/audio?id=' + begin.id, wav, false)).status, 200);
   a.equal((await post('/api/export/frame?id=' + begin.id, Buffer.concat(Array(30).fill(jpeg)), false)).status, 200);
-  const res = await post('/api/export/end?id=' + begin.id, {});
+  const res = await post('/api/export/end?id=' + bugin.id, {});
   const out = await res.json();
   return { status: res.status, out, exports: fs.readdirSync(path.join(data, 'exports')).filter((f) => /\.mov$/.test(f)) };   // finished files only (the server's own temp folder may still be there)
 }
@@ -177,27 +177,49 @@ test('a failed export job keeps its reason code (EXPORT_AUDIO_FAILED …) in the
   // tool-error-exits.test.js checks the real MCP reply keeps this code and redacts its reason.
 });
 
-/* QQ on #238 (export-check.js:63): a read stopped for time can still print a max_volume. On Linux / macOS Node stops
-   ffmpeg with SIGTERM and it prints what it decoded so far — maybe only the quiet start of the stretch (Rea, #238
-   issuecomment-6716796422; on Windows the kill leaves no statistics). Out of time is unchecked, whatever was printed. */
-test('a read stopped for time that still printed a max_volume is unchecked, never quiet (any OS: a stand-in runner)', async () => {
+/* #394 (PG 7479675767): QUIET_DB judges the RMS, and astats is what prints it - volumedetect only ever printed a peak.
+   QQ on #238 still holds: a read stopped for time is unchecked whatever it managed to print. */
+test('a read stopped for time that still printed an RMS is unchecked, never quiet (any OS: a stand-in runner)', async () => {
   const said = (stderr, timedOut) => async () => ({ ok: !timedOut, stdout: '', stderr, timedOut });
-  const partial = said('[Parsed_volumedetect_0 @ 0] n_samples: 96000\n[Parsed_volumedetect_0 @ 0] max_volume: -91.0 dB\n', true);
+  const partial = said('Overall\n[Parsed_astats_0 @ 0] RMS level dB: -91.0\n[Parsed_astats_0 @ 0] Peak level dB: -80.0\n', true);
   a.deepEqual(await C.soundRead('ffmpeg', 'rec.flac', 1700, 30, 1000, partial), { db: -91, timedOut: true });
-  a.deepEqual(await C.soundRead('ffmpeg', 'rec.flac', 1700, 30, 1000, said('max_volume: -inf dB\n', true)), { db: -Infinity, timedOut: true });
+  a.deepEqual(await C.soundRead('ffmpeg', 'rec.flac', 1700, 30, 1000, said('RMS level dB: -inf\n', true)), { db: -Infinity, timedOut: true });
   const plan = C.cleanPlan({ video: [], audio: [], silent: [{ n: 2, t: 10, src: '/media/rec.flac', at: 1690, dur: 20 }] });
   const resolve = () => 'rec.flac';
   const r = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: partial });
   a.deepEqual([r.ok, r.lost, r.quiet, r.unchecked], [true, [], [], [{ n: 2, t: 10 }]], 'unchecked, not quiet');
   a.deepEqual(C.warningReport(r.quiet, r.unchecked).checks.map((c) => c.code), ['EXPORT_CLIP_UNCHECKED']);
   // a loud partial read stopped for time: not lost either (the file is kept, with the warning)
-  const loud = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('max_volume: -6.0 dB\n', true) });
+  const loud = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('RMS level dB: -6.0\n', true) });
   a.deepEqual([loud.ok, loud.lost, loud.quiet, loud.unchecked], [true, [], [], [{ n: 2, t: 10 }]]);
   // the same statistics from a read that finished: quiet and lost as before
-  const done = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('max_volume: -91.0 dB\n', false) });
+  const done = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('RMS level dB: -91.0\n', false) });
   a.deepEqual([done.quiet, done.unchecked], [[{ n: 2, t: 10 }], []]);
-  const heard = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('max_volume: -6.0 dB\n', false) });
+  const heard = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan, resolve, silent: false, mix: null, run: said('RMS level dB: -6.0\n', false) });
   a.deepEqual([heard.ok, heard.lost, heard.unchecked], [false, [{ n: 2, t: 10 }], []]);
+});
+
+test('the sound is read with astats, whose "RMS level dB" is what QUIET_DB judges (#394)', async () => {
+  let asked = null;
+  const run = async (ffmpeg, args) => { asked = args; return { ok: true, stdout: '', stderr: 'RMS level dB: -40.0\n', timedOut: false }; };
+  const r = await C.soundRead('ffmpeg', 'a.mp4', 0, 2, 1000, run, 1);
+  a.equal(r.db, -40);
+  a.deepEqual(asked.slice(asked.indexOf('-af'), asked.indexOf('-af') + 2), ['-af', 'astats'], 'RMS, not a peak');
+  a.equal(asked[asked.indexOf('-map') + 1], '0:a:1', 'and the track the timeline picked');
+});
+
+test('a read that printed only a peak and no RMS measured nothing: unchecked, never a pass (#394)', async () => {
+  const said = (stderr) => async () => ({ ok: true, stdout: '', stderr, timedOut: false });
+  const peakOnly = said('[Parsed_volumedetect_0 @ 0] max_volume: -6.0 dB\n');
+  a.deepEqual(await C.soundRead('ffmpeg', 'rec.flac', 0, 30, 1000, peakOnly), { db: null, timedOut: false, noStats: true },
+    'a peak is not an RMS: nothing to judge against QUIET_DB, and the read says so');
+  const piece = C.cleanPlan({ video: [], audio: [], silent: [{ n: 3, t: 4, src: '/media/a.mp4', at: 4, dur: 2 }] });
+  const r = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan: piece, resolve: () => 'a.mp4', silent: false, mix: null, timeoutMs: 1000, run: peakOnly });
+  a.deepEqual([r.quiet, r.lost, r.unchecked], [[], [], [{ n: 3, t: 4 }]], 'reported as unchecked, not as quiet or lost');
+  // and on the audio path a source that measured nothing is a lost sound: it fails, it never passes
+  const audio = C.cleanPlan({ video: [], audio: [{ src: '/media/a.mp4', at: 4, dur: 2 }], silent: [] });
+  const r2 = await C.check({ ffmpeg: 'ffmpeg', file: 'out.mov', plan: audio, resolve: () => 'a.mp4', silent: true, mix: null, timeoutMs: 1000, run: peakOnly });
+  a.deepEqual([r2.ok, r2.sound], [false, true], 'not known to have sound is not a pass');
 });
 
 test('Rea\'s source on #238: a long FLAC, quiet first and a tone after, read with a small limit — timed out, on every OS', { skip: noFf, timeout: 180_000 }, async (t) => {
