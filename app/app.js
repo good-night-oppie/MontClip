@@ -7876,7 +7876,9 @@ function startClipGesture(e, c, mode, collapseOnClick) {
       // one time-delta for the whole group, clamped so nothing crosses 0
       let d = ns - orig.start;
       d = Math.max(d, -Math.min(...group.map((x) => groupOrig.get(x.id).start)));
-      for (const x of group) x.start = groupOrig.get(x.id).start + d;
+      /* QQ on #452: a move carries the graphic's origin with the clip, so the same moment of the clip shows the same
+         moment of the graphic where it lands. */
+      for (const x of group) { const was = x.start, to = groupOrig.get(x.id).start + d; EDIT.shiftMotionOrigin(x, to - was); x.start = to; }
       // Dragged clip may change track; its AV-linked partner stays on its own lane
       const tk = trackAtEvent(ev);
       if (tk) {
