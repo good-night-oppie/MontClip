@@ -45,9 +45,18 @@ function createSignals({ dir, ffmpeg = require("./ffmpeg-path").path("ffmpeg") }
       });
     });
   }
+  function cachedLoudness(file, { track = 0 } = {}) {
+    try {
+      const key = keyOf(file, track), out = path.join(dir, key + ".loudness.json");
+      return JSON.parse(fs.readFileSync(out, "utf8"));
+    } catch {
+      return null;
+    }
+  }
   async function loudness(file, { track = 0 } = {}) {
+    const cached = cachedLoudness(file, { track });
+    if (cached) return cached;
     const key = keyOf(file, track), out = path.join(dir, key + ".loudness.json");
-    try { return JSON.parse(fs.readFileSync(out, "utf8")); } catch { /* not cached yet */ }
     if (pending.has(key)) return pending.get(key);
     const job = (async () => {
       const values = await decode(file, track);
@@ -61,6 +70,6 @@ function createSignals({ dir, ffmpeg = require("./ffmpeg-path").path("ffmpeg") }
     pending.set(key, job);
     try { return await job; } finally { pending.delete(key); }
   }
-  return { loudness, STEP };
+  return { loudness, cachedLoudness, keyOf, STEP };
 }
 module.exports = { createSignals, STEP };
