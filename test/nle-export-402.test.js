@@ -778,13 +778,14 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
     fs.writeFileSync(path.join(exportsDir, f.filename), oldBuf);
   }
 
+  const origLink = fs.linkSync;
   const origRename = fs.renameSync;
-  let commitRenames = 0;
+  let commitLinks = 0;
   let sawFirstReplacedOnDisk = false;
-  fs.renameSync = function patchedRename(src, dest) {
+  fs.linkSync = function patchedLink(src, dest) {
     if (String(src).endsWith(".tmp")) {
-      commitRenames++;
-      if (commitRenames === 2) {
+      commitLinks++;
+      if (commitLinks === 2) {
         const firstOnDisk = fs.readFileSync(path.join(exportsDir, batch.files[0].filename), "utf8");
         sawFirstReplacedOnDisk = firstOnDisk === batch.files[0].content;
         const err = new Error("EBUSY: target locked during 2nd commit");
@@ -792,15 +793,15 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
         throw err;
       }
     }
-    return origRename.call(this, src, dest);
+    return origLink.call(this, src, dest);
   };
   try {
     assert.throws(
       () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true }),
-      (err) => err && err.code === "EBUSY"
+      (err) => err && err.code === "EBUSY" && err.recovery && err.recovery.status === "rolled_back"
     );
   } finally {
-    fs.renameSync = origRename;
+    fs.linkSync = origLink;
   }
   assert.equal(sawFirstReplacedOnDisk, true, "1st target really had been replaced before 2nd commit failed");
   assert.deepEqual(
@@ -823,7 +824,7 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
     fs.writeFileSync(path.join(exportsDir, name), buf);
   }
   let mixedCommits = 0;
-  fs.renameSync = function patchedMixedRename(src, dest) {
+  fs.linkSync = function patchedMixedLink(src, dest) {
     if (String(src).endsWith(".tmp")) {
       mixedCommits++;
       if (mixedCommits === 3) {
@@ -832,15 +833,15 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
         throw err;
       }
     }
-    return origRename.call(this, src, dest);
+    return origLink.call(this, src, dest);
   };
   try {
     assert.throws(
       () => Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true }),
-      (err) => err && err.code === "EACCES"
+      (err) => err && err.code === "EACCES" && err.recovery && err.recovery.status === "rolled_back"
     );
   } finally {
-    fs.renameSync = origRename;
+    fs.linkSync = origLink;
   }
   assert.deepEqual(
     fs.readdirSync(exportsDir).sort(),
@@ -851,10 +852,10 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
     assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, name)), expectedBuf), 0);
   }
 
-  // 7c. Backup-stage failure (2nd existing file locked when moving target -> .bak): 1st file restored byte-for-byte
+  // 7c. Backup-stage failure (2nd existing file locked when moving target -> .bak-*): 1st file restored byte-for-byte
   let backupMoves = 0;
   fs.renameSync = function patchedBackupRename(src, dest) {
-    if (String(dest).endsWith(".bak")) {
+    if (String(dest).includes(".bak-")) {
       backupMoves++;
       if (backupMoves === 2) {
         const err = new Error("EPERM: 2nd existing file open in external app");
@@ -924,4 +925,251 @@ test("7. Batch overwrite rollback & temp-write failure cleanup fault injection (
   for (const f of batch.files) {
     assert.equal(fs.readFileSync(path.join(exportsDir, f.filename), "utf8"), f.content);
   }
+});
+
+test("8. Concurrent target creation, committed-file ownership & non-swallowed restore failure recovery (QQ review #451 round 2)", (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mc-nle402-conc-"));
+  const exportsDir = path.join(dataDir, "exports");
+  fs.mkdirSync(exportsDir, { recursive: true });
+  t.after(() => {
+    try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+  });
+
+  const X = require("../server/external-ffmpeg");
+  const { toolError } = require("../server/tool-error");
+  const Idempotency = require("../server/idempotency");
+
+  const doc = {
+    name: "ConcBatch",
+    fps: 24,
+    media: [{ id: "m1", name: "clip.mp4", src: "/media/clip.mp4", duration: 30 }],
+    tracks: [{ id: "V1", kind: "video" }],
+    clips: [{ id: "c1", track: "V1", kind: "video", mediaId: "m1", name: "Shot1", start: 0, in: 1, duration: 4 }],
+    captions: { tracks: [{ id: "cap1", cues: [{ start: 0.5, end: 2.0, text: "Hello" }] }] },
+  };
+  const batch = NleExport.serializeInterchange(doc, { format: "all", filename: "conc_cut" });
+  assert.equal(batch.files.length, 5);
+
+  const origLink = fs.linkSync;
+  const origCopy = fs.copyFileSync;
+
+  // 8a. Concurrent writer creates 2nd target AFTER backup moved old files aside:
+  // rollback MUST NOT clobber the concurrent writer's file, MUST retain old backup, and MUST report locatable relative paths.
+  const old5 = new Map();
+  for (const f of batch.files) {
+    const b = Buffer.from(`ORIG_V1::${f.filename}`, "utf8");
+    old5.set(f.filename, b);
+    fs.writeFileSync(path.join(exportsDir, f.filename), b);
+  }
+  const concurrentFcpxml = Buffer.from("CONCURRENT_WRITER_NEW_FCPXML", "utf8");
+  let tmpCommits8a = 0;
+  fs.linkSync = function patchedLink8a(src, dest) {
+    if (String(src).endsWith(".tmp")) {
+      tmpCommits8a++;
+      if (tmpCommits8a === 1) {
+        const res = origLink.call(this, src, dest);
+        // Right after 1st item commits, another legitimate writer creates the 2nd target path!
+        fs.writeFileSync(path.join(exportsDir, batch.files[1].filename), concurrentFcpxml);
+        return res;
+      }
+    }
+    return origLink.call(this, src, dest);
+  };
+  let err8a = null;
+  try {
+    Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true });
+  } catch (e) {
+    err8a = e;
+  } finally {
+    fs.linkSync = origLink;
+  }
+  assert.ok(err8a, "concurrent target conflict threw");
+  assert.equal(err8a.code, "EXPORT_ROLLBACK_INCOMPLETE");
+  assert.equal(err8a.status, 409);
+  assert.equal(err8a.originalCode, "EXPORT_EXISTS");
+  assert.equal(err8a.recovery.status, "incomplete");
+  assert.equal(err8a.recovery.retainedBackups.length, 1);
+  const kept8a = err8a.recovery.retainedBackups[0];
+  assert.equal(kept8a.filename, batch.files[1].filename);
+  assert.equal(kept8a.target, "exports/" + batch.files[1].filename);
+  assert.equal(kept8a.backup, "exports/" + kept8a.backupFilename);
+  assert.equal(kept8a.reasonCode, "EEXIST");
+  assert.equal(err8a.message.includes(kept8a.backup), true, "error message names relative backup path");
+  assert.equal(err8a.message.includes(dataDir), false, "zero host path leak in error message");
+
+  // Verify REST & MCP sanitizers preserve the locatable relative backup path without masking or leaking host paths
+  const restMasked = X.maskUserPath(err8a.message);
+  assert.equal(restMasked.includes(kept8a.backup), true);
+  assert.equal(restMasked.includes(dataDir), false);
+  const mcpSanitized = Idempotency.sanitizeReceipt(
+    toolError({ ok: false, code: err8a.code, message: err8a.message, recovery: err8a.recovery }, { dataDir }),
+    { dataDir }
+  );
+  assert.equal(mcpSanitized.recovery.retainedBackups[0].backup, kept8a.backup);
+  assert.equal(JSON.stringify(mcpSanitized).includes(dataDir), false);
+
+  // Concurrent writer's file is byte-for-byte untouched; old backup is preserved; other 4 files restored to ORIG_V1
+  assert.equal(
+    Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[1].filename)), concurrentFcpxml),
+    0,
+    "concurrent writer file was NOT overwritten during rollback"
+  );
+  assert.equal(
+    Buffer.compare(fs.readFileSync(path.join(exportsDir, kept8a.backupFilename)), old5.get(batch.files[1].filename)),
+    0,
+    "retained backup holds exact original bytes of 2nd file"
+  );
+  for (const idx of [0, 2, 3, 4]) {
+    const name = batch.files[idx].filename;
+    assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, name)), old5.get(name)), 0, `${name} restored`);
+  }
+  assert.deepEqual(
+    fs.readdirSync(exportsDir).sort(),
+    [...batch.files.map((f) => f.filename), kept8a.backupFilename].sort(),
+    "only the 5 targets + 1 reported backup exist; zero .tmp or unreported .bak"
+  );
+  fs.rmSync(path.join(exportsDir, kept8a.backupFilename), { force: true });
+
+  // 8b. Committed-file ownership check: if a concurrent writer replaces item 0 AND modifies fresh item 1 in-place
+  // before item 2 fails, rollback MUST NOT delete either concurrent writer's file, and retains item 0's backup.
+  for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
+  const oldOtio8b = Buffer.from("OLD_OTIO_8B", "utf8");
+  const oldEdl8b = Buffer.from("OLD_EDL_8B", "utf8");
+  fs.writeFileSync(path.join(exportsDir, batch.files[0].filename), oldOtio8b);
+  fs.writeFileSync(path.join(exportsDir, batch.files[2].filename), oldEdl8b);
+  const concReplacedOtio = Buffer.from("CONCURRENT_REPLACED_OTIO_8B", "utf8");
+  const concEditedFcpxml = Buffer.from("CONCURRENT_INPLACE_EDIT_FCPXML_8B", "utf8");
+
+  let tmpCommits8b = 0;
+  fs.linkSync = function patchedLink8b(src, dest) {
+    if (String(src).endsWith(".tmp")) {
+      tmpCommits8b++;
+      if (tmpCommits8b === 3) {
+        // Replace item 0 with a new inode, modify item 1 in place, then fail item 2 commit
+        const p0 = path.join(exportsDir, batch.files[0].filename);
+        const p1 = path.join(exportsDir, batch.files[1].filename);
+        fs.rmSync(p0, { force: true });
+        fs.writeFileSync(p0, concReplacedOtio);
+        fs.writeFileSync(p1, concEditedFcpxml);
+        const err = new Error("EBUSY: 3rd commit failed");
+        err.code = "EBUSY";
+        throw err;
+      }
+    }
+    return origLink.call(this, src, dest);
+  };
+  let err8b = null;
+  try {
+    Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true });
+  } catch (e) {
+    err8b = e;
+  } finally {
+    fs.linkSync = origLink;
+  }
+  assert.ok(err8b);
+  assert.equal(err8b.code, "EXPORT_ROLLBACK_INCOMPLETE");
+  assert.equal(err8b.status, 500);
+  assert.equal(err8b.originalCode, "EBUSY");
+  assert.deepEqual(
+    err8b.recovery.concurrentlyReplaced.map((x) => x.target).sort(),
+    ["exports/" + batch.files[0].filename, "exports/" + batch.files[1].filename].sort()
+  );
+  assert.equal(err8b.recovery.retainedBackups.length, 1);
+  const kept8b = err8b.recovery.retainedBackups[0];
+  assert.equal(kept8b.filename, batch.files[0].filename);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[0].filename)), concReplacedOtio), 0);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[1].filename)), concEditedFcpxml), 0);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[2].filename)), oldEdl8b), 0);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, kept8b.backupFilename)), oldOtio8b), 0);
+  assert.deepEqual(
+    fs.readdirSync(exportsDir).sort(),
+    [batch.files[0].filename, batch.files[1].filename, batch.files[2].filename, kept8b.backupFilename].sort()
+  );
+
+  // 8c. Restore failure itself (EIO on backup restore) is NEVER swallowed: backup retained & reported with relative path
+  for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
+  for (const [name, buf] of old5.entries()) fs.writeFileSync(path.join(exportsDir, name), buf);
+  let tmpCommits8c = 0;
+  fs.linkSync = function patchedLink8c(src, dest) {
+    if (String(src).endsWith(".tmp")) {
+      tmpCommits8c++;
+      if (tmpCommits8c === 2) {
+        const err = new Error("EBUSY: 2nd commit failed");
+        err.code = "EBUSY";
+        throw err;
+      }
+    }
+    if (String(src).includes(".bak-") && String(dest).endsWith(batch.files[0].filename)) {
+      const err = new Error("EIO: simulated I/O error during backup restore");
+      err.code = "EIO";
+      throw err;
+    }
+    return origLink.call(this, src, dest);
+  };
+  let err8c = null;
+  try {
+    Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true });
+  } catch (e) {
+    err8c = e;
+  } finally {
+    fs.linkSync = origLink;
+  }
+  assert.ok(err8c, "restore failure must not be swallowed");
+  assert.equal(err8c.code, "EXPORT_ROLLBACK_INCOMPLETE");
+  assert.equal(err8c.status, 500);
+  assert.equal(err8c.originalCode, "EBUSY");
+  assert.equal(err8c.recovery.retainedBackups.length, 1);
+  const kept8c = err8c.recovery.retainedBackups[0];
+  assert.equal(kept8c.filename, batch.files[0].filename);
+  assert.equal(kept8c.reasonCode, "EIO");
+  assert.equal(kept8c.backup, "exports/" + kept8c.backupFilename);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, kept8c.backupFilename)), old5.get(batch.files[0].filename)), 0);
+  for (const idx of [1, 2, 3, 4]) {
+    const name = batch.files[idx].filename;
+    assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, name)), old5.get(name)), 0);
+  }
+  assert.deepEqual(
+    fs.readdirSync(exportsDir).sort(),
+    [kept8c.backupFilename, ...batch.files.slice(1).map((f) => f.filename)].sort()
+  );
+
+  // 8d. Non-hardlink filesystem fallback (ENOTSUP -> COPYFILE_EXCL): still refuses to clobber concurrent writer
+  for (const f of fs.readdirSync(exportsDir)) fs.rmSync(path.join(exportsDir, f), { force: true });
+  for (const [name, buf] of old5.entries()) fs.writeFileSync(path.join(exportsDir, name), buf);
+  let copyCommits8d = 0;
+  fs.linkSync = function noHardlinks() {
+    const err = new Error("ENOTSUP: hardlinks unsupported");
+    err.code = "ENOTSUP";
+    throw err;
+  };
+  fs.copyFileSync = function patchedCopy8d(src, dest, mode) {
+    assert.equal(mode, fs.constants.COPYFILE_EXCL, "fallback always enforces COPYFILE_EXCL");
+    if (String(src).endsWith(".tmp")) {
+      copyCommits8d++;
+      if (copyCommits8d === 2) {
+        fs.writeFileSync(path.join(exportsDir, batch.files[1].filename), concurrentFcpxml);
+      }
+    }
+    return origCopy.call(this, src, dest, mode);
+  };
+  let err8d = null;
+  try {
+    Paths.writeSafeExportFiles(exportsDir, batch.files, { dataDir, overwrite: true });
+  } catch (e) {
+    err8d = e;
+  } finally {
+    fs.linkSync = origLink;
+    fs.copyFileSync = origCopy;
+  }
+  assert.ok(err8d);
+  assert.equal(err8d.code, "EXPORT_ROLLBACK_INCOMPLETE");
+  assert.equal(err8d.status, 409);
+  assert.equal(Buffer.compare(fs.readFileSync(path.join(exportsDir, batch.files[1].filename)), concurrentFcpxml), 0);
+  assert.equal(
+    Buffer.compare(
+      fs.readFileSync(path.join(exportsDir, err8d.recovery.retainedBackups[0].backupFilename)),
+      old5.get(batch.files[1].filename)
+    ),
+    0
+  );
 });
