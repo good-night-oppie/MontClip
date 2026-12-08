@@ -21,7 +21,7 @@ function pageFiles() {
 test("the page's files sit where index.html and app.js ask for them (app/ for the page's own code)", () => {
   const files = pageFiles();
   const scripts = [...read("index.html").matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(scripts.length, 57, "index.html loads 57 scripts");   // + app/review-check.js (#326), + scenes.js (#395), + nle-export.js (#402)
+  assert.equal(scripts.length, 58, "index.html loads 58 scripts");   // + app/review-check.js (#326), + scenes.js (#395), + nle-export.js (#402), + motion-schema.js (#400)
   assert.equal(scripts.filter((s) => s.startsWith("app/")).length, 20, "20 of them are the page's own, in app/ (highlight-candidates.js moved to root in #461)");
   for (const w of ["app/ruler-worker.js", "app/jpeg-worker.js", "app/fx-worklet.js", "app/meter-worklet.js"]) assert.ok(files.includes(w), w + " is started by name");
   const missing = files.filter((f) => !fs.existsSync(path.join(ROOT, f)));
