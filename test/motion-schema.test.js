@@ -138,13 +138,27 @@ test("ease() is integer in, integer out, and 0 / 1000 are fixed points", () => {
 /* ── 4. the layer's own life ─────────────────────────────────────────────── */
 
 test("outside its life a layer draws nothing and says why", () => {
-  const spec = blocks();
+  const spec = lowerThird();                       // its life is exactly `duration`
   const { ctx, calls } = recorder();
   assert.equal(M.draw(ctx, spec, { ticks: -1, W: 1920, H: 1080 }).drew, false);
   const r = M.draw(ctx, spec, { ticks: spec.params.duration, W: 1920, H: 1080 });
   assert.equal(r.drew, false);
   assert.match(r.reason, /outside the layer's life/);
   assert.equal(calls.length, 0);
+});
+
+test("staggered bars outlive one bar's growth: the last bar still finishes", () => {
+  const spec = blocks({ count: 4, duration: TICKS, stagger: TICKS / 2 });
+  const life = spec.params.duration + spec.params.stagger * (spec.params.count - 1);
+  // at `duration` the first bar is full but the last has not started growing yet
+  const mid = recorder();
+  assert.equal(M.draw(mid.ctx, spec, { ticks: spec.params.duration, W: 1920, H: 1080 }).drew, true);
+  // the very last tick of the whole figure is still inside it, and the last bar has grown
+  const last = recorder();
+  assert.equal(M.draw(last.ctx, spec, { ticks: life - 1, W: 1920, H: 1080 }).drew, true);
+  const bars = last.calls.filter((c) => c[0] === "fillRect");
+  assert.equal(bars.length, 4, "all four bars are drawn at the end of the figure");
+  assert.deepEqual(M.draw(last.ctx, spec, { ticks: life, W: 1920, H: 1080 }).drew, false);
 });
 
 test("startTicks shifts the layer, and does not change what is drawn relative to it", () => {
@@ -223,4 +237,39 @@ test("x/y are top-left canvas pixels: the same spec lands on the same pixels wha
   const fillsA = a.calls.filter((c) => c[0] === "fillRect");
   const fillsB = b.calls.filter((c) => c[0] === "fillRect");
   assert.deepEqual(fillsA, fillsB);
+});
+
+/* ── 8. what a spec may be ───────────────────────────────────────────────── */
+
+test("a params object cannot borrow its values from a prototype", () => {
+  const inherited = Object.create({ count: 5 });
+  inherited.x = 10; inherited.y = 10; inherited.w = 10; inherited.h = 10; inherited.duration = TICKS;
+  const v = M.validate({ schema: "montclip.motion", version: 1, component: "blocks", params: inherited });
+  assert.equal(v.ok, false);
+  assert.match(M.describeErrors(v), /params: params must be a plain object/);
+
+  const { ctx, calls } = recorder();
+  const r = M.draw(ctx, { schema: "montclip.motion", version: 1, component: "blocks", params: inherited }, { ticks: 1, W: 100, H: 100 });
+  assert.equal(r.drew, false);
+  assert.equal(calls.length, 0);
+});
+
+test("dangerous keys are refused by name, not silently accepted", () => {
+  for (const key of ["__proto__", "constructor", "prototype"]) {
+    const params = JSON.parse(`{"count":5,"x":0,"y":0,"w":1,"h":1,"duration":10,${JSON.stringify(key)}:{"polluted":true}}`);
+    const v = M.validate({ schema: "montclip.motion", version: 1, component: "blocks", params });
+    assert.equal(v.ok, false, key);
+  }
+});
+
+test("a lower third reads from its own left edge, whatever the caller's text alignment", () => {
+  const spec = lowerThird();
+  for (const align of ["center", "right", "start"]) {
+    const { ctx, calls } = recorder();
+    ctx.textAlign = align;
+    M.draw(ctx, spec, { ticks: TICKS, W: 1920, H: 1080 });
+    const text = calls.find((c) => c[0] === "fillText");
+    assert.ok(text, "the text is drawn");
+    assert.equal(ctx.textAlign, "left", "the component sets its own alignment (" + align + ")");
+  }
 });
