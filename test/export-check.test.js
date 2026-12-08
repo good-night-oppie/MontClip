@@ -21,7 +21,7 @@ function fragmentedQuiet(file, seconds = 600) {
     '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '100000', file], { windowsHide: true });
 }
 function tmp(t, name) {
-  const dir = fs.mkdempSync(path.join(require('os').tmpdir(), name));
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), name));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -54,7 +54,7 @@ test('a piece whose file takes too long to read is not "unreadable": the file is
   execFileSync(FF.path('ffmpeg'), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=3', out], { windowsHide: true });
   const resolve = (src) => path.join(dir, src.replace('/media/', ''));
   const plan = C.cleanPlan({ video: [], audio: [], silent: [{ n: 2, t: 10, src: '/media/frag.mp4', at: 300, dur: 5 }, { n: null, t: 75, src: '/media/frag.mp4', at: 500, dur: 3 }] });
-  a.deepEqual(await C.soundRead(FF.path('ffmpeg'), frag, 300, 5, 1), { db: null, timedOut: true }, 'stopped for time');
+  a.deepEqual(await C.soundRead(FF.path('ffmpeg'), frag, 300, 5, 1), { db: null, timedOut: true, noStats: false }, 'stopped for time');
   // read in time: quiet in its file too — the warning #231 already gives
   // (cases that must finish their read get 120 s: a loaded CI machine can take 20 s over 6,000 fragments — this very bug)
   const r0 = await C.check({ ffmpeg: FF.path('ffmpeg'), file: out, plan, resolve, silent: false, mix: null, timeoutMs: 120000 });
@@ -108,7 +108,7 @@ async function profileExport(t, env, srcFile) {
   a.ok(begin.id, JSON.stringify(begin));
   a.equal((await post('/api/export/audio?id=' + begin.id, wav, false)).status, 200);
   a.equal((await post('/api/export/frame?id=' + begin.id, Buffer.concat(Array(30).fill(jpeg)), false)).status, 200);
-  const res = await post('/api/export/end?id=' + bugin.id, {});
+  const res = await post('/api/export/end?id=' + begin.id, {});
   const out = await res.json();
   return { status: res.status, out, exports: fs.readdirSync(path.join(data, 'exports')).filter((f) => /\.mov$/.test(f)) };   // finished files only (the server's own temp folder may still be there)
 }
