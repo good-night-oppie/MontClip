@@ -6428,11 +6428,59 @@ function goToNextGap() {
 }
 function splitAtPlayhead() {
   // A selection splits wherever it sits; with none, the targeted tracks do.
+  const t = state.time;
+  const sel = selectedClips();
+  const hasSel = sel.length > 0;
+  const touches = (c) => t >= c.start && t <= clipEnd(c);
+  const straddles = (c) => t > c.start + MIN_DUR && t < clipEnd(c) - MIN_DUR;
+  const tooShort = (c) => c.duration <= 2 * MIN_DUR + 1e-9;
+  const lockedTrackOf = (clips) => {
+    const group = withLinked(clips);
+    return group.find((c) => isTrackHiddenProtected(c.track))?.track
+      || group.find((c) => isTrackExplicitlyLocked(c.track))?.track
+      || null;
+  };
   const snap = undoSnapshot();
-  const { split, blocked } = EDIT.splitAt(state.time, state.selIds.size ? selectedClips() : null);
-  if (!split) { if (blocked) toastLocked(); return; }
-  pushUndo(snap);
-  scheduleSave();
+  const { split, blocked } = EDIT.splitAt(t, hasSel ? sel : null);
+  if (split) {
+    pushUndo(snap);
+    scheduleSave();
+    const lockedTargeted = !hasSel && project.clips.some((c) => isTrackTargeted(c.track) && isTrackLocked(c.track) && straddles(c));
+    if (blocked || lockedTargeted) toastLocked(true);
+    return;
+  }
+  const pool = hasSel ? sel : project.clips;
+  const lockedStraddlers = pool.filter((c) => straddles(c) && isGroupLocked(c));
+  if (blocked || lockedStraddlers.length) {
+    toastLocked(false, lockedTrackOf(lockedStraddlers));
+    return;
+  }
+  if (hasSel) {
+    const touching = sel.filter(touches);
+    if (touching.length) {
+      toast(touching.every(tooShort)
+        ? sayUi("own.toast-split-too-short", null, "This clip is too short to cut, so nothing was cut.")
+        : sayUi("own.toast-split-near-edge", null, "The playhead is too close to the edge of the clip, so nothing was cut. Move the playhead a little further into the clip, then cut again."));
+      return;
+    }
+    toast(sayUi("own.toast-split-off-selected", null, "The playhead isn't on the selected clip, so nothing was cut. Move the playhead onto the clip you want to cut, then cut again."));
+    return;
+  }
+  const touchingAll = project.clips.filter(touches);
+  if (!touchingAll.length) {
+    toast(sayUi("own.toast-split-no-clip", null, "There's no clip under the playhead to cut, so nothing was cut."));
+    return;
+  }
+  const targetedTouching = touchingAll.filter((c) => isEditTarget(c.track));
+  const untargetedStraddlers = touchingAll.filter((c) => !isTrackTargeted(c.track) && !isGroupLocked(c) && straddles(c));
+  const edgeSet = targetedTouching.length ? targetedTouching : (!untargetedStraddlers.length ? touchingAll : null);
+  if (edgeSet) {
+    toast(edgeSet.every(tooShort)
+      ? sayUi("own.toast-split-too-short", null, "This clip is too short to cut, so nothing was cut.")
+      : sayUi("own.toast-split-near-edge", null, "The playhead is too close to the edge of the clip, so nothing was cut. Move the playhead a little further into the clip, then cut again."));
+    return;
+  }
+  toast(sayUi("own.toast-split-untargeted", null, "The clip under the playhead is on a track that isn't targeted, so nothing was cut. Click the clip you want to cut to select it, then cut again."));
 }
 /* Split every targeted-track clip that crosses IN and/or OUT (no head/tail removal). */
 function splitAtWorkArea() {
