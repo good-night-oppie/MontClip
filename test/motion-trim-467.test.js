@@ -1,0 +1,56 @@
+'use strict';
+/* #467 (ReviewInbox 4836083982): the origin was only maintained on the drag and one trim path. The head trims,
+   ripple delete and ripple trim move clips as well, and each of them was restarting or losing the graphic. */
+const test = require('node:test');
+const a = require('node:assert/strict');
+const Edit = require('../edit-ops');
+
+const spec = { version: 1, blocks: [{ type: "text", text: "hi" }], duration: 10 };
+const setup = (clips) => {
+  const doc = { clips, tracks: [{ id: "V1", kind: "video" }], settings: {}, media: [] };
+  return { doc, E: Edit.forDoc(doc) };
+};
+const clip = (id, start, dur = 3) => ({ id, kind: "video", start, in: 0, duration: dur, track: "V1", props: { motionSpec: spec } });
+const origin = (c) => (c.props.motionStart != null ? c.props.motionStart : c.start);
+/* what the renderer asks for: how far into the graphic this moment is */
+const elapsed = (c, t) => +(t - origin(c)).toFixed(4);
+
+test('a head trim keeps the progress instead of replaying from the start (#467)', () => {
+  const { doc, E } = setup([clip("c", 10, 5)]);
+  const c = doc.clips[0];
+  const before = elapsed(c, 12);                 // 2 s into the clip
+  a.equal(E.trimToRange(12, null) !== false, true, 'the head trim is applied');
+  a.equal(+(c.start).toFixed(4), 12, 'the clip now starts at 12 s');
+  a.equal(elapsed(c, 12), before, 'and still shows the graphic 2 s in, not 0');
+});
+
+test('a ripple delete moves the origin with the clip (#467)', () => {
+  const { doc, E } = setup([clip("gone", 0, 4), clip("after", 10, 5)]);
+  const after = doc.clips[1];
+  const before = elapsed(after, 12);
+  E.rippleDelete([doc.clips[0]]);
+  a.ok(after.start < 10, 'the later clip moved left: ' + after.start);
+  a.equal(origin(after), after.start, 'the origin moved with the clip (it started life at the clip start)');
+  a.equal(elapsed(after, after.start + 2), before, 'the same moment of the clip still shows the same frame');
+});
+
+test('a ripple trim shifts the origins of the clips it moves (#467)', () => {
+  const { doc, E } = setup([clip("c", 0, 5), clip("after", 10, 5)]);
+  const after = doc.clips[1];
+  const before = elapsed(after, 12);
+  E.rippleTrim(doc.clips[0], "out", -1);          // shorten the first clip by 1 s
+  a.ok(after.start < 10, 'the later clip came along: ' + after.start);
+  a.equal(elapsed(after, after.start + 2), before, 'its graphic did not jump');
+});
+
+test('a plain clip with no graphic is untouched by all of this (#467 review)', () => {
+  const plain = { id: "p", kind: "video", start: 10, in: 0, duration: 5, track: "V1" };
+  const { doc, E } = setup([plain]);
+  const c = doc.clips[0];
+  E.shiftMotionOrigin(c, 7);          // the helpers must be harmless without a spec
+  a.equal(c.props, undefined, 'no props are invented');
+  a.equal(c.start, 10, 'and nothing moves on its own');
+  E.trimToRange(12, null);
+  a.equal(+c.start.toFixed(4), 12, 'a plain head trim behaves exactly as before');
+  a.equal(+c.duration.toFixed(4), 3, 'and so does its length');
+});
