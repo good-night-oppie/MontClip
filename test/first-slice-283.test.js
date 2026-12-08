@@ -4,7 +4,7 @@
 // and runs the page's own search and placing code (cut out of app/app.js) with the page stubbed. E1–E5 are the spec's
 // own checks; what needs a real window and a real export (E1's file, E3 on the real undo stack) is in the PR's run record.
 const { test } = require('node:test'), a = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), os = require('node:os'), vm = require('node:vm'), crypto = require('node:crypto');
-const A = require('../auto-slices'), H = require('../app/highlight-candidates'), V = require('../ui-preferences'), D = require('../desktop/export-downloads'), C = require('../captions');
+const A = require('../auto-slices'), H = require('../highlight-candidates'), V = require('../ui-preferences'), D = require('../desktop/export-downloads'), C = require('../captions');
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const zh = (k, v) => V.t('zh-CN', 'own.' + k, v), en = (k, v) => V.t('en', 'own.' + k, v);
 const APP = read('app/app.js');

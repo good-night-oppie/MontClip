@@ -198,5 +198,106 @@
     return "nothing-stands-out";
   }
 
-  return { DEFAULTS, LOUD_FULL, segments, candidates, compare, clock, seconds, emptyReason, windowDb, mapLoudness, loudestWindow };
+  const DEFAULT_TRACK_IDS = Object.freeze(["V3", "V2", "V1", "A1", "A2"]);
+
+  /** Shared timeline signal plan for both browser UI (app.js) and headless server (#461). */
+  function timelinePlan(doc, opts = {}) {
+    const clips = Array.isArray(doc && doc.clips) ? doc.clips : [];
+    const trackIds = new Set();
+    if (Array.isArray(opts.trackIds) && opts.trackIds.length) {
+      for (const id of opts.trackIds) if (typeof id === "string" && id) trackIds.add(id);
+    } else {
+      const rawTracks = Array.isArray(doc && doc.tracks) && doc.tracks.length
+        ? doc.tracks.filter((d) => d && typeof d.id === "string" && (d.kind === "video" || d.kind === "audio"))
+        : null;
+      for (const id of (rawTracks ? rawTracks.map((d) => d.id) : DEFAULT_TRACK_IDS)) trackIds.add(id);
+      for (const c of clips) if (c && typeof c.track === "string" && c.track) trackIds.add(c.track);
+    }
+    const disabledRaw = Array.isArray(opts.disabledTracks) ? opts.disabledTracks : (Array.isArray(doc && doc.disabledTracks) ? doc.disabledTracks : []);
+    const hiddenRaw = Array.isArray(opts.hiddenTracks) ? opts.hiddenTracks : (Array.isArray(doc && doc.hiddenTracks) ? doc.hiddenTracks : []);
+    const disabledSet = new Set(disabledRaw.filter((id) => trackIds.has(id)));
+    const hiddenSet = new Set(hiddenRaw.filter((id) => trackIds.has(id)));
+    const isTrackEnabled = (id) => !disabledSet.has(id) && !hiddenSet.has(id);
+    const clipRenders = (c) => {
+      if (!c) return false;
+      if (c._comp) return c._on !== false && (c.kind !== "audio" || isTrackEnabled(c.track));
+      return Boolean(c.track && trackIds.has(c.track)) && isTrackEnabled(c.track) && c.disabled !== true;
+    };
+    let duration = 0;
+    for (const c of clips) {
+      if (!c || !trackIds.has(c.track)) continue;
+      const end = c.start + c.duration;
+      if (Number.isFinite(end) && end > duration) duration = end;
+    }
+    const isCaption = opts.Captions && typeof opts.Captions.isCaption === "function"
+      ? (c) => opts.Captions.isCaption(c)
+      : (c) => Boolean(c && c.kind === "text" && c.props && c.props.caption);
+    const sentences = clips
+      .filter((c) => isCaption(c) && !c.disabled && !disabledSet.has(c.track))
+      .map((c) => ({ id: c.id, start: c.start, end: c.start + c.duration, text: (c.props && c.props.text) || "" }));
+    const Comp = opts.Comp;
+    const virt = Comp && typeof Comp.flatten === "function" && doc && Array.isArray(doc.comps) && doc.comps.length && clips.some((c) => c && c.kind === "comp")
+      ? Comp.flatten(doc, clips, { inComp: opts.inComp || null, renders: clipRenders })
+      : [];
+    const mediaClips = virt.length ? clips.concat(virt) : clips;
+    const audible = mediaClips.filter((c) => clipRenders(c) && (c.kind === "audio" || (c.kind === "video" && ((c.props && c.props.volume) ?? 1) > 0)));
+    const audibleMediaIds = [...new Set(audible.map((c) => c.mediaId).filter(Boolean))];
+    const renderingMediaClips = mediaClips.filter((c) => (c.kind === "video" || c.kind === "audio") && clipRenders(c));
+    return { duration, sentences, audible, audibleMediaIds, renderingMediaClips };
+  }
+
+  /** Assemble {duration, sentences, loudness, danmaku} identically in browser UI and headless server (#461). */
+  function buildSignals(doc, perMedia, opts = {}) {
+    const plan = opts.plan || timelinePlan(doc, opts);
+    let loudness = null;
+    if (plan.duration > 0 && plan.audible.length && perMedia) {
+      const clips = plan.audible.filter((c) => perMedia[c.mediaId]).map((c) => ({
+        mediaId: c.mediaId,
+        start: c.start,
+        in: c.in || 0,
+        duration: c.duration,
+        speed: (c.props && c.props.speed) || 1,
+        volume: (c.props && c.props.volume) ?? 1,
+        gain: (c.props && c.props.gain) || 0,
+      }));
+      if (clips.length) loudness = mapLoudness(clips, perMedia, { duration: plan.duration, step: 0.5 });
+    }
+    const Danmaku = opts.Danmaku;
+    const danmaku = doc && Array.isArray(doc.danmaku) && doc.danmaku.some((e) => e && Array.isArray(e.items))
+      ? (Danmaku && typeof Danmaku.toTimeline === "function" ? Danmaku.toTimeline(doc.danmaku, plan.renderingMediaClips) : [])
+      : (doc && Array.isArray(doc.danmaku) ? doc.danmaku : []);
+    return { duration: plan.duration, sentences: plan.sentences, loudness, danmaku };
+  }
+
+  function reasonView(r, say) {
+    const v = { db: r.value, peak: r.peak, ratio: r.value, count: r.count };
+    const key = r.signal === "loudness" && !(r.value > 0) ? "own.hl-r-loudness-peak" : "own.hl-r-" + r.signal;
+    const detail = say(key + "-detail", v), when = clock(r.window[0]) + "–" + clock(r.window[1]);
+    return { text: say(key, v), title: detail ? detail + " · " + when : when };
+  }
+
+  function cardWhen(c, say) {
+    return clock(c.from) + "–" + clock(c.to) + say("own.hl-dur", { s: seconds(c.to - c.from) });
+  }
+
+  function cardView(c, { loudness = null, say = null } = {}) {
+    return {
+      rank: c.rank,
+      from: c.from,
+      to: c.to,
+      duration: r3(c.to - c.from),
+      ...(typeof say === "function" ? { when: cardWhen(c, say) } : {}),
+      score: c.score,
+      reasons: c.reasons.map((r) => ({ ...r, ...(Array.isArray(r.window) ? { window: r.window.slice() } : {}) })),
+      ...(typeof say === "function" ? { reasonLabels: c.reasons.map((r) => reasonView(r, say)) } : {}),
+      sentenceIds: c.sentenceIds.slice(),
+      text: c.text,
+      loudestWindow: loudestWindow(loudness, c.from, c.to),
+    };
+  }
+
+  return {
+    DEFAULTS, LOUD_FULL, segments, candidates, compare, clock, seconds, emptyReason,
+    windowDb, mapLoudness, loudestWindow, timelinePlan, buildSignals, reasonView, cardWhen, cardView,
+  };
 });

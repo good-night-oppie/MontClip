@@ -3,7 +3,7 @@
 // traced to a signal (its name, the measured value and the window it was measured over); with nothing to go on the
 // list is empty, and the editor says why.
 const test = require('node:test'), a = require('node:assert/strict');
-const H = require('../app/highlight-candidates');
+const H = require('../highlight-candidates');
 
 // loudness every 0.5 s: quiet speech at -30 dBFS, with a loud stretch
 const curve = (duration, loud = [], base = -30, high = -14) => {
@@ -81,8 +81,8 @@ test('every reason is traceable: a signal name, a number and the window it was m
 test('the editor wires the cards to local signals, the playhead and the range engine', () => {
   const fs = require('node:fs'), path = require('node:path'), read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
   const app = read('app/app.js');
-  a.match(read('index.html'), /<script src="app\/highlight-candidates\.js"><\/script>/);
-  a.match(read('docs/demo/sync.js'), /"app\/highlight-candidates\.js"/);
+  a.match(read('index.html'), /<script src="highlight-candidates\.js"><\/script>/);
+  a.match(read('docs/demo/sync.js'), /"highlight-candidates\.js"/);
   a.match(app, /q\("\[data-tr-highlights\]"\)\.addEventListener\("click", \(\) => showHighlightCandidates\(\)\);/);
   const at = app.indexOf('async function showHighlightCandidates('), body = app.slice(at, app.indexOf('\n}\n', at));
   a.ok(at > 0);
