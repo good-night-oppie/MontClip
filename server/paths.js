@@ -534,10 +534,13 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
     const content = String(item.content ?? "");
     plans.push({
       ...res,
+      index: plans.length,
+      relPath: "exports/" + res.filename,
       role: item.role || null,
       content,
       buf: Buffer.from(content, "utf8"),
       tmp: null,
+      ownedStat: null,
     });
   }
 
@@ -547,11 +550,61 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
   const committed = [];
   const receipts = [];
 
-  function lstatOrNull(p) {
+  function lstatBigIntOrNull(p) {
     try {
-      return fs.lstatSync(p);
+      return fs.lstatSync(p, { bigint: true });
     } catch (err) {
       if (err && err.code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
+  function isStillOwned(entry, cur) {
+    if (!cur || !cur.isFile()) return false;
+    const st = entry.ownedStat;
+    if (st && st.ino !== 0n && cur.ino !== 0n) {
+      if (cur.dev !== st.dev || cur.ino !== st.ino) return false;
+      if (!entry.partial && (cur.size !== st.size || cur.mtimeNs !== st.mtimeNs)) return false;
+      return true;
+    }
+    if (entry.partial) return true;
+    if (cur.size !== BigInt(entry.buf.length)) return false;
+    if (st && cur.mtimeNs !== st.mtimeNs) return false;
+    try {
+      return Buffer.compare(fs.readFileSync(entry.file), entry.buf) === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  function linkOrCopyExcl(srcPath, destPath) {
+    try {
+      fs.linkSync(srcPath, destPath);
+      return "linked";
+    } catch (linkErr) {
+      const code = linkErr && linkErr.code;
+      if (code === "ENOTSUP" || code === "ENOSYS" || code === "EXDEV") {
+        fs.copyFileSync(srcPath, destPath, fs.constants.COPYFILE_EXCL);
+        return "copied";
+      }
+      throw linkErr;
+    }
+  }
+
+  function restoreBackupNoClobber(b) {
+    const existing = lstatBigIntOrNull(b.file);
+    if (existing) {
+      const err = new Error("Target path already exists during backup restore");
+      err.code = "EEXIST";
+      throw err;
+    }
+    linkOrCopyExcl(b.bak, b.file);
+    try {
+      fs.unlinkSync(b.bak);
+    } catch (unlinkErr) {
+      const err = new Error("Target restored, but temporary backup file could not be removed");
+      err.code = (unlinkErr && unlinkErr.code) || "BACKUP_CLEANUP_FAILED";
+      err.restoredTarget = true;
       throw err;
     }
   }
@@ -571,11 +624,29 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
           }
           throw e;
         }
-        committed.push(plan.file);
+        const entry = {
+          index: plan.index,
+          file: plan.file,
+          filename: plan.filename,
+          relPath: plan.relPath,
+          buf: plan.buf,
+          ownedStat: null,
+          partial: true,
+        };
+        committed.push(entry);
         try {
+          entry.ownedStat = fs.fstatSync(fd, { bigint: true });
           fs.writeFileSync(fd, plan.buf);
+          entry.ownedStat = fs.fstatSync(fd, { bigint: true });
+          entry.partial = false;
         } finally {
           try { fs.closeSync(fd); } catch {}
+        }
+        if (!entry.partial && entry.ownedStat) {
+          const afterClose = lstatBigIntOrNull(plan.file);
+          if (afterClose && (entry.ownedStat.ino === 0n || (afterClose.dev === entry.ownedStat.dev && afterClose.ino === entry.ownedStat.ino))) {
+            entry.ownedStat = afterClose;
+          }
         }
         const realWritten = realpathStrictSync(plan.file);
         if (!isStrictlyInside(plan.realExports, realWritten)) {
@@ -612,11 +683,12 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
           err.code = "EXPORT_PATH_OUTSIDE_ROOT";
           throw err;
         }
+        plan.ownedStat = fs.lstatSync(tmp, { bigint: true });
       }
 
       for (let i = 0; i < plans.length; i++) {
         const plan = plans[i];
-        const finalLstat = lstatOrNull(plan.file);
+        const finalLstat = lstatBigIntOrNull(plan.file);
         if (finalLstat) {
           if (finalLstat.isSymbolicLink() || finalLstat.isDirectory()) {
             const err = new Error("Export target changed to a link or directory before commit");
@@ -624,14 +696,30 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
             err.code = "EXPORT_PATH_OUTSIDE_ROOT";
             throw err;
           }
-          const bak = path.join(plan.realExports, `.nle-${batchId}-${i}.bak`);
+          const stem = plan.filename.length > 130 ? plan.filename.slice(0, 130) : plan.filename;
+          const bakName = `${stem}.bak-${batchId}-${i}`;
+          const bak = path.join(plan.realExports, bakName);
+          if (lstatBigIntOrNull(bak)) {
+            const err = new Error("Temporary backup path collision in exports/");
+            err.status = 500;
+            err.code = "EXPORT_INTERCHANGE_FAILED";
+            throw err;
+          }
           fs.renameSync(plan.file, bak);
-          backups.push({ file: plan.file, bak });
+          backups.push({
+            index: i,
+            file: plan.file,
+            filename: plan.filename,
+            relPath: plan.relPath,
+            bak,
+            bakName,
+            bakRelPath: "exports/" + bakName,
+          });
         }
       }
 
       for (const plan of plans) {
-        const racedLstat = lstatOrNull(plan.file);
+        const racedLstat = lstatBigIntOrNull(plan.file);
         if (racedLstat) {
           const isUnsafe = racedLstat.isSymbolicLink() || racedLstat.isDirectory();
           const err = new Error(
@@ -643,8 +731,35 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
           err.code = isUnsafe ? "EXPORT_PATH_OUTSIDE_ROOT" : "EXPORT_EXISTS";
           throw err;
         }
-        fs.renameSync(plan.tmp, plan.file);
-        committed.push(plan.file);
+        let ownedStat = plan.ownedStat;
+        try {
+          const mode = linkOrCopyExcl(plan.tmp, plan.file);
+          if (mode === "copied") ownedStat = fs.lstatSync(plan.file, { bigint: true });
+        } catch (commitMoveErr) {
+          if (commitMoveErr && commitMoveErr.code === "EEXIST") {
+            const nowStat = (() => { try { return lstatBigIntOrNull(plan.file); } catch { return null; } })();
+            const isUnsafe = Boolean(nowStat && (nowStat.isSymbolicLink() || nowStat.isDirectory()));
+            const err = new Error(
+              isUnsafe
+                ? "Export target changed to a link or directory before commit"
+                : "Target export file already exists; pass overwrite: true to replace it"
+            );
+            err.status = isUnsafe ? 403 : 409;
+            err.code = isUnsafe ? "EXPORT_PATH_OUTSIDE_ROOT" : "EXPORT_EXISTS";
+            throw err;
+          }
+          throw commitMoveErr;
+        }
+        committed.push({
+          index: plan.index,
+          file: plan.file,
+          filename: plan.filename,
+          relPath: plan.relPath,
+          buf: plan.buf,
+          ownedStat,
+          partial: false,
+        });
+        try { fs.unlinkSync(plan.tmp); } catch {}
         const realWritten = realpathStrictSync(plan.file);
         if (!isStrictlyInside(plan.realExports, realWritten)) {
           const err = new Error("Written export file escaped exports/");
@@ -664,14 +779,108 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
         try { fs.rmSync(b.bak, { force: true }); } catch {}
       }
     }
-  } catch (e) {
+  } catch (commitErr) {
+    const removedCommitted = [];
+    const concurrentlyReplaced = [];
+    const uncleanedCommitted = [];
+
     for (let i = committed.length - 1; i >= 0; i--) {
-      try { fs.rmSync(committed[i], { force: true }); } catch {}
+      const c = committed[i];
+      let cur = null;
+      try {
+        cur = lstatBigIntOrNull(c.file);
+      } catch (statErr) {
+        uncleanedCommitted.push({
+          filename: c.filename,
+          target: c.relPath,
+          reasonCode: String((statErr && statErr.code) || "STAT_FAILED"),
+        });
+        continue;
+      }
+      if (!cur) continue;
+      if (!isStillOwned(c, cur)) {
+        concurrentlyReplaced.push({ filename: c.filename, target: c.relPath });
+        continue;
+      }
+      try {
+        fs.unlinkSync(c.file);
+        removedCommitted.push(c.relPath);
+      } catch (unlinkErr) {
+        if (!unlinkErr || unlinkErr.code !== "ENOENT") {
+          uncleanedCommitted.push({
+            filename: c.filename,
+            target: c.relPath,
+            reasonCode: String((unlinkErr && unlinkErr.code) || "UNLINK_FAILED"),
+          });
+        }
+      }
     }
+
+    const restored = [];
+    const retainedBackups = [];
     for (let i = backups.length - 1; i >= 0; i--) {
-      try { fs.renameSync(backups[i].bak, backups[i].file); } catch {}
+      const b = backups[i];
+      try {
+        restoreBackupNoClobber(b);
+        restored.push(b.relPath);
+      } catch (restoreErr) {
+        retainedBackups.push({
+          filename: b.filename,
+          target: b.relPath,
+          backupFilename: b.bakName,
+          backup: b.bakRelPath,
+          reasonCode: String((restoreErr && restoreErr.code) || "RESTORE_FAILED"),
+          targetRestored: Boolean(restoreErr && restoreErr.restoredTarget),
+        });
+      }
     }
-    throw e;
+
+    if (retainedBackups.length > 0 || uncleanedCommitted.length > 0) {
+      const origCode = (commitErr && commitErr.code) || "EXPORT_INTERCHANGE_FAILED";
+      const origMsg = String((commitErr && commitErr.message) || "Batch export failed");
+      const keptText = retainedBackups
+        .map((b) => `${b.target} -> ${b.backup} (${b.reasonCode})`)
+        .join(", ");
+      const uncleanedText = uncleanedCommitted
+        .map((u) => `${u.target} (${u.reasonCode})`)
+        .join(", ");
+      const detailParts = [
+        origMsg,
+        retainedBackups.length ? `retained backup(s): ${keptText}` : "",
+        uncleanedCommitted.length ? `uncleaned committed file(s): ${uncleanedText}` : "",
+      ].filter(Boolean);
+      const allConflict =
+        Boolean(commitErr && commitErr.status === 409) &&
+        uncleanedCommitted.length === 0 &&
+        retainedBackups.every((b) => b.reasonCode === "EEXIST");
+      const rollbackErr = new Error(`Batch export rollback incomplete — ${detailParts.join("; ")}`);
+      rollbackErr.code = "EXPORT_ROLLBACK_INCOMPLETE";
+      rollbackErr.status = allConflict ? 409 : 500;
+      rollbackErr.originalCode = origCode;
+      rollbackErr.cause = commitErr;
+      rollbackErr.recovery = {
+        status: "incomplete",
+        originalCode: origCode,
+        restored,
+        removedCommitted,
+        concurrentlyReplaced,
+        retainedBackups,
+        uncleanedCommitted,
+      };
+      throw rollbackErr;
+    }
+
+    if (commitErr && typeof commitErr === "object") {
+      commitErr.recovery = {
+        status: "rolled_back",
+        restored,
+        removedCommitted,
+        concurrentlyReplaced,
+        retainedBackups: [],
+        uncleanedCommitted: [],
+      };
+    }
+    throw commitErr;
   } finally {
     for (const tmp of tmps) {
       try { fs.rmSync(tmp, { force: true }); } catch {}
