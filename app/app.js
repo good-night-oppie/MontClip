@@ -5970,7 +5970,7 @@ function applySourceWindowToClip(c, win) {
     const movers = withoutLocked(withLinked(project.clips.filter((x) =>
       !groupIds.has(x.id) && tracks.has(x.track) && isEditTarget(x.track) && x.start >= oldEnd - eps
     )));
-    for (const x of movers) { MontClipEdit.shiftMotionOrigin(x, delta); x.start = Math.max(0, +(x.start + delta).toFixed(4)); }
+    for (const x of movers) { EDIT.shiftMotionOrigin(x, delta); x.start = Math.max(0, +(x.start + delta).toFixed(4)); }
   }
   selectClip(c.id);
   state.time = +(c.start + newDur).toFixed(4);
@@ -7906,7 +7906,7 @@ function startClipGesture(e, c, mode, collapseOnClick) {
       const maxShiftLeft = MontClipEdit.hasSourceTime(c) ? orig.in / sp : 1e6;
       ns = clamp(ns, Math.max(0, orig.start - maxShiftLeft), orig.start + orig.duration - MIN_DUR);
       const d = ns - orig.start;
-      MontClipEdit.markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
+      EDIT.markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
       c.start = ns;
       c.in = MontClipEdit.hasSourceTime(c) ? orig.in + d * sp : 0;
       c.duration = orig.duration - d;
@@ -9102,7 +9102,7 @@ function renderInspector(lite) {
       else if (k === "start") {
         /* #400/#467: typing a new start moves the clip without moving its material, so the graphic travels with it. */
         const to = Math.max(0, +v || 0);
-        MontClipEdit.shiftMotionOrigin(c, to - c.start);
+        EDIT.shiftMotionOrigin(c, to - c.start);
         c.start = to; state.dirtyTimeline = true; inspPropGen++;
       }
       else if (k === "duration") { c.duration = Math.max(MIN_DUR, +v || MIN_DUR); state.dirtyTimeline = true; inspPropGen++; }
