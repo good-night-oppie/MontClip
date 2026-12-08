@@ -3516,7 +3516,10 @@ async function handleRequest(req, res) {
           }
           if (sess.preview) registerPreviewFile(o.outPath, savedPart);   // #325: ours from now on; keep the newest 20
           if (blank) return { file, ok: false, src: exportSrc(sess, file), error: blank.error, code: blank.code, ...(report ? { report } : {}) };
-          return { file, ok: true, src: exportSrc(sess, file), ...(report ? { report: o.spec.audio.codec === "none" ? report : ExportCheck.withQuiet(report, sess.quiet, sess.unchecked, sess.uncheckedPicture) } : {}),
+          /* `ok` here has always meant "the file was written", never "the self-check passed" (#463, Deja).
+             The verdict is `report.ok`. `ok` stays for the callers that already read it; `exported` names the
+             same thing without the ambiguity. Do not reuse `ok` for a verdict. */
+          return { file, ok: true, exported: true, note: "ok means the file was written; the check's verdict is report.ok", src: exportSrc(sess, file), ...(report ? { report: o.spec.audio.codec === "none" ? report : ExportCheck.withQuiet(report, sess.quiet, sess.unchecked, sess.uncheckedPicture) } : {}),
             ...(o.loudnorm ? { mixLoudness: o.loudnorm.input_i } : {}) };
         }));
         cleanupExport(id);
