@@ -23,7 +23,7 @@ test('a source with no audio stream is a lost sound, not a quiet one', async () 
 });
 
 test('a source whose audio stream is digitally silent stays a quiet source, not a lost one', async () => {
-  const r = await runCheck('[Parsed_volumedetect_0 @ 0x1] max_volume: -inf dB\n[Parsed_volumedetect_0 @ 0x1] mean_volume: -inf dB');
+  const r = await runCheck('[Parsed_astats_0 @ 0x1] RMS level dB: -inf\n[Parsed_astats_0 @ 0x1] Peak level dB: -inf');
   a.equal(r.sound, false, 'the file has the sound, it is just silent there');
   a.equal(r.ok, true);
 });
