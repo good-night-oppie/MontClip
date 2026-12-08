@@ -400,6 +400,9 @@
         if (t1 - t0 < MIN_DUR) { doomed.add(c.id); continue; }
         const dIn = t0 - start;
         if (dIn > 1e-6) {
+          /* Trimming the head moves `start`, which is also where a motion graphic counts its life from: without
+             this the graphic restarts at the new head instead of continuing. */
+          if (c.props && c.props.motionSpec) c.props.motionStart = c.props.motionStart ?? start;
           c.start = t0;
           if (hasSourceTime(c)) c.in += dIn * clipSpeed(c);
           else c.in = 0;
