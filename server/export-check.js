@@ -94,7 +94,12 @@ async function soundRead(ffmpeg, file, at = 0, dur = null, timeoutMs = TIMEOUT_M
   /* astats prints one line per channel plus an Overall. QQ on #463: the page pools every channel (one RMS over all
      samples), which is astats' Overall - so the check reads the Overall line, not the loudest channel (they differ by
      3 dB on a one-sided source, and more on 5.1). When no Overall line is there, the loudest channel is all we have. */
-  const overall = /Overall[\s\S]{0,400}?RMS level dB:\s*(-?[\d.]+|-inf)/.exec(r.stderr);
+  /* QQ on #463: the gap between astats' "Overall" line and its RMS is not bounded - a real 5.1 file puts the whole
+     per-channel block in between, far past any fixed window. So cut at the last "Overall" and read the first RMS after
+     it, however far that is; a fixed window silently fell back to the loudest channel (3 dB out on a one-sided source). */
+  const overallAt = r.stderr.lastIndexOf("Overall");
+  const afterOverall = overallAt >= 0 ? r.stderr.slice(overallAt) : "";
+  const overall = /RMS level dB:\s*(-?[\d.]+|-inf)/.exec(afterOverall);
   const anyRms = [...r.stderr.matchAll(/RMS level dB:\s*(-?[\d.]+|-inf)/g)].map((x) => (x[1] === "-inf" ? -Infinity : Number(x[1])));
   const pick = overall ? (overall[1] === "-inf" ? -Infinity : Number(overall[1])) : (anyRms.length ? Math.max(...anyRms) : null);
   const m = pick == null ? null : [null, String(pick)];
