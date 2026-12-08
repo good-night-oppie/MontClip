@@ -51,7 +51,7 @@
 
 ## C. MontClip 的证据
 
-依据是 `good-night-oppie/MontClip` 的 `origin/main` @ `b7de39a225a7`（2026-12-08 05:00 北京时间，和 GitHub 上一致；在 `d1e331b0` 基础上合入 #455，此前在 `4192d566` 基础上合入 #339-#450）以及 `good-night-oppie/MontClip-Cindy` 的 `origin/main` @ `568e8a1990f2`（#92-#116，`engine-lock.json` 停在 `d1e331b0`，尚未包含 #455）。读法是只读的 `gh api` 文件与补丁读取（`contents` / `compare`）加只读的独立克隆 `git fetch`；没有运行仓库脚本，也没装任何依赖。
+依据是 `good-night-oppie/MontClip` 的 `origin/main` @ `b7de39a225a7`（2026-12-08 05:00 北京时间，和 GitHub 上一致；在 `d1e331b0` 基础上合入 #455，此前在 `4192d566` 基础上合入 #339-#450）以及 `good-night-oppie/MontClip-Cindy` 的 `origin/main` @ `bbdce446`（#119 之外的最近合入；`engine-lock.json` 已随 #120 推进到 `b56861b2` = MontClip `22061e56`，包含 #455 与 #451）。读法是只读的 `gh api` 文件与补丁读取（`contents` / `compare`）加只读的独立克隆 `git fetch`；没有运行仓库脚本，也没装任何依赖。
 
 **插件说明**：任务里写的 `plugins/montclip-cindy` 在 main 上**不存在**。插件在单独的仓库 `good-night-oppie/MontClip-Cindy` 里（`origin/main` @ `8af4d0cdb918`，2026-11-11 复查）：
 - 工具定义在 `ghost.json`：插件自己的 `montclip_status`（直接调）、`list_tools`、`call_tool`、`montclip_undo`、`montclip_redo`、`montclip_seek`、插件自己的 `montclip_export`（直接调）、`montclip_install_ffmpeg`、`montclip_open_task_view`。
@@ -310,12 +310,12 @@
 - **导出保护与多段导出**（PR #284 `362d7cb5` + MontClip-Cindy #92 `98f97b9d`、PR #353 `d799e87a` / #355 `81464f3b` / #365 `942a29df`、PR #368 `1645c390`、PR #426 `f7179139`、PR #428 `a5ba38c8`）：`server/export-jobs.js` 与 `ui-preferences.js` 第 1554–1618 行 + Cindy `main.js` 第 335–375 行（`EXPORT_ELEVATED_CINDY` / `_MONTCLIP` / `_PROGRAM` 管理员打开拒导）；`EXPORT_MEMORY_LIMIT`（Windows 与 Linux 2 GiB 限制，`MONTCLIP_EXPORT_MEMORY_MAX_MIB`）；#368 导出启动阶段失败立刻清 `.part`；`server/ffmpeg-path.js` 第 146 行显式/内置路径 fail-closed；`server/mcp-tools.js` 第 405–420 行多段导出 `segments` / `concat`。
 - **Cindy 插件引擎锁与本机差异**（MontClip-Cindy PR #95–#116，`568e8a19`）：`engine-lock.json` 已更新到 `d1e331b0`（与当前 MontClip `main` 一致），版本仍 `0.5.5`。本机 `cindy-brain/_ns/local/montclip/` 读到的 `SOURCE.json` 为 `0.5.5` 较早构建（`plugin: 9308f1d4` / `engine: c8744883`），落后于仓库 `main`（无 #113 引擎 `montclip_*` 重命名、#92 管理员卡片、#111 离线 VAD、#347/#360/#326 审片与后续引擎改动）。
 - **未收进 SKILL 正文的增量及原因**：MontClip #341 / #350（ADR 文档）、#346 / #349 / #359 与 Cindy #104（SOP v4.1 / 执行清单 / PR lint）、#357 / #382 / #385（README 与公开宣传文案）、#372 / #442 / #446 / #345（纯测试与测试目录调整）、#354 / #366 / #371 / #373 / #403 / #348 / #356（内部界面分栏宽度、HTML 转义/CSP 加固、静态流中断与帧上传内部修复）、#340 与 Cindy #94（上轮 skill 同步）。
-- **仍开放 PR（`gh pr list` 核对）**：MontClip 开着 #451（NLE 互换导出 `.otio/.fcpxml/.edl/.srt`）、#452（动态图形 schema）、#455（低密度唱段回退解码）；MontClip-Cindy 无开着的 PR；均不改 `skills/`。
+- **仍开放 PR（`gh pr list` 核对，2026-12-08T06:20Z 截点）**：MontClip 开着 #467（动态图形 schema；取代已关闭的 #452）、#469（无界面同源入口）；**#451 已合入** `main` `22061e56`，#455 已合入 `b7de39a2`；MontClip-Cindy 开着 #119。
 
 **本轮（2026-12-08 05:00 北京时间）新增证据（MontClip main `b7de39a2`，MontClip-Cindy main `568e8a19`）**：
 - **低密度分片受界回退整段解码与伴奏唱段边界**（PR #455，合并提交 `b7de39a2`，对应 #445；代码提交 `67802c47`..`50b8cb16`）：
-  - `server/asr-split.js` 第 137–176 行：`SPLIT.target` 保持 `20` 秒不变，新增 `FALLBACK = { minCharsPerSec: 1.2, minVoiceSec: 3, maxWholeSec: 60 }`、`wordChars`（剥离中英文标点与空白，保证可选 `CT-Transformer` 标点不改阈值）、`pieceVoiceRates` 与 `needsWholeFallback`（仅对 `<= 60` 秒且已切分 `>= 2` 片的 VAD 段，若任一片或全段在有效语音 `>= 3` 秒时口语密度 `< 1.2` 字/有效语音秒则触发）。阈值按 `#435` 冻结 10 窗 16 点位分布钉定（伴奏漏句分片 `0.296..1.034`、慢唱不漏 `1.422..2.667`、普通说话 `2.432..7.308`）。
-  - `server/asr-local.js` 第 75–93、101–118 行：`speechWords` 与 `createAsr` 仅在 `needsWholeFallback` 命中时重听整段；中段自然停顿闭合（`!flushed && audio.length < VAD.maxSpeechDuration * RATE`）裁去 `VAD.minSilenceDuration`（`0.5` 秒）尾段，文件末尾 `vad.flush()` 不裁尾；在无新增 gap 条件下取 `wordChars(whole.words) > wordChars(merged.words)` 一侧（保留 `#441` 硬切缝单侧字兜底）。
+  - `server/asr-split.js`（行号以 `b7de39a2` 为准）：`SPLIT.target` 在第 49 行，保持 `20` 秒不变；`FALLBACK = { minCharsPerSec: 1.2, minVoiceSec: 3, maxWholeSec: 60 }` 在第 244 行（含 `wordChars`，剥离中英文标点与空白，保证可选 `CT-Transformer` 标点不改阈值）；`pieceVoiceRates` 在第 249 行；`needsWholeFallback` 在第 275 行（仅对 `<= 60` 秒且已切分 `>= 2` 片的 VAD 段，若任一片或全段在有效语音 `>= 3` 秒时口语密度 `< 1.2` 字/有效语音秒则触发）；导出在第 285 行。阈值按 `#435` 冻结 10 窗 16 点位分布钉定（伴奏漏句分片 `0.296..1.034`、慢唱不漏 `1.422..2.667`、普通说话 `2.432..7.308`）。
+  - `server/asr-local.js`（行号以 `b7de39a2` 为准）：`VAD` 在第 77 行；`speechWords` 在第 113 行；对 `needsWholeFallback` 的调用在第 124 行；`createAsr` 在第 134 行——二者仅在命中时重听整段；中段自然停顿闭合裁静音在第 251 行（`!flushed && audio.length < VAD.maxSpeechDuration * RATE`，裁去 `VAD.minSilenceDuration`（`0.5` 秒）尾段，文件末尾 `vad.flush()` 不裁尾）；在无新增 gap 条件下取 `wordChars(whole.words) > wordChars(merged.words)` 一侧（保留 `#441` 硬切缝单侧字兜底）。
   - `CLAUDE.md` 第 905–916 行、`docs/docs/transcripts/index.html` 第 53 行、`CHANGELOG.md` 第 10 行：如实记录已知边界「带伴奏的长歌唱段分片后仍可能漏个别字」。
-- **未收进 SKILL 正文的增量及原因**：`test/asr-split.test.js`、`test/asr-split-local.test.js` 为纯确定性单测；MontClip-Cindy `main`（`568e8a19`）本轮无新增提交（`engine-lock.json` 仍钉在 `d1e331b0`，尚未含 #455）。
+- **未收进 SKILL 正文的增量及原因**：`test/asr-split.test.js`、`test/asr-split-local.test.js` 为纯确定性单测；MontClip-Cindy `main` 已随 #120 把 `engine-lock.json` 推进到 `b56861b2`（= MontClip `22061e56`，含 #455 与 #451），本 SKILL 不因锁变化改写正文。
 - **仍开放 PR（`gh pr list` 核对）**：MontClip 开着 #451（NLE 互换导出 `.otio/.fcpxml/.edl/.srt`）、#452（动态图形 schema）、#456（本任务上一轮同步 PR，本轮追加）；MontClip-Cindy 开着 #119（本任务上一轮同步 PR，本轮追加）；均无其他改 `skills/` 的开放 PR。
