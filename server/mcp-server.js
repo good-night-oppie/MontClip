@@ -1517,6 +1517,18 @@ async function exportInterchangeTool(args = {}) {
     });
   } catch (e) {
     const code = (e && e.code) || "EXPORT_INTERCHANGE_FAILED";
+    if (e && e.recovery && e.recovery.status === "incomplete") {
+      throw new Error(
+        JSON.stringify(
+          sanitizeMcp({
+            ok: false,
+            code,
+            message: e.message || "Batch export rollback incomplete",
+            recovery: e.recovery,
+          })
+        )
+      );
+    }
     const err = new Error(`${code}: ${e && e.message ? e.message : String(e)}`);
     err.code = code;
     err.status = e && e.status;
@@ -2721,7 +2733,7 @@ async function handle(msg) {
         send({ jsonrpc: "2.0", id, result: { content } });
       } catch (e) {
         let receipt;
-        if (params.name === "montclip_patch_project" || params.name === "montclip_export") {
+        if (params.name === "montclip_patch_project" || params.name === "montclip_export" || params.name === "montclip_export_interchange") {
           try { receipt = JSON.parse(e.message); } catch { /* ordinary invocation error */ }
         }
         const detail = receipt?.ok === false ? sanitizeMcp(publicError(receipt)) : null;
