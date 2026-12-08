@@ -72,6 +72,11 @@ Every Claude Code session then has these tools:
   karaoke, highlight, word pop); export or import SRT / WebVTT. See "Captions" below.
 - `montclip_export` — render the timeline to a file in `exports/` with the editor's own
   Fast export (open tab, or headless Chrome / Edge). See "Export" below.
+- `montclip_export_interchange` — export the timeline as public standard NLE interchange
+  files under `exports/` (`.otio`, `.fcpxml` 1.10, CMX 3600 `.edl`, or cut-aligned `.srt` +
+  `.time-map.json`), with exact `120,000 ticks/s` integer/rational time conversion, full
+  escaping, relative media paths and `fs.realpath` containment (never silently overwriting
+  existing files). See "Export" below.
 - `montclip_scopes` — measure the graded picture at a moment (levels, clipping, colour
   cast), as the editor's scopes see it; also what a grade layer or a clip's masks
   select. See "Color" and "Masks" below.
@@ -2672,6 +2677,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   another project is open (see "Projects"). Writes are atomic (tmp file +
   rename), so a crashed write never corrupts the file.
 - `GET  /api/media`   — list files in ./media (name, src, size)
+- `POST /api/export/interchange` — body `{format:"otio"|"fcpxml"|"edl"|"srt"|"all", filename?, sequenceId?, range?:"entire"|"in-out", keepRanges?:[{from,to}], dropFrame?, overwrite?}` writes standard timeline interchange files into `./exports/` and returns `{ok:true, format, sequenceId, revision, fps, durationTicks, durationRational, files:[{role, filename, src:"/exports/…", bytes}]}` (relative paths only; never host paths). Rejects traversal, drive letters, UNC paths, symlinks and Windows directory junctions with **403** `EXPORT_PATH_OUTSIDE_ROOT`, and refuses existing files with **409** `EXPORT_EXISTS` unless `overwrite:true`.
 - `GET  /api/media-info?src=/media/x.mp4` → `{src, info}` · `POST /api/media-info {srcs:[…], stat?}` →
   `{info:{src: info}}` (up to 2000; `stat:true` answers only `{size, mtimeMs}`, no ffprobe —
   how the editor checks for offline files) — a file's metadata from ffprobe: `size`, `fps`, `codec`,
@@ -3215,6 +3221,18 @@ agent last wrote, so an export right after a patch includes that patch.
   scope reading / timeline frame / tracking / transcription on the same queue. A
   refusal names the busy job and the call that cancels it; a hidden or disconnected tab that stops answering
   frees the queue after 20 s (see "REST API").
+
+### Timeline interchange export
+
+Export the open or named sequence as public standard NLE interchange files inside `./exports/` from the Export dialog (**Export timeline interchange files**), `POST /api/export/interchange`, or `montclip_export_interchange`:
+
+- `format:"otio"` — OpenTimelineIO JSON (`Timeline.1` → `Stack.1` → `Track.1` → `Clip.1` / `Gap.1` + `ExternalReference.1` / `GeneratorReference.1`), with exact integer `RationalTime.1` at `120,000 ticks/s` and relative media paths (`media/…`).
+- `format:"fcpxml"` — well-formed FCPXML `1.10` (`<resources>`, `<library><event><project><sequence><spine>`) with exact reduced rational times (e.g. `1001/30000s`) and complete XML 1.0 entity/control-character escaping (`&`, `<`, `>`, `"`, `'`).
+- `format:"edl"` — CMX 3600 EDL (`TITLE:`, `FCM: NON-DROP FRAME` by default — pass `dropFrame:true` on `29.97` / `59.94` sequences for broadcast SMPTE 12M `DROP FRAME` `;` timecode — event rows with controlled 8-character reel IDs, `V` / `A` / `AA` track codes, `C` cut timecodes derived from one rounded frame length with a 1-frame minimum so source and record spans always match, and single-line `* FROM CLIP NAME:` / `* SOURCE FILE:` comments stripped of `\r`, `\n` and control characters and capped at 200 characters with `"..."`).
+- `format:"srt"` — cut-aligned truncated `.srt` subtitles plus deterministic `.time-map.json` (`schema:"montclip.time-map"`, `version:1`, `ticksPerSecond:120000`) recording bidirectional post-edit timeline ↔ source `mediaId` + `[sourceInTicks, sourceOutTicks]` ranges. Captions in cut-out spans are dropped; captions crossing a cut point are split/truncated on the post-edit cut boundary.
+- `format:"all"` — pre-validates every target, stages all five files (`.otio`, `.fcpxml`, `.edl`, `.srt` + `.time-map.json`) in private `.tmp` files first, and publishes them sequentially without destructive rollback unlinks on public target paths (if a mid-publish conflict or I/O error occurs after some targets are published, already-published targets and any displaced `.bak-*` backups are preserved on disk and reported via `EXPORT_ROLLBACK_INCOMPLETE` with project-relative `exports/…` recovery paths).
+
+Target filenames must be pure single-segment names inside `./exports/`; path traversal (`..`), slashes, drive letters, UNC paths, symlinks and Windows directory junctions are rejected with **403** `EXPORT_PATH_OUTSIDE_ROOT` (`fs.realpath` re-checked before and after writing), and existing files return **409** `EXPORT_EXISTS` unless `overwrite:true` is explicitly passed.
 
 ### Delivery presets
 

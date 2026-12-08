@@ -459,6 +459,31 @@
       <p class="dim export-profile-hint" id="dlvBatchHint" data-i18n="own.dlv-batch-hint">One render, several files: every checked output is encoded from the same frames. Saved with the project.</p>
       <ul class="dlv-batch-list" id="dlvBatchList"></ul>
     </div>
+    <div class="export-profile-row" id="exportInterchangeRow">
+      <details class="dlv-sec" id="dlvInterchangeSec">
+        <summary data-i18n="own.nle-title">导出时间线交换文件</summary>
+        <p class="dim export-profile-hint" data-i18n="own.nle-hint">把当前序列的切点、轨道、剪后截断字幕与源时间对照表写入导出文件夹，方便交给后期软件继续精修（默认不覆盖同名文件）。</p>
+        <div class="dlv-grid">
+          <label class="dlv-f"><span data-i18n="own.nle-format">交换格式</span>
+            <select id="nleFormatSel">
+              <option value="all" data-i18n="own.nle-fmt-all">全部四种交换格式</option>
+              <option value="otio" data-i18n="own.nle-fmt-otio">通用时间线（OTIO）</option>
+              <option value="fcpxml" data-i18n="own.nle-fmt-fcpxml">苹果时间线（FCPXML）</option>
+              <option value="edl" data-i18n="own.nle-fmt-edl">剪辑决策表（EDL）</option>
+              <option value="srt" data-i18n="own.nle-fmt-srt">剪后截断 SRT 字幕与时间对照表</option>
+            </select>
+          </label>
+          <label class="dlv-f"><span data-i18n="own.nle-filename">文件名（可选）</span>
+            <input type="text" id="nleFilename" maxlength="120" spellcheck="false" autocomplete="off" placeholder="仅填纯文件名，保存在导出文件夹下" data-i18n-placeholder="own.nle-filename-ph">
+          </label>
+        </div>
+        <div class="dlv-preset-line">
+          <label class="settings-row"><input type="checkbox" id="nleOverwrite"> <span data-i18n="own.nle-overwrite">替换同名已存在文件</span></label>
+          <button type="button" class="btn tiny primary" id="btnExportInterchange" data-i18n="own.nle-btn">导出交换文件</button>
+        </div>
+        <p class="dim export-profile-note hidden" id="nleExportStatus" role="status"></p>
+      </details>
+    </div>
     <div class="export-wc-opts hidden" id="exportWcOpts">
       <label class="export-wc-field" for="exportWcBitrate"><span data-i18n="term.bitrate">Bitrate</span>
         <select id="exportWcBitrate" class="export-wc-sel">
@@ -803,6 +828,7 @@
 <script src="templates.js"></script>
 <script src="media-lib.js"></script>
 <script src="delivery.js"></script>
+<script src="nle-export.js"></script>
 <script src="app/bg-export.js"></script>
 <script src="app/mp4-demux.js"></script>
 <script src="ui-terms.js"></script>
