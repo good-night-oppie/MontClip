@@ -22216,8 +22216,11 @@ async function fastExport(opts = {}) {
         src: o.src, file: o.file, report: o.report || null });
       renderQueue();
       const oneSided = o.report && o.report.checks.find((c) => !c.ok && c.code === "AUDIO_ONE_SIDED");
+      /* These two were hardcoded English, so a Chinese window said "Exported … checks passed" (Deja, #463). Same
+         sentences as the other path: the file line, then what the check saw - never "every check passed", which a
+         thinned sample cannot promise. */
       saveDownload(end.src, decodeURIComponent(end.src.split("/").pop()), { exportFile: true, savedMsg: oneSided ? () => showOneSidedWarning(oneSided) :
-        o.report && !o.report.ok ? `Exported ${o.file} — check: ${o.report.checks.filter((c) => !c.ok).map(exportCheckText).join("; ")} (Export → Queue)` : `Exported ${o.file}${o.report ? " — checks passed" : ""}` });
+        uiText("own.bg-export-done", { file: o.file }) + (o.report && !o.report.ok ? "\n" + exportReportLine(o.report) : o.report ? "\n" + uiText("own.bg-export-check-clean") : "") });
     }
     else saveDownload(end.src, decodeURIComponent(end.src.split("/").pop()), { exportFile: true, ...(end.report ? { savedMsg: exportReportLine(end.report) } : {}) });
   } catch (e) {
