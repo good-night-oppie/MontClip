@@ -178,7 +178,11 @@ async function check(o) {
   let picture = false, sound = false, uncheckedPicture = plan.dropped > 0;   // #463: a plan we could not take whole is 未检
   const times = [...new Set(plan.video.map((p) => p.t))];
   if (times.length) {
-    const deadline = t0 + Math.max(2000, (o.timeoutMs || TIMEOUT_MS) * 2);   // batches, but the whole picture read is bounded
+    /* #463 (Deja): the budget must scale with how many points were asked for. A fixed ceiling that ignores real
+       speed is a second unchecked black hole: 4096 points at ~30 ms a read need ~123 s, so a 60 s cap would never
+       finish. This is an estimate, not a cap; one read keeps its own timeoutMs. */
+    const budgetMs = Math.max(2000, times.length * 30 * 1.5);
+    const deadline = t0 + budgetMs;
     const outs = [];
     for (let i = 0; i < times.length; i += 16) {
       if (Date.now() > deadline) { outs.push(...new Array(times.length - outs.length).fill(null)); break; }
