@@ -992,6 +992,12 @@
     "toast-blocked-track": ["Locked — click the lock button on the track header to unlock before editing", "该轨道已锁定，请点击轨道头的锁按钮解锁后再编辑"],
     "toast-blocked-clip": ["Locked — unlock the clip in the Inspector before editing", "该片段已锁定，请在属性面板解锁片段后再编辑"],
     "toast-blocked-partial": ["Locked or protected clips were left untouched — unlock them or unprotect their track to edit", "部分片段处于锁定或隐藏保护状态，已跳过未改"],
+    // #466 (JJ定稿, 2026-12-08): when ✂ Split / S cuts nothing, say why and what to do next
+    "toast-split-off-selected": ["The playhead isn't on the selected clip, so nothing was cut. Move the playhead onto the clip you want to cut, then cut again.", "播放头不在选中的片段上，这一刀没有切。把播放头移到要切的片段上，再切一次。"],
+    "toast-split-no-clip": ["There's no clip under the playhead to cut, so nothing was cut.", "播放头这里没有能切的片段，这一刀没有切。"],
+    "toast-split-near-edge": ["The playhead is too close to the edge of the clip, so nothing was cut. Move the playhead a little further into the clip, then cut again.", "播放头离片段边缘太近，这一刀没有切。把播放头往片段中间挪一点，再切一次。"],
+    "toast-split-too-short": ["This clip is too short to cut, so nothing was cut.", "这段片段太短了，切不开，这一刀没有切。"],
+    "toast-split-untargeted": ["The clip under the playhead is on a track that isn't targeted, so nothing was cut. Click the clip you want to cut to select it, then cut again.", "播放头下面的片段在没有亮起的轨道上，这一刀没有切。点一下要切的那段片段选中它，再切一次。"],
     "toast-dup-overlay": ["Duplicated to overlay track {to} (from {from})", "已复制到叠加轨 {to}（原轨 {from}）"],
     "clip-locked-state": ["Locked", "已锁定"],
     "clip-unlocked-state": ["Unlocked", "未锁定"],
