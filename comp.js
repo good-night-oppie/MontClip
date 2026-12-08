@@ -106,6 +106,9 @@
     const head = a - start;
     const v = { ...inner, id: prefix + inner.id, start: r4(a), duration: r4(b - a), _comp: inst, _src: inner.id, _on: on && inner.disabled !== true };
     if (inner.props) v.props = { ...inner.props };
+    /* #400/#467: a graphic origin is a comp-local time, so it moves with the instance. Left as is, the drawing
+       would subtract comp time from timeline time and end a 3 s graphic the moment the comp sits at 10 s. */
+    if (v.props && v.props.motionSpec && v.props.motionStart != null) v.props.motionStart = r4(v.props.motionStart + offset);
     if (head > 1e-6) {
       const shifted = { ...inner, start };
       if (inner.kind === "video" || inner.kind === "audio") v.in = r4(EditLib.mediaTimeAt(shifted, a));
