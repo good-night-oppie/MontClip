@@ -531,17 +531,37 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
       err.code = res.code;
       throw err;
     }
-    plans.push({ ...res, role: item.role || null, content: String(item.content ?? "") });
+    const content = String(item.content ?? "");
+    plans.push({
+      ...res,
+      role: item.role || null,
+      content,
+      buf: Buffer.from(content, "utf8"),
+      tmp: null,
+    });
   }
 
-  const written = [];
+  const batchId = crypto.randomUUID();
+  const tmps = [];
+  const backups = [];
+  const committed = [];
   const receipts = [];
+
+  function lstatOrNull(p) {
+    try {
+      return fs.lstatSync(p);
+    } catch (err) {
+      if (err && err.code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
   try {
-    for (const plan of plans) {
-      const buf = Buffer.from(plan.content, "utf8");
-      if (overwrite !== true) {
+    if (overwrite !== true) {
+      for (const plan of plans) {
+        let fd;
         try {
-          fs.writeFileSync(plan.file, buf, { flag: "wx" });
+          fd = fs.openSync(plan.file, "wx");
         } catch (e) {
           if (e && e.code === "EEXIST") {
             const err = new Error("Target export file already exists; pass overwrite: true to replace it");
@@ -551,8 +571,29 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
           }
           throw e;
         }
-        written.push({ file: plan.file, fresh: true });
-      } else {
+        committed.push(plan.file);
+        try {
+          fs.writeFileSync(fd, plan.buf);
+        } finally {
+          try { fs.closeSync(fd); } catch {}
+        }
+        const realWritten = realpathStrictSync(plan.file);
+        if (!isStrictlyInside(plan.realExports, realWritten)) {
+          const err = new Error("Written export file escaped exports/");
+          err.status = 403;
+          err.code = "EXPORT_PATH_OUTSIDE_ROOT";
+          throw err;
+        }
+        receipts.push({
+          ...(plan.role ? { role: plan.role } : {}),
+          filename: plan.filename,
+          src: plan.src,
+          bytes: plan.buf.length,
+        });
+      }
+    } else {
+      for (let i = 0; i < plans.length; i++) {
+        const plan = plans[i];
         const recheck = resolveSafeExportTarget(exportsDir, plan.filename, { dataDir, overwrite: true });
         if (!recheck.ok) {
           const err = new Error(recheck.message);
@@ -560,50 +601,81 @@ function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false 
           err.code = recheck.code;
           throw err;
         }
-        const tmp = path.join(plan.realExports, `.${plan.filename}.${crypto.randomUUID()}.tmp`);
-        fs.writeFileSync(tmp, buf, { flag: "wx" });
-        try {
-          const realTmp = realpathStrictSync(tmp);
-          if (!isStrictlyInside(plan.realExports, realTmp)) {
-            const err = new Error("Temporary export file escaped exports/");
-            err.status = 403;
-            err.code = "EXPORT_PATH_OUTSIDE_ROOT";
-            throw err;
-          }
-          const finalLstat = (() => { try { return fs.lstatSync(plan.file); } catch { return null; } })();
-          if (finalLstat && (finalLstat.isSymbolicLink() || finalLstat.isDirectory())) {
+        const tmp = path.join(plan.realExports, `.nle-${batchId}-${i}.tmp`);
+        plan.tmp = tmp;
+        tmps.push(tmp);
+        fs.writeFileSync(tmp, plan.buf, { flag: "wx" });
+        const realTmp = realpathStrictSync(tmp);
+        if (!isStrictlyInside(plan.realExports, realTmp)) {
+          const err = new Error("Temporary export file escaped exports/");
+          err.status = 403;
+          err.code = "EXPORT_PATH_OUTSIDE_ROOT";
+          throw err;
+        }
+      }
+
+      for (let i = 0; i < plans.length; i++) {
+        const plan = plans[i];
+        const finalLstat = lstatOrNull(plan.file);
+        if (finalLstat) {
+          if (finalLstat.isSymbolicLink() || finalLstat.isDirectory()) {
             const err = new Error("Export target changed to a link or directory before commit");
             err.status = 403;
             err.code = "EXPORT_PATH_OUTSIDE_ROOT";
             throw err;
           }
-          fs.renameSync(tmp, plan.file);
-        } finally {
-          try { if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true }); } catch {}
+          const bak = path.join(plan.realExports, `.nle-${batchId}-${i}.bak`);
+          fs.renameSync(plan.file, bak);
+          backups.push({ file: plan.file, bak });
         }
       }
-      const realWritten = realpathStrictSync(plan.file);
-      if (!isStrictlyInside(plan.realExports, realWritten)) {
-        try { fs.rmSync(plan.file, { force: true }); } catch {}
-        const err = new Error("Written export file escaped exports/");
-        err.status = 403;
-        err.code = "EXPORT_PATH_OUTSIDE_ROOT";
-        throw err;
+
+      for (const plan of plans) {
+        const racedLstat = lstatOrNull(plan.file);
+        if (racedLstat) {
+          const isUnsafe = racedLstat.isSymbolicLink() || racedLstat.isDirectory();
+          const err = new Error(
+            isUnsafe
+              ? "Export target changed to a link or directory before commit"
+              : "Target export file already exists; pass overwrite: true to replace it"
+          );
+          err.status = isUnsafe ? 403 : 409;
+          err.code = isUnsafe ? "EXPORT_PATH_OUTSIDE_ROOT" : "EXPORT_EXISTS";
+          throw err;
+        }
+        fs.renameSync(plan.tmp, plan.file);
+        committed.push(plan.file);
+        const realWritten = realpathStrictSync(plan.file);
+        if (!isStrictlyInside(plan.realExports, realWritten)) {
+          const err = new Error("Written export file escaped exports/");
+          err.status = 403;
+          err.code = "EXPORT_PATH_OUTSIDE_ROOT";
+          throw err;
+        }
+        receipts.push({
+          ...(plan.role ? { role: plan.role } : {}),
+          filename: plan.filename,
+          src: plan.src,
+          bytes: plan.buf.length,
+        });
       }
-      receipts.push({
-        ...(plan.role ? { role: plan.role } : {}),
-        filename: plan.filename,
-        src: plan.src,
-        bytes: buf.length,
-      });
+
+      for (const b of backups) {
+        try { fs.rmSync(b.bak, { force: true }); } catch {}
+      }
     }
   } catch (e) {
-    for (const w of written) {
-      if (w.fresh) {
-        try { fs.rmSync(w.file, { force: true }); } catch {}
-      }
+    for (let i = committed.length - 1; i >= 0; i--) {
+      try { fs.rmSync(committed[i], { force: true }); } catch {}
+    }
+    for (let i = backups.length - 1; i >= 0; i--) {
+      try { fs.renameSync(backups[i].bak, backups[i].file); } catch {}
     }
     throw e;
+  } finally {
+    for (const tmp of tmps) {
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+    }
   }
   return receipts;
 }
