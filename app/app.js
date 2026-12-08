@@ -21841,15 +21841,17 @@ function exportClipWords(list) {
   const time = use.map((x) => MontClipAutoSlices.hms(x.t)).join(sep);
   return pic.length ? { n: use.map((x) => x.n).join(sep), time } : { time };
 }
-/** The peak of buf from `off` seconds for `dur` seconds, every channel, dBFS (−Infinity for digital silence). */
-function exportClipPeak(buf, off, dur) {
+/** The RMS of buf from `off` seconds for `dur` seconds, every channel, dBFS (−Infinity for digital silence).
+ *  RMS, not peak, because that is what export-check.js measures with astats and what EXPORT_QUIET_DB judges (#394,
+ *  PG 7479675767): two numbers in two places that decide the same thing must be the same measurement. */
+function exportClipRms(buf, off, dur) {
   const sr = buf.sampleRate, i0 = Math.max(0, Math.floor(off * sr)), i1 = Math.min(buf.length, Math.ceil((off + dur) * sr));
-  let mx = 0;
+  let sum = 0, n = 0;
   for (let ch = 0; ch < buf.numberOfChannels; ch++) {
     const d = buf.getChannelData(ch);
-    for (let i = i0; i < i1; i++) { const v = d[i] < 0 ? -d[i] : d[i]; if (v > mx) mx = v; }
+    for (let i = i0; i < i1; i++) { sum += d[i] * d[i]; n++; }
   }
-  return mx > 0 ? 20 * Math.log10(mx) : -Infinity;
+  return n > 0 && sum > 0 ? 10 * Math.log10(sum / n) : -Infinity;
 }
 /** A read whose sound stops before the clip does (MC-14: a whole-file decode that gave up part way was played as
  *  silence) → why, in English for the log; null when it covers the clip. `at`: the media time of buf's first sample;
@@ -21862,7 +21864,9 @@ function exportWindowShort(buf, at, end, mediaDur) {
 /* The check looks at every piece (MC-14): one whose heard clips are all silent where they play is sent to the server's
    check (export-check.js), which measures that part of its file — silent there too: a warning, 「第 N 段是无声的」;
    sound there: the export failed. Loud music over the whole export never hides it. */
-const EXPORT_QUIET_DB = -50;   // export-check.js QUIET_DB
+/* The same number as export-check.js's QUIET_DB (dBFS RMS), and the same measurement: change one, change the other, or
+   the page will call a piece silent that the check calls audible (#394). */
+const EXPORT_QUIET_DB = -60;
 /** → [{n, t, src, at, dur}]: the pieces whose heard sound is silent where it plays, in timeline order — n null for a
  *  sound on its own, t where the piece starts on the timeline (dur at most 30 s, as the check reads). */
 function exportSilentSegments(results) {
@@ -21870,9 +21874,9 @@ function exportSilentSegments(results) {
   for (const r of results) {
     if (!r || r.failed || !r.heard || !r.buf) continue;
     const k = r.n != null ? "n" + r.n : "c" + r.c.id;
-    const peak = exportClipPeak(r.buf, r.m0 - r.at, r.m1 - r.m0), s = seg.get(k);
-    if (!s) seg.set(k, { quiet: peak < EXPORT_QUIET_DB, r });
-    else s.quiet &&= peak < EXPORT_QUIET_DB;
+    const rms = exportClipRms(r.buf, r.m0 - r.at, r.m1 - r.m0), s = seg.get(k);
+    if (!s) seg.set(k, { quiet: rms < EXPORT_QUIET_DB, r });
+    else s.quiet &&= rms < EXPORT_QUIET_DB;
   }
   const round = (v) => Math.round(v * 1000) / 1000;
   return [...seg.values()].filter((s) => s.quiet).map(({ r }) => r).sort((x, y) => x.t - y.t)
