@@ -121,7 +121,7 @@ test("before anything is rendered: one MP4 and three MKV in one timeline → the
   const clips = [clip("v1", "mp4", 0), clip("v2", "mkvA", 5), clip("v3", "mkvB", 10), clip("v4", "mkvC", 70)];
   const media = { mp4: { src: "/media/ok.mp4" }, mkvA: { src: "/media/a.mkv" }, mkvB: { src: "/media/b.mkv" }, mkvC: { src: "/media/c.mkv" } };
   const probed = [];
-  const probe = async (src) => { probed.push(src); return src.endsWith(".mkv") ? { why: "not-mp4" } : { source: { close() { } }; };
+  const probe = async (src) => { probed.push(src); return src.endsWith(".mkv") ? { why: "not-mp4" } : { source: { close() { } } }; };
   const p = page({ clips, media, probe });
   let err = null;
   try { await p.exportPictureCheck(0, 75); } catch (e) { err = e; }
