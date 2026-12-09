@@ -2146,6 +2146,43 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, 422, { error: X.maskUserPath(e.message), code: e.code || "SIGNALS_FAILED" }); }   // no local paths in the answer (QQ, #52)
     return;
   }
+  /* API: headless highlight candidates (#461) — shares root highlight-candidates.js with showHighlightCandidates() in app/app.js. */
+  if (p === "/api/highlight-candidates" && (req.method === "GET" || req.method === "POST")) {
+    let rawArgs = {};
+    if (req.method === "GET") {
+      for (const [k, v] of url.searchParams.entries()) {
+        if (k === "max") rawArgs.max = /^-?\d+$/.test(v) ? Number(v) : v;
+        else if (k === "computeSignals") rawArgs.computeSignals = v === "true" ? true : (v === "false" ? false : v);
+        else rawArgs[k] = v;
+      }
+    } else {
+      const rawText = (await readBody(req)).toString("utf8").trim();
+      if (rawText) {
+        try { rawArgs = JSON.parse(rawText); }
+        catch {
+          sendJSON(res, 400, { ok: false, code: "INVALID_CANDIDATE_ARGS", error: "Request body is not valid JSON" });
+          return;
+        }
+      }
+    }
+    try {
+      const result = await require("./highlight-candidates-service").findHighlightCandidates(rawArgs, {
+        projectFile: PROJECT_FILE,
+        resolveSrc,
+        signals,
+      });
+      sendJSON(res, 200, result);
+    } catch (e) {
+      const status = Number.isInteger(e && e.status) ? e.status : 400;
+      const code = (e && e.code) || "HIGHLIGHT_CANDIDATES_FAILED";
+      sendJSON(res, status, {
+        ok: false,
+        code,
+        error: X.maskUserPath(String((e && e.message) || "Failed to compute highlight candidates")),
+      });
+    }
+    return;
+  }
   /* API: the songs in a file (P2 「找出每首歌」; song-scan.js reads, songs.js finds).
        POST /api/songs {src, again?} → 202 {src, state, done, total} — starts the scan, or carries on from the first segment
                                        not read yet; again:true forgets what was read
