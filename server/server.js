@@ -2154,7 +2154,8 @@ async function handleRequest(req, res) {
     const boundId = openId();
     let boundRevision = null;
     try {
-      const d = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^﻿/, ""));
+      const text = fs.readFileSync(PROJECT_FILE, "utf8");
+      const d = JSON.parse(text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text);   // a leading byte-order mark is not JSON
       if (d && typeof d === "object" && !Array.isArray(d)) { const r = d.revision || 0; boundRevision = Number.isSafeInteger(r) && r >= 0 ? r : null; }
     } catch { boundRevision = null; }   // unreadable: the service reports it as before
     let rawArgs = {};
