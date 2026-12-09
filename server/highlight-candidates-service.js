@@ -127,6 +127,16 @@ function resolveSequenceDoc(doc, sequenceId) {
   return { sequenceId: targetId, seqDoc };
 }
 
+/* Why a media entry can't be read at all: the entry is gone, it names no file, or its file is not on disk.
+ * null when the file is there. Only media ids and these codes leave the server, never a path. */
+function missingReason(m, resolveSrc) {
+  if (!m) return "MEDIA_ENTRY_MISSING";
+  if (typeof m.src !== "string" || !m.src) return "MEDIA_SOURCE_MISSING";
+  const file = typeof resolveSrc === "function" ? resolveSrc(m.src) : null;
+  if (!file || !fs.existsSync(file)) return "MEDIA_FILE_MISSING";
+  return null;
+}
+
 async function resolveMediaLoudness(m, { resolveSrc, signals, computeSignals }) {
   if (!m || typeof m.src !== "string" || !m.src) {
     throw fail(422, "SIGNALS_MISSING", `Media '${(m && m.id) || "unknown"}' has no source path`);
@@ -172,12 +182,16 @@ function recordingDanmaku(doc, mediaId) {
   return [];
 }
 
-async function findHighlightCandidates(rawArgs, { projectFile, resolveSrc, signals } = {}) {
+async function findHighlightCandidates(rawArgs, { projectFile, resolveSrc, signals, context } = {}) {
   const args = validateArgs(rawArgs);
   const say = (key, vars) => V.t(args.language, key, vars);
 
-  const doc = loadProjectOrThrow(projectFile);
+  const ctx = bindContext(context, projectFile);
+  let boundFile = null;
+  try { boundFile = ctx.fileFor(); } catch { boundFile = null; }
+  const doc = loadProjectOrThrow(boundFile);
   const revision = doc.revision || 0;
+  const skipped = [];
   let sig = null;
   let scope = "sequence";
   let targetSequenceId = null;
@@ -215,11 +229,12 @@ async function findHighlightCandidates(rawArgs, { projectFile, resolveSrc, signa
       throw fail(422, "SIGNALS_MISSING", "Timeline has no clips (duration is 0); place media/captions on the timeline or pass mediaId");
     }
     const perMedia = {};
+    // as the Transcript tab does (app.js highlightSignals): a source that is gone is left out, not the whole batch;
+    // here every one left out is named, by its media id and why (#469 review, QQ)
     for (const id of plan.audibleMediaIds) {
-      const m = doc.media.find((x) => x && x.id === id);
-      if (!m) {
-        throw fail(422, "SIGNALS_MISSING", `Timeline clip references missing media entry '${id}'`);
-      }
+      const m = doc.media.find((x) => x && x.id === id) || null;
+      const reason = missingReason(m, resolveSrc);
+      if (reason) { skipped.push({ mediaId: String(id), reason }); continue; }
       perMedia[id] = await resolveMediaLoudness(m, {
         resolveSrc,
         signals,
@@ -227,6 +242,16 @@ async function findHighlightCandidates(rawArgs, { projectFile, resolveSrc, signa
       });
     }
     sig = H.buildSignals(seqDoc, perMedia, { Captions, Danmaku, Comp, plan });
+    if (H.emptyReason(sig) === "no-signals" && skipped.length && skipped.length === plan.audibleMediaIds.length) {
+      const err = fail(
+        422,
+        "NO_ANALYZABLE_MEDIA",
+        "无可分析素材 / No media can be analysed: every audio source on the timeline is missing (" +
+          skipped.map((x) => `${x.mediaId}: ${x.reason}`).join(", ") + ") and there are no caption sentences"
+      );
+      err.skipped = skipped;
+      throw err;
+    }
     if (H.emptyReason(sig) === "no-signals") {
       throw fail(
         422,
@@ -240,8 +265,10 @@ async function findHighlightCandidates(rawArgs, { projectFile, resolveSrc, signa
   const raw = H.candidates(sig, opts);
   const items = raw.map((c) => H.cardView(c, { loudness: sig.loudness, say }));
 
+  assertContextCurrent(ctx, revision);
   return {
     ok: true,
+    projectId: ctx.projectId || "default",
     scope,
     sequenceId: targetSequenceId,
     mediaId: targetMediaId,
@@ -250,6 +277,7 @@ async function findHighlightCandidates(rawArgs, { projectFile, resolveSrc, signa
     duration: sig.duration,
     count: items.length,
     emptyReason: items.length ? null : H.emptyReason(sig),
+    skipped,
     candidates: items,
   };
 }
@@ -258,5 +286,6 @@ module.exports = {
   H,
   ALLOWED_KEYS,
   validateArgs,
+  missingReason,
   findHighlightCandidates,
 };
