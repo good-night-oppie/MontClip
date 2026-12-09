@@ -211,7 +211,10 @@ function assertContextCurrent(ctx, revision) {
   try { file = ctx.fileFor(); } catch { file = null; }
   if (!file) throw staleContext(ctx.projectId);
   let doc;
-  try { doc = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")); } catch { throw staleContext(ctx.projectId); }
+  try {
+    const text = fs.readFileSync(file, "utf8");
+    doc = JSON.parse(text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text);   // a leading byte-order mark is not JSON
+  } catch { throw staleContext(ctx.projectId); }
   if (!isPlainObject(doc) || (doc.revision || 0) !== revision) throw staleContext(ctx.projectId);
 }
 
