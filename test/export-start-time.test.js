@@ -264,7 +264,7 @@ test("a black / silent export: the queue row says the sentence with 〔复制问
   }
   // the clicks: the row's button copies through #129's redaction; the agent's job is failed, never done
   a.match(app, /if \(c\) \{ copyProblem\(sayError\(q, "export-queue"\)\); return; \}/);
-  a.match(app, /if \(r\.known && !r\.copy\) toast\(prefix \+ r\.text\);\n  else toastAction\(\(r\.copy \? "" : prefix\) \+ r\.text, uiText\("btnCopyProblem"\), \(\) => copyProblem\(r\), uiText\("copyProblemNote"\)\);/);
+  a.match(app, /if \(r\.known && !r\.copy\) toast\(prefix \+ r\.text\);\n  else toastAction\(\(r\.copy && !r\.prefixed \? "" : prefix\) \+ r\.text, uiText\("btnCopyProblem"\), \(\) => copyProblem\(r\), uiText\("copyProblemNote"\)\);/);
   a.match(app, /toastAction\(blank\.copy \? blank\.text : msg, uiText\("btnCopyProblem"\)/, "the queue's summary when none made it");
   a.match(app, /\.\.\.\(o \? \{ code: o\.code \}/, "an output's own code reaches the queue");
   a.match(app, /if \(!end\.src\) throw exportEndError\(end, "encode failed"\);/, "the export stops before any save window opens");
