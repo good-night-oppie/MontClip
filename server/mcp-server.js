@@ -1565,11 +1565,25 @@ async function highlightCandidatesTool(args) {
     err.status = 404;
     throw err;
   }
+  // the project this call belongs to, bound here (the task's project, else the open one), never taken from the
+  // caller; the service checks it is still where it was, at the same revision, before the result goes out (#469 review)
+  const scoped = callScope.getStore()?.projectId || null;
+  const openId = () => taskProjects.peekActive() || "default";
+  const context = {
+    projectId: scoped || openId(),
+    fileFor: (id) => {
+      if (openId() === id) return PROJECT_FILE;
+      if (!scoped) return null;
+      try { taskProjects.mustExist(id); } catch { return null; }
+      return path.join(taskProjects.DIR, id, "project.json");
+    },
+  };
   try {
     const result = await require("./highlight-candidates-service").findHighlightCandidates(args, {
       projectFile,
       resolveSrc: mediaFile,
       signals,
+      context,
     });
     return JSON.stringify(sanitizeMcp(result), null, 2);
   } catch (e) {
