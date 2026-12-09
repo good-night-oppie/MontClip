@@ -75,6 +75,27 @@ sig.createSignals = (o) => {
     return s.cachedLoudness(file, opt);
   } };
 };
+/* The body signal (1a-2): a POST /api/highlight-candidates whose server side has taken its first body chunk writes
+ * body-chunk-<n> into the gate folder, after the route's own "data" listener has run with that chunk. So the test
+ * knows, without any waiting time, that the route has been entered and is reading the body before it switches. */
+const http = require("http");
+const imOn = http.IncomingMessage.prototype.on;
+let m = 0;
+http.IncomingMessage.prototype.on = function (ev, fn) {
+  const gate = process.env.HL_GATE_DIR;
+  if (gate && ev === "data" && typeof fn === "function" && this.method === "POST"
+      && String(this.url || "").startsWith("/api/highlight-candidates") && !this.hlBodySignal) {
+    this.hlBodySignal = true;
+    let first = true;
+    const wrapped = function (chunk) {
+      const out = fn.apply(this, arguments);
+      if (first) { first = false; fs.writeFileSync(path.join(gate, "body-chunk-" + process.pid + "-" + (++m)), String(chunk.length)); }
+      return out;
+    };
+    return imOn.call(this, ev, wrapped);
+  }
+  return imOn.apply(this, arguments);
+};
 `);
   const gate = path.join(dir, "gate");
   fs.mkdirSync(gate);
@@ -89,7 +110,16 @@ sig.createSignals = (o) => {
     throw new Error("the request never reached the gate");
   };
   const release = () => fs.writeFileSync(path.join(gate, "release"), "");
-  return { env, reset, entered, release };
+  // the server has run the route's body listener on the first chunk of a POST (see the body signal above)
+  const bodyStarted = async () => {
+    const until = Date.now() + 20000;   // only a guard against a hang; the test never proceeds on a timer
+    while (Date.now() < until) {
+      if (fs.readdirSync(gate).some((f) => f.startsWith("body-chunk-"))) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error("the server never took the first body chunk");
+  };
+  return { env, reset, entered, release, bodyStarted };
 }
 
 async function projectsApi(srv, body) {
@@ -179,7 +209,7 @@ test("1a. REST GET/POST: a result computed for A is never handed back after A→
 /* #469 second review (QQ, head 6e51e57e): POST must bind the project when the request arrives, before its body is
  * read. A real POST sends its headers and half its body while A is open, the project is switched (A→B, A→B→A), and
  * only then the rest of the body goes out: 409 CONTEXT_STALE, no candidates, and no project file changed. */
-function postInTwoParts(base, bodyText, between) {
+function postInTwoParts(base, bodyText, started, between) {
   const http = require("node:http");
   const u = new URL(base + "/api/highlight-candidates");
   const buf = Buffer.from(bodyText, "utf8");
@@ -197,10 +227,9 @@ function postInTwoParts(base, bodyText, between) {
     req.on("error", reject);
     req.flushHeaders();
     req.write(buf.subarray(0, cut));
-    // give the server time to enter the route and start waiting for the rest of the body
-    setTimeout(() => {
-      Promise.resolve().then(between).then(() => req.end(buf.subarray(cut)), (e) => { req.destroy(); reject(e); });
-    }, 300);
+    // no waiting time: go on only once the server has run the route's body listener on this first chunk
+    // (gate.bodyStarted, the preload's body signal); the rest of the body is held back until the switch is done
+    Promise.resolve().then(started).then(between).then(() => req.end(buf.subarray(cut)), (e) => { req.destroy(); reject(e); });
   });
 }
 
@@ -212,7 +241,7 @@ for (const [name, sw] of Object.entries(SWITCHES)) {
     const { srv } = ctx;
     const body = JSON.stringify({ language: "zh-CN", max: 12 });
     let before = null;
-    const res = await postInTwoParts(srv.base, body, async () => {
+    const res = await postInTwoParts(srv.base, body, gate.bodyStarted, async () => {
       await sw(srv, ctx);
       before = snapshotProjects(ctx.dir);
       a.equal(JSON.parse(before["project.json"]).name, name === "A→B" ? "PROJECT_B" : "PROJECT_A");
@@ -235,11 +264,71 @@ test("1a-2. REST POST, nothing switched while the body arrives: answered for A",
   const gate = gatePreload(t);
   gate.release();
   const ctx = await twoProjects(t, gate);
-  const res = await postInTwoParts(ctx.srv.base, JSON.stringify({ language: "zh-CN", max: 12 }), async () => {});
+  const res = await postInTwoParts(ctx.srv.base, JSON.stringify({ language: "zh-CN", max: 12 }), gate.bodyStarted, async () => {});
   const j = JSON.parse(res.text);
   a.equal(res.status, 200, res.text.slice(0, 300));
   a.equal(j.projectId, ctx.idA);
   a.ok(j.count > 0);
+});
+
+/* The body signal is off unless the test turns it on (Deja): it exists only in this file's preload, never in the product,
+ * and does nothing without HL_GATE_DIR. Nothing in server/ installs it; the preload loaded without the variable writes no
+ * signal (count 0) and the request is answered as it always was. */
+test("1a-3. the body signal is off by default: not in the product, inert without HL_GATE_DIR (count 0, answer unchanged)", async (t) => {
+  const http = require("node:http");
+  a.equal(process.env.HL_GATE_DIR, undefined, "the test runner itself never sets the switch");
+  require("../server/highlight-candidates-service");
+  require("../server/signals");
+  const here = String(http.IncomingMessage.prototype.on);
+  a.ok(!/hlBodySignal|body-chunk/.test(here), "product modules install no hook");
+  const fresh = require("node:child_process").execFileSync(process.execPath,
+    ["-e", "process.stdout.write(String(require('http').IncomingMessage.prototype.on))"], { env: { ...process.env, NODE_OPTIONS: "" } }).toString();
+  a.equal(here, fresh, "the request listener method is Node's own, as in a fresh process");
+
+  const gate = gatePreload(t);
+  const env = { NODE_OPTIONS: gate.env.NODE_OPTIONS, MONTCLIP_NO_FS_WATCH: "1" };   // preload loaded, switch not set
+  const ctx = await twoProjects(t, { env });
+  const res = await postInTwoParts(ctx.srv.base, JSON.stringify({ language: "zh-CN", max: 12 }), async () => {}, async () => {});
+  const j = JSON.parse(res.text);
+  a.equal(res.status, 200, res.text.slice(0, 300));
+  a.equal(j.projectId, ctx.idA);
+  a.ok(j.count > 0);
+  const signals = fs.readdirSync(path.dirname(gate.env.HL_GATE_DIR), { recursive: true }).filter((n) => String(n).includes("body-chunk-"));
+  a.equal(signals.length, 0, "without HL_GATE_DIR the preload writes no body signal");
+});
+
+/* The expression both production files use to drop a leading byte-order mark, written once: 1a-4 runs it, 1a-5
+ * checks that each file contains exactly this text, so the copy tested here and the code shipped are the same text. */
+const BOM_STRIP_EXPR = "text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text";
+
+/* The two production lines that strip a leading byte-order mark (server.js route entry, service assertContextCurrent)
+ * moved from the regex replace to a charCodeAt check. Both lines sit inside functions that are not exported, so they
+ * are copied here as they are written there; the outputs must be identical, character for character. */
+test("1a-4. stripping a leading BOM: the charCodeAt check gives exactly what the old regex replace gave", () => {
+  const BOM = String.fromCharCode(0xFEFF);
+  const oldWay = (text) => text.replace(new RegExp("^" + BOM), "");                    // before: .replace(/^<U+FEFF>/, "")
+  const newWay = new Function("text", "return (" + BOM_STRIP_EXPR + ");");             // now, in both files (1a-5)
+  const json = JSON.stringify({ revision: 7, name: "PROJECT_A" });
+  const inputs = { "JSON with a BOM": BOM + json, "JSON without": json, "empty": "", "a BOM alone": BOM, "two BOMs": BOM + BOM + json, "BOM not first": " " + BOM + json };
+  for (const [name, text] of Object.entries(inputs)) {
+    a.strictEqual(newWay(text), oldWay(text), name);
+  }
+  a.strictEqual(newWay(BOM + json), json);
+  a.strictEqual(newWay(BOM + BOM + json), BOM + json, "only the first BOM goes, as before");
+  a.deepStrictEqual(JSON.parse(newWay(BOM + json)), JSON.parse(oldWay(BOM + json)));
+});
+
+test("1a-5. both production files contain the BOM-stripping expression of 1a-4 exactly once, as written", () => {
+  for (const rel of ["server/server.js", "server/highlight-candidates-service.js"]) {
+    const file = path.join(ROOT, rel);
+    const src = fs.readFileSync(file, "utf8");
+    const count = src.split(BOM_STRIP_EXPR).length - 1;
+    const lines = [];
+    for (let at = src.indexOf(BOM_STRIP_EXPR); at !== -1; at = src.indexOf(BOM_STRIP_EXPR, at + BOM_STRIP_EXPR.length)) {
+      lines.push(src.slice(0, at).split("\n").length);
+    }
+    a.strictEqual(count, 1, `${file}: "${BOM_STRIP_EXPR}" 出现 ${count} 次（${count ? "行 " + lines.join(", ") : "0 次"}），应恰好 1 次`);
+  }
 });
 
 test("1b. MCP montclip_highlight_candidates: A→B and A→B→A answer CONTEXT_STALE; unchanged → bound to A", async (t) => {
