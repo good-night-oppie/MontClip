@@ -11897,36 +11897,43 @@ function removeDanmaku(m) {
    of its own sound mix (rendered here in 60 s pieces) and, when the project has any, danmaku. Nothing is
    sent anywhere and no model runs. Go to moves the playhead; Keep goes through the range engine as one undo step. */
 async function highlightSignals(isCurrent = () => true) {
-  const duration = projDur();
-  const sentences = project.clips.filter((c) => MontClipCaptions.isCaption(c) && !c.disabled && !(project.disabledTracks || []).includes(c.track))
-    .map((c) => ({ id: c.id, start: c.start, end: c.start + c.duration, text: (c.props && c.props.text) || "" }));
-  let loudness = null;
-  const audible = mediaClips().filter((c) => clipRenders(c) && (c.kind === "audio" || (c.kind === "video" && ((c.props && c.props.volume) ?? 1) > 0)));
+  const plan = MontClipHighlightCandidates.timelinePlan(project, {
+    Captions: MontClipCaptions,
+    Comp: CompLib,
+    inComp: compCtxId(),
+    disabledTracks: [...state.disabledTracks],
+    hiddenTracks: state.hiddenTracks ? [...state.hiddenTracks] : [],
+    trackIds: [...TRACK_IDS],
+  });
+  const perMedia = {};
   // the server reads each file's sound once, as a stream, and keeps it (a 2-hour recording decoded whole in the page
   // took 705 s and 3.1 GB, and failed); the page maps it onto the timeline. Effects, faders and volume keyframes are
   // not applied here: this is a guide to where the timeline is louder, not the export mix.
-  if (duration > 0 && audible.length && state.connected) {
-    const perMedia = {};
+  if (plan.duration > 0 && plan.audible.length && state.connected) {
     try {
-      for (const id of new Set(audible.map((c) => c.mediaId))) {
+      for (const id of plan.audibleMediaIds) {
         if (!isCurrent()) return null;
         const m = getMedia(id); if (!m || !m.src) continue;
         const r = await fetch("/api/signals/loudness?src=" + encodeURIComponent(m.src));
         if (r.ok) perMedia[id] = await r.json();
       }
-      const clips = audible.filter((c) => perMedia[c.mediaId]).map((c) => ({ mediaId: c.mediaId, start: c.start, in: c.in || 0, duration: c.duration,
-        speed: (c.props && c.props.speed) || 1, volume: (c.props && c.props.volume) ?? 1, gain: (c.props && c.props.gain) || 0 }));
-      if (clips.length) loudness = MontClipHighlightCandidates.mapLoudness(clips, perMedia, { duration, step: 0.5 });
-    } catch { loudness = null; }
+    } catch { for (const k of Object.keys(perMedia)) delete perMedia[k]; }
   }
+  const sig = MontClipHighlightCandidates.buildSignals(project, perMedia, {
+    Captions: MontClipCaptions,
+    Danmaku: MontClipDanmaku,
+    Comp: CompLib,
+    inComp: compCtxId(),
+    plan,
+  });
   // without the server (the web demo), or when it could not read the files: the mix itself, in 60 s pieces.
   // No beat analysis for highlights any more (JJ, #52); beats.js only folds the channels here.
-  const mixNeeded = duration > 0 && audible.length && !loudness;
+  const mixNeeded = plan.duration > 0 && plan.audible.length && !sig.loudness;
   if (mixNeeded) {
     const step = 0.5, values = [];
-    for (let t0 = 0; t0 < duration; t0 += 60) {
+    for (let t0 = 0; t0 < plan.duration; t0 += 60) {
       if (!isCurrent()) return null;
-      const t1 = Math.min(duration, t0 + 60), buf = await renderAudioMix(t0, t1, { raw: true });
+      const t1 = Math.min(plan.duration, t0 + 60), buf = await renderAudioMix(t0, t1, { raw: true });
       const bins = Math.ceil((t1 - t0) / step - 1e-9);
       if (!buf) { for (let i = 0; i < bins; i++) values.push(-90); continue; }
       const chs = []; for (let ch = 0; ch < buf.numberOfChannels; ch++) chs.push(buf.getChannelData(ch));
@@ -11937,21 +11944,14 @@ async function highlightSignals(isCurrent = () => true) {
         values.push(n ? Math.max(-90, 10 * Math.log10(acc / n + 1e-12)) : -90);
       }
     }
-    loudness = { step, values };
+    sig.loudness = { step, values };
   }
-  // imported danmaku are in their recording's seconds: onto the timeline through each clip that plays it (or timeline-second entries [{t}])
-  const danmaku = Array.isArray(project.danmaku) && project.danmaku.some((e) => e && Array.isArray(e.items))
-    ? MontClipDanmaku.toTimeline(project.danmaku, mediaClips().filter((c) => (c.kind === "video" || c.kind === "audio") && clipRenders(c)))
-    : (Array.isArray(project.danmaku) ? project.danmaku : []);
-  return { duration, sentences, loudness, danmaku };
+  return sig;
 }
 /** A reason on a card: {text, title} — the words, and the numbers behind them for the tooltip. Loudness with only
  *  its peak above the usual level (value 0) has its own sentence. */
 function highlightReasonText(r) {
-  const v = { db: r.value, peak: r.peak, ratio: r.value, count: r.count };
-  const key = r.signal === "loudness" && !(r.value > 0) ? "own.hl-r-loudness-peak" : "own.hl-r-" + r.signal;
-  const detail = uiText(key + "-detail", v), when = MontClipHighlightCandidates.clock(r.window[0]) + "–" + MontClipHighlightCandidates.clock(r.window[1]);
-  return { text: uiText(key, v), title: detail ? detail + " · " + when : when };
+  return MontClipHighlightCandidates.reasonView(r, uiText);
 }
 /** Keep the given timeline ranges (in this order) with the range engine, as one undo step. */
 function keepHighlightRanges(ranges) {

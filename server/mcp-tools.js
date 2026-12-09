@@ -590,6 +590,39 @@ const TOOLS = [
       required: ["format"],
     },
   },
+  {
+    name: "montclip_highlight_candidates",
+    description: "Find highlight candidate ranges on the open (or named) sequence or a single recording without opening an editor window, using the exact same local-signal candidate engine (highlight-candidates.js: caption sentences, 0.5 s loudness curve, danmaku density) as the Transcript tab's Highlight candidates dialog. Read-only; never runs a model or uses the network, and leaves montclip_highlights untouched. Fails explicitly with PROJECT_NOT_FOUND, SEQUENCE_NOT_FOUND, MEDIA_NOT_FOUND, SIGNALS_NOT_GENERATED, SIGNALS_MISSING, NO_ANALYZABLE_MEDIA, or INVALID_CANDIDATE_ARGS when inputs or signals are missing. The result names the projectId it was computed for; if that project was switched or changed before the result was ready it fails with CONTEXT_STALE instead. Timeline sources whose media entry or file is gone are left out and listed in skipped ({mediaId, reason}).",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        sequenceId: {
+          type: "string",
+          description: "Optional sequence id to inspect (defaults to the open sequence; mutually exclusive with mediaId and signals).",
+        },
+        mediaId: {
+          type: "string",
+          description: "Optional recording mediaId in project.media to inspect directly before placing clips on a timeline.",
+        },
+        language: {
+          type: "string",
+          enum: ["zh-CN", "en"],
+          description: "Language for card time/reason labels ('zh-CN' default or 'en').",
+        },
+        computeSignals: {
+          type: "boolean",
+          description: "When true (default), computes and caches missing per-media loudness signals via local ffmpeg; when false, requires cached loudness signals to exist already and fails with SIGNALS_NOT_GENERATED if missing.",
+        },
+        max: {
+          type: "integer",
+          minimum: 1,
+          maximum: 1000,
+          description: "Maximum number of ranked candidates to return (defaults to 12, matching the editor UI).",
+        },
+      },
+    },
+  },
 ];
 for (const tool of TOOLS) {
   if (tool.name === "montclip_patch_project" || tool.name === "montclip_export") {

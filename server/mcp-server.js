@@ -1554,6 +1554,47 @@ async function exportInterchangeTool(args = {}) {
   );
 }
 
+async function highlightCandidatesTool(args) {
+  const signals = require("./signals").createSignals({ dir: path.join(ANALYSIS_DIR, "signals"), ffmpeg: () => FF.path("ffmpeg") });
+  let projectFile;
+  try {
+    projectFile = scopedProjectFile();
+  } catch (e) {
+    const err = new Error(`PROJECT_NOT_FOUND: ${e && e.message ? e.message : String(e)}`);
+    err.code = "PROJECT_NOT_FOUND";
+    err.status = 404;
+    throw err;
+  }
+  // the project this call belongs to, bound here (the task's project, else the open one), never taken from the
+  // caller; the service checks it is still where it was, at the same revision, before the result goes out (#469 review)
+  const scoped = callScope.getStore()?.projectId || null;
+  const openId = () => taskProjects.peekActive() || "default";
+  const context = {
+    projectId: scoped || openId(),
+    fileFor: (id) => {
+      if (openId() === id) return PROJECT_FILE;
+      if (!scoped) return null;
+      try { taskProjects.mustExist(id); } catch { return null; }
+      return path.join(taskProjects.DIR, id, "project.json");
+    },
+  };
+  try {
+    const result = await require("./highlight-candidates-service").findHighlightCandidates(args, {
+      projectFile,
+      resolveSrc: mediaFile,
+      signals,
+      context,
+    });
+    return JSON.stringify(sanitizeMcp(result), null, 2);
+  } catch (e) {
+    const code = (e && e.code) || "HIGHLIGHT_CANDIDATES_FAILED";
+    const err = new Error(`${code}: ${e && e.message ? e.message : String(e)}`);
+    err.code = code;
+    err.status = e && e.status;
+    throw err;
+  }
+}
+
 async function exportTool(args) {
   Idempotency.assertNoForbiddenFields(args);
   const hasKey = Object.hasOwn(args || {}, "idempotencyKey") && args.idempotencyKey !== undefined;
@@ -2035,6 +2076,8 @@ async function runTool(name, args, attempt = 0) {
       return reframeTool(args);
     case "montclip_highlights":
       return highlightsTool(args);
+    case "montclip_highlight_candidates":
+      return highlightCandidatesTool(args);
     case "montclip_songs":
       return songsTool(args);
     case "montclip_audio_track":
