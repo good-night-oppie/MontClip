@@ -101,6 +101,22 @@
     return null;
   }
 
+  /** Is the first video track turned or mirrored (phone footage)? parseMovie leaves those to the player (#472: the export
+   *  tells them from a file it simply cannot read). */
+  function turned(moov) {
+    const b = moov, root = { body: 0, end: b.length, type: "root" };
+    const moovBox = child(b, root, "moov") || (fourcc(b, 4) === "moov" ? boxes(b)[0] : null);
+    if (!moovBox) return false;
+    for (const trak of boxes(b, moovBox.body, moovBox.end).filter((x) => x.type === "trak")) {
+      const hdlr = path(b, trak, "mdia", "hdlr");
+      if (!hdlr || fourcc(b, hdlr.body + 8) !== "vide") continue;
+      const tkhd = child(b, trak, "tkhd");
+      if (!tkhd) return false;
+      const m = tkhd.body + (b[tkhd.body] === 1 ? 52 : 40);
+      return u32(b, m) !== 0x10000 || u32(b, m + 4) !== 0 || u32(b, m + 12) !== 0 || u32(b, m + 16) !== 0x10000;
+    }
+    return false;
+  }
   /** The first video track of a moov box: { codec, description, width, height,
    *  displayWidth, displayHeight (pasp applied), timescale, samples: [{ offset, size, key, pts, dur }] in decode order }.
    *  pts and dur are seconds on the presentation clock (edit list applied). */
@@ -234,14 +250,21 @@
     for (const s of samples) s.pts = s.cts / timescale + shift;
   }
 
-  /** Index (decode order) of the frame a player shows at presentation time t:
-   *  the latest pts ≤ t (+ a microsecond for float noise); the first frame
-   *  before the track starts. `order` is the decode indices sorted by pts. */
-  function frameAt(samples, order, t) {
+  /** How far inside a frame the export looks: a sample time t is read as t + 1 ms. A file keeps its times in whole
+   *  milliseconds (an FLV recording does), so a frame that really starts at 2/30 s is written 0.067, a hair after the
+   *  exact 2/30 the export asks for, and reading the table at exactly t would take the frame before it. The <video>
+   *  path seeks this far into the frame as well (app.js): one number for both paths. 1 ms is under half a frame up to
+   *  500 fps, so it never reaches the next frame of any real footage. */
+  const SEEK_INSIDE_FRAME_S = 0.001;
+  /** Index (decode order) of the frame the export shows at presentation time t: the latest pts ≤ t + SEEK_INSIDE_FRAME_S
+   *  (+ a microsecond for float noise); the first frame before the track starts. `order` is the decode indices sorted
+   *  by pts. The one rule every export path uses to pick a frame. */
+  function pickFrame(samples, order, t) {
+    const at = t + SEEK_INSIDE_FRAME_S + 1e-6;
     let lo = 0, hi = order.length - 1, best = 0;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (samples[order[mid]].pts <= t + 1e-6) { best = mid; lo = mid + 1; } else hi = mid - 1;
+      if (samples[order[mid]].pts <= at) { best = mid; lo = mid + 1; } else hi = mid - 1;
     }
     return order[best];
   }
@@ -252,5 +275,5 @@
     return 0;
   }
 
-  return { boxes, findMoov, parseMovie, codecString, frameAt, presentationOrder, syncBefore };
+  return { boxes, findMoov, parseMovie, turned, codecString, pickFrame, frameAt: pickFrame, SEEK_INSIDE_FRAME_S, presentationOrder, syncBefore };
 });

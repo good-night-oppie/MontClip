@@ -1043,6 +1043,16 @@
     "export-checked": ["Export checked", "导出勾选的版本"],
     "export-checked-n": ["Export checked ({n})", "导出勾选的版本（{n}）"],
     "export-failed-prefix": ["Export failed: ", "导出失败："],
+    // #472, JJ 定稿 (issue body + supplement 7510279253), word for word. Found out before anything was rendered: the first
+    // prefix; found out part way: export-failed-prefix. {n}: the clip's number, {time}: where it starts on the timeline,
+    // {N}: how many, {list}: the numbers (at most 5, then 「…等」 / ", and more").
+    "export-cant-start-prefix": ["Can't start the export: ", "没法开始导出："],
+    "export-picture-unreadable": ["The picture in clip {n} (at {time} on the timeline) can't be read accurately frame by frame. To keep black or stuttering frames out of your video, nothing was exported. Click “Fix it for me” to save a copy, then export again.",
+      "第 {n} 段（时间线 {time} 处）的画面没法一帧一帧准确读出来。为了不让成片里混进黑屏或卡顿的画面，这次没有导出。点〔帮我修好〕另存一份，再导出一次。"],
+    "export-picture-unreadable-many": ["{N} clips can't be read accurately frame by frame: clips {list}. The first is at {time} on the timeline. To keep black or stuttering frames out of your video, nothing was exported. Click “Fix it for me” on those clips to save a copy of each, then export again.",
+      "有 {N} 段的画面没法一帧一帧准确读出来：第 {list} 段，第一段在时间线 {time} 处。为了不让成片里混进黑屏或卡顿的画面，这次没有导出。对这几段点〔帮我修好〕另存一份，再导出一次。"],
+    "export-cutout-lost": ["clip {n} (at {time} on the timeline) uses AI background removal, and its picture couldn't be read in time. To keep black or stuttering frames out of your video, nothing was exported. Export again, and if it happens again, click “Copy problem details” and send it to us.",
+      "第 {n} 段（时间线 {time} 处）开了 AI 抠像，这一段的画面没能按时读出来。为了不让成片里混进黑屏或卡顿的画面，这次没有导出。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。"],
     // the export self-check (export-check.js): the file came out black / silent from start to end while the footage is not.
     // JJ 定稿 (2026-11-04, #161), word for word, except the English button's name: “Copy problem details”, its real name on
     // screen (btnCopyProblem; JJ's rule, Deja) — test/export-start-time.test.js
@@ -1567,7 +1577,7 @@
   Object.assign(FLV_REASONS, { FLV_PROBE_FAILED: "flvUnreadable", FLV_NOT_FLV: "flvUnreadable", FLV_NOT_FOUND: "flvUnreadable",
     FLV_IMPORT_BUSY: "flvBusy", FLV_IMPORT_EXPIRED: "flvExpired", FLV_DISK_FULL: "errDiskFull" });
   /** Codes with a sentence of their own besides the h264 and FLV families (the others are v2's last row). */
-  const ERROR_TEXT = { EXPORT_AUDIO_FAILED: "own.export-audio-failed", EXPORT_CLIP_UNCHECKED: "own.export-clip-unchecked", EXPORT_PAGE_CRASHED: "own.err-export-page-crashed", EXPORT_ELEVATED_MONTCLIP: "own.err-export-elevated-montclip", EXPORT_ELEVATED_CINDY: "own.err-export-elevated-cindy", EXPORT_ELEVATED_PROGRAM: "own.err-export-elevated-program", EXPORT_BLANK_PICTURE: "own.export-blank-picture", EXPORT_BLANK_SOUND: "own.export-blank-sound", EXPORT_BLANK_BOTH: "own.export-blank-both",
+  const ERROR_TEXT = { EXPORT_CANT_START_PICTURE: "own.export-picture-unreadable", EXPORT_PICTURE_UNREADABLE: "own.export-picture-unreadable", EXPORT_CUTOUT_FRAME_LOST: "own.export-cutout-lost", EXPORT_AUDIO_FAILED: "own.export-audio-failed", EXPORT_CLIP_UNCHECKED: "own.export-clip-unchecked", EXPORT_PAGE_CRASHED: "own.err-export-page-crashed", EXPORT_ELEVATED_MONTCLIP: "own.err-export-elevated-montclip", EXPORT_ELEVATED_CINDY: "own.err-export-elevated-cindy", EXPORT_ELEVATED_PROGRAM: "own.err-export-elevated-program", EXPORT_BLANK_PICTURE: "own.export-blank-picture", EXPORT_BLANK_SOUND: "own.export-blank-sound", EXPORT_BLANK_BOTH: "own.export-blank-both",
     NETWORK_DISABLED: "own.err-offline", HEADLESS_DISABLED: "own.err-headless-disabled", EDITOR_NOT_READY: "own.err-editor-not-ready",
     EDITOR_DID_NOT_ACCEPT: "own.err-editor-no-accept", JOB_BUSY: "own.err-job-busy", EDITOR_STOPPED_ANSWERING: "own.err-editor-stopped", DISK_FULL: "errDiskFull", EXPORT_TIMELINE_CHANGED: "errExportChanged", frameTooSmall: "errFrameTooSmall",
     extGone: "errExtFailed", extNotFfmpeg: "errExtFailed", extNoX264: "errExtFailed", extSettingBad: "errExtFailed", extNotFullPath: "errExtFailed",
@@ -1576,7 +1586,7 @@
     // no H.264 encoder, said when export is clicked: JJ v2's export sentence h264Refuse, not Settings' h264None* (Deja on #129)
     EXPORT_NO_H264: "h264Refuse", EXPORT_MEMORY_LIMIT: "own.err-export-memory-limit" };
   /** The codes whose sentence is one of v2's rows: a batch says only these as a reason, anything else as the last row. */
-  const TABLE_REASONS = new Set(["EXPORT_AUDIO_FAILED", "EXPORT_PAGE_CRASHED", "EXPORT_ELEVATED_MONTCLIP", "EXPORT_ELEVATED_CINDY", "EXPORT_ELEVATED_PROGRAM", "EXPORT_BLANK_PICTURE", "EXPORT_BLANK_SOUND", "EXPORT_BLANK_BOTH", "DISK_FULL", "FLV_DISK_FULL", "FLV_ENCODER_MISSING", "FLV_COMPONENT_MISSING", "h264NoneWin", "h264NoneOther", "ffmpegMissing",
+  const TABLE_REASONS = new Set(["EXPORT_CANT_START_PICTURE", "EXPORT_PICTURE_UNREADABLE", "EXPORT_AUDIO_FAILED", "EXPORT_PAGE_CRASHED", "EXPORT_ELEVATED_MONTCLIP", "EXPORT_ELEVATED_CINDY", "EXPORT_ELEVATED_PROGRAM", "EXPORT_BLANK_PICTURE", "EXPORT_BLANK_SOUND", "EXPORT_BLANK_BOTH", "DISK_FULL", "FLV_DISK_FULL", "FLV_ENCODER_MISSING", "FLV_COMPONENT_MISSING", "h264NoneWin", "h264NoneOther", "ffmpegMissing",
     "FLV_PROBE_FAILED", "FLV_NOT_FLV", "FLV_NOT_FOUND", "FLV_IMPORT_BUSY", "FLV_IMPORT_EXPIRED", "EXPORT_TIMELINE_CHANGED", "frameTooSmall",
     "extGone", "extNotFfmpeg", "extNoX264", "extSettingBad", "extNotFullPath", "BG_REMOVE_UNAVAILABLE", "EXPORT_NO_H264", "EXPORT_MEMORY_LIMIT"]);
   /** A batch's own short reason where the toast's sentence is too long for a queue line (JJ, #129 issuecomment-6700533141). */
@@ -1584,7 +1594,9 @@
   const DISK_FULL = /ENOSPC|no space left|disk is full|not enough space/i;
   /** An export that came out black / silent (export-check.js): its sentence asks for 〔复制问题信息〕, so the button comes
    *  with it although the sentence is its own (`copy`), and it is said as it is, not after 「导出失败：」/「没导出来：」. */
-  const COPY_CODES = new Set(["EXPORT_BLANK_PICTURE", "EXPORT_BLANK_SOUND", "EXPORT_BLANK_BOTH"]);
+  /** Sentences that ask for 〔复制问题信息〕 and are still said after the prefix (「导出失败：」, JJ's AI cutout sentence #472). */
+  const COPY_WITH_PREFIX = new Set(["EXPORT_CUTOUT_FRAME_LOST"]);
+  const COPY_CODES = new Set(["EXPORT_CUTOUT_FRAME_LOST", "EXPORT_BLANK_PICTURE", "EXPORT_BLANK_SOUND", "EXPORT_BLANK_BOTH"]);
   /** A failure in plain words: {code, text, known, log}. `error` is an Error, a server answer ({code | errorCode, error,
    *  params, featurePack}) or a string. `known`: a sentence of its own (else v2's last row). `log` is the raw error, for
    *  the log and 〔复制问题信息〕 only — never shown. */
@@ -1599,19 +1611,22 @@
     // an export's own rows before the Settings sentences (h264Message): frameTooSmall says the smallest size it takes
     if (!s && Object.hasOwn(ERROR_TEXT, code) && (code !== "frameTooSmall" || p.n)) {
       // a sound on its own has no number: JJ's -track sentence, by its time on the timeline (#231)
-      key = ERROR_TEXT[code] + ((code === "EXPORT_AUDIO_FAILED" || code === "EXPORT_CLIP_UNCHECKED") && (p.n == null || p.n === "") ? "-track" : "");
-      s = fill(t[key], { n: String(p.n), time: String(p.time) });
+      key = ERROR_TEXT[code] + ((code === "EXPORT_AUDIO_FAILED" || code === "EXPORT_CLIP_UNCHECKED") && (p.n == null || p.n === "") ? "-track" : "")
+        + (/PICTURE/.test(code) && Number(p.N) > 1 ? "-many" : "");   // #472: several clips, one sentence
+      s = fill(t[key], { n: String(p.n), time: String(p.time), N: String(p.N), list: String(p.list) });
     }
     if (!s && code) { s = h264Message(l, { code, params: e.params, featurePack: e.featurePack }); if (s) key = code; }
     if (!s && Object.hasOwn(FLV_REASONS, code)) { s = flvImportMessage(l, code); key = FLV_REASONS[code]; }
     const said = s || t.errOther;
-    return { code: code || "UNKNOWN", text: said, what: whatHappened(l, key, said), known: !!s, copy: COPY_CODES.has(code), log };
+    return { code: code || "UNKNOWN", text: said, what: whatHappened(l, key, said), known: !!s, copy: COPY_CODES.has(code), prefixed: COPY_WITH_PREFIX.has(code), log };
   }
   /* What happened, without what to do (JJ, #161): the line 〔复制问题信息〕 copies after the version. For each sentence a
      failure is said in, how many of its first sentences say what happened (checked one by one, both languages); the
      screen keeps the whole sentence. A sentence not listed keeps everything but the part that asks for the button. */
   const WHAT_SENTENCES = {
     "own.export-blank-picture": 1, "own.export-blank-sound": 1, "own.export-blank-both": 1,
+    // #472: what happened and that nothing was exported are the first two sentences, the last says what to do
+    "own.export-picture-unreadable": 2, "own.export-picture-unreadable-many": 2, "own.export-cutout-lost": 2,
     "own.err-offline": 1, "own.err-headless-disabled": 1, "own.err-editor-not-ready": 1, "own.err-editor-no-accept": 1,
     errOther: 1, errDiskFull: 1, errDiskFullSize: 1, errExportChanged: 1, errFrameTooSmall: 1, errExtFailed: 1,
     flvTimingUnverified: 1, flvDiskFull: 1, flvNeedsDesktop: 1, flvNeedsConvert: 1, flvComponentMissing: 1, flvNoEncoder: 1,

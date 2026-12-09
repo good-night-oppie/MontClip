@@ -7,6 +7,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const { ROOT } = require("./helpers");
 
+globalThis.MontClipMp4 = require("../app/mp4-demux");   // app.js reads the seek offset from it (#472)
 const SRC = fs.readFileSync(path.join(ROOT, "app/app.js"), "utf8");
 
 function slice(startMarker, endMarker) {
@@ -126,7 +127,8 @@ test("playAdvanceVideo: hard-seeks when presented picture overshoots target", as
    frame) or presents it late must not fail the export. */
 const HARD = slice("function sameSourceFrame(", "/** Play forward until");
 function loadHard() {
-  return new Function(`${WAIT_HELPERS}
+  return new Function(`const runtime = {};
+    ${WAIT_HELPERS}
     function assignVideoTime(el, mt) { el.currentTime = mt; }
     ${HARD}
     return { hardSeekVideo, sameSourceFrame };`)();
