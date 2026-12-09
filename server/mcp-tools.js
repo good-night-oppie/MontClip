@@ -592,7 +592,7 @@ const TOOLS = [
   },
   {
     name: "montclip_highlight_candidates",
-    description: "Find highlight candidate ranges on the open (or named) sequence or a single recording without opening an editor window, using the exact same local-signal candidate engine (highlight-candidates.js: caption sentences, 0.5 s loudness curve, danmaku density) as the Transcript tab's Highlight candidates dialog. Read-only; never runs a model or uses the network, and leaves montclip_highlights untouched. Fails explicitly with PROJECT_NOT_FOUND, SEQUENCE_NOT_FOUND, MEDIA_NOT_FOUND, SIGNALS_NOT_GENERATED, SIGNALS_MISSING, or INVALID_CANDIDATE_ARGS when inputs or signals are missing.",
+    description: "Find highlight candidate ranges on the open (or named) sequence or a single recording without opening an editor window, using the exact same local-signal candidate engine (highlight-candidates.js: caption sentences, 0.5 s loudness curve, danmaku density) as the Transcript tab's Highlight candidates dialog. Read-only; never runs a model or uses the network, and leaves montclip_highlights untouched. Fails explicitly with PROJECT_NOT_FOUND, SEQUENCE_NOT_FOUND, MEDIA_NOT_FOUND, SIGNALS_NOT_GENERATED, SIGNALS_MISSING, NO_ANALYZABLE_MEDIA, or INVALID_CANDIDATE_ARGS when inputs or signals are missing. The result names the projectId it was computed for; if that project was switched or changed before the result was ready it fails with CONTEXT_STALE instead. Timeline sources whose media entry or file is gone are left out and listed in skipped ({mediaId, reason}).",
     inputSchema: {
       type: "object",
       additionalProperties: false,

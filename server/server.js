@@ -2166,10 +2166,14 @@ async function handleRequest(req, res) {
       }
     }
     try {
+      // the project is the one open when the request arrived, as the server knows it — never what the caller says;
+      // the service checks it is still open, at the same revision, before the result goes out (#469 review)
+      const openId = () => projects.peekActive() || "default";
       const result = await require("./highlight-candidates-service").findHighlightCandidates(rawArgs, {
         projectFile: PROJECT_FILE,
         resolveSrc,
         signals,
+        context: { projectId: openId(), fileFor: (id) => (openId() === id ? PROJECT_FILE : null) },
       });
       sendJSON(res, 200, result);
     } catch (e) {
@@ -2179,6 +2183,7 @@ async function handleRequest(req, res) {
         ok: false,
         code,
         error: X.maskUserPath(String((e && e.message) || "Failed to compute highlight candidates")),
+        ...(Array.isArray(e && e.skipped) ? { skipped: e.skipped } : {}),
       });
     }
     return;
