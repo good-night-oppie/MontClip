@@ -10,7 +10,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { makeDataDir, launch } = require("./helpers");
+const { makeDataDir, seedProject, launch } = require("./helpers");
 const FF = require("../server/ffmpeg-path");
 const { findBrowser } = require("../server/export-jobs");
 
@@ -130,7 +130,9 @@ const BROWSER = require("./find-browser").findBrowser();
 test("the memory limit tripping during the precheck: EXPORT_MEMORY_LIMIT, and this begin's .part file is removed at once",
   { skip: NEED_FF || (!BROWSER && "no Chrome / Edge here") || (process.platform === "darwin" && "the limit is not measured on macOS"), timeout: 120000 }, async (t) => {
     const token = crypto.randomBytes(32).toString("hex");
-    const dir = makeDataDir(t);
+    // a title, not footage: this test is about the memory limit, and a clip of a file that is not there (the seed project
+    // has one) would now stop the export first, at the picture check (#472), long before the limit can trip
+    const dir = makeDataDir(t, seedProject({ media: [], clips: [{ id: "c_t", kind: "text", mediaId: null, track: "V1", start: 0, in: 0, duration: 5, props: { text: "memory limit" } }] }));
     const files = seed(dir, "owner-memory");
     const base = await launch(t, dir, token, { MONTCLIP_TEST_BEGIN_DELAY_MS: "20000", MONTCLIP_EXPORT_MEMORY_MAX_MIB: "1" });
     const job = await post(base, token, "/api/export/request", { where: "headless", preset: "archive" });   // not H.264: see above
