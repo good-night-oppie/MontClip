@@ -3143,8 +3143,13 @@ Export is the Export button → dialog, or `montclip_export` from an agent (belo
    keep the tab focused.
 
 Fast and WebCodecs export decode MP4 / MOV clips with WebCodecs
-(`mp4-demux.js` + `VideoDecoder`), frame-exact. Fragmented, rotated or
-undecodable files and `bgRemove` clips fall back to the `<video>` element.
+(`mp4-demux.js` + `VideoDecoder`), frame-exact. Both read a frame by one rule
+(`MontClipMp4.pickFrame`: the latest frame at or before the wanted moment + 1 ms). Rotated phone footage and AI
+background removal (`bgRemove`) clips use the `<video>` element; any other file that can't be read this way (MKV, WebM,
+fragmented MP4, a codec the decoder lacks) stops the export before anything is rendered (`EXPORT_CANT_START_PICTURE`,
+all such clips in one sentence), and a decode error or a frame that doesn't arrive in time stops it with a code
+(`EXPORT_PICTURE_UNREADABLE`, `EXPORT_CUTOUT_FRAME_LOST`) — there is no quiet fallback (#472). 〔帮我修好〕 saves a copy
+that reads.
 
 The exported span is chosen in the Export dialog (**Range**: Entire
 timeline / IN–OUT). IN–OUT is the default when `inPoint` / `outPoint` are
