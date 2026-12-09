@@ -189,9 +189,11 @@ function recordingDanmaku(doc, mediaId) {
 function bindContext(context, projectFile) {
   if (context && typeof context.fileFor === "function") {
     const projectId = context.projectId == null ? null : String(context.projectId);
-    return { projectId, fileFor: () => context.fileFor(projectId) };
+    // the revision seen when the request arrived (REST binds it before reading a POST body); null = not bound
+    const revision = Number.isSafeInteger(context.revision) && context.revision >= 0 ? context.revision : null;
+    return { projectId, revision, fileFor: () => context.fileFor(projectId) };
   }
-  return { projectId: null, fileFor: () => projectFile };
+  return { projectId: null, revision: null, fileFor: () => projectFile };
 }
 
 function staleContext(projectId) {
@@ -220,8 +222,12 @@ async function findHighlightCandidates(rawArgs, { projectFile, resolveSrc, signa
   const ctx = bindContext(context, projectFile);
   let boundFile = null;
   try { boundFile = ctx.fileFor(); } catch { boundFile = null; }
+  // bound earlier than this call (a POST whose body arrived after a switch): the project must still be open, at the
+  // revision it had when the request came in, before anything is read from it
+  if (ctx.revision != null && !boundFile) throw staleContext(ctx.projectId);
   const doc = loadProjectOrThrow(boundFile);
   const revision = doc.revision || 0;
+  if (ctx.revision != null && revision !== ctx.revision) throw staleContext(ctx.projectId);
   const skipped = [];
   let sig = null;
   let scope = "sequence";

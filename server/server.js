@@ -2148,6 +2148,15 @@ async function handleRequest(req, res) {
   }
   /* API: headless highlight candidates (#461) — shares root highlight-candidates.js with showHighlightCandidates() in app/app.js. */
   if (p === "/api/highlight-candidates" && (req.method === "GET" || req.method === "POST")) {
+    // bound here, before the first await (a POST body may take a while to arrive): the project open when the request
+    // came in, and its revision; the service checks both when it reads the project and when it answers (#469, QQ 2nd review)
+    const openId = () => projects.peekActive() || "default";
+    const boundId = openId();
+    let boundRevision = null;
+    try {
+      const d = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^﻿/, ""));
+      if (d && typeof d === "object" && !Array.isArray(d)) { const r = d.revision || 0; boundRevision = Number.isSafeInteger(r) && r >= 0 ? r : null; }
+    } catch { boundRevision = null; }   // unreadable: the service reports it as before
     let rawArgs = {};
     if (req.method === "GET") {
       for (const [k, v] of url.searchParams.entries()) {
@@ -2168,12 +2177,11 @@ async function handleRequest(req, res) {
     try {
       // the project is the one open when the request arrived, as the server knows it — never what the caller says;
       // the service checks it is still open, at the same revision, before the result goes out (#469 review)
-      const openId = () => projects.peekActive() || "default";
       const result = await require("./highlight-candidates-service").findHighlightCandidates(rawArgs, {
         projectFile: PROJECT_FILE,
         resolveSrc,
         signals,
-        context: { projectId: openId(), fileFor: (id) => (openId() === id ? PROJECT_FILE : null) },
+        context: { projectId: boundId, revision: boundRevision, fileFor: (id) => (openId() === id ? PROJECT_FILE : null) },
       });
       sendJSON(res, 200, result);
     } catch (e) {

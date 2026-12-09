@@ -176,6 +176,72 @@ test("1a. REST GET/POST: a result computed for A is never handed back after A→
   }
 });
 
+/* #469 second review (QQ, head 6e51e57e): POST must bind the project when the request arrives, before its body is
+ * read. A real POST sends its headers and half its body while A is open, the project is switched (A→B, A→B→A), and
+ * only then the rest of the body goes out: 409 CONTEXT_STALE, no candidates, and no project file changed. */
+function postInTwoParts(base, bodyText, between) {
+  const http = require("node:http");
+  const u = new URL(base + "/api/highlight-candidates");
+  const buf = Buffer.from(bodyText, "utf8");
+  const cut = Math.max(1, Math.floor(buf.length / 2));
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: u.hostname, port: u.port, path: u.pathname, method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": buf.length },
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.flushHeaders();
+    req.write(buf.subarray(0, cut));
+    // give the server time to enter the route and start waiting for the rest of the body
+    setTimeout(() => {
+      Promise.resolve().then(between).then(() => req.end(buf.subarray(cut)), (e) => { req.destroy(); reject(e); });
+    }, 300);
+  });
+}
+
+for (const [name, sw] of Object.entries(SWITCHES)) {
+  test(`1a-2. REST POST, ${name} while the body is still arriving: the project was bound before the body was read → 409 CONTEXT_STALE, no candidates, no project changed`, async (t) => {
+    const gate = gatePreload(t);
+    gate.release();                     // nothing waits at the gate here: the switch happens while the body is arriving
+    const ctx = await twoProjects(t, gate);
+    const { srv } = ctx;
+    const body = JSON.stringify({ language: "zh-CN", max: 12 });
+    let before = null;
+    const res = await postInTwoParts(srv.base, body, async () => {
+      await sw(srv, ctx);
+      before = snapshotProjects(ctx.dir);
+      a.equal(JSON.parse(before["project.json"]).name, name === "A→B" ? "PROJECT_B" : "PROJECT_A");
+    });
+    let j;
+    try { j = JSON.parse(res.text); } catch { j = { raw: res.text }; }
+    a.deepStrictEqual(snapshotProjects(ctx.dir), before, `${name}: no project file changed (B untouched)`);
+    a.equal(res.status, 409, `${name}: expected 409, got ${res.status} ${res.text.slice(0, 300)}`);
+    a.equal(j.ok, false);
+    a.equal(j.code, "CONTEXT_STALE");
+    a.match(j.error, /上下文已失效/);
+    a.match(j.error, /已丢弃.*请重新计算/);
+    a.ok(j.error.includes(ctx.idA), "the discarded request is named as project A's");
+    a.equal(j.candidates, undefined, `${name}: no candidates may be returned`);
+    a.equal(j.projectId, undefined);
+  });
+}
+
+test("1a-2. REST POST, nothing switched while the body arrives: answered for A", async (t) => {
+  const gate = gatePreload(t);
+  gate.release();
+  const ctx = await twoProjects(t, gate);
+  const res = await postInTwoParts(ctx.srv.base, JSON.stringify({ language: "zh-CN", max: 12 }), async () => {});
+  const j = JSON.parse(res.text);
+  a.equal(res.status, 200, res.text.slice(0, 300));
+  a.equal(j.projectId, ctx.idA);
+  a.ok(j.count > 0);
+});
+
 test("1b. MCP montclip_highlight_candidates: A→B and A→B→A answer CONTEXT_STALE; unchanged → bound to A", async (t) => {
   const gate = gatePreload(t);
   const ctx = await twoProjects(t, gate);
