@@ -121,7 +121,7 @@ function toastProblemSent() {
  *  is, without the prefix. */
 function toastProblem(r, prefix = "") {
   if (r.known && !r.copy) toast(prefix + r.text);
-  else toastAction((r.copy ? "" : prefix) + r.text, uiText("btnCopyProblem"), () => copyProblem(r), uiText("copyProblemNote"));
+  else toastAction((r.copy && !r.prefixed ? "" : prefix) + r.text, uiText("btnCopyProblem"), () => copyProblem(r), uiText("copyProblemNote"));
 }
 /** Simple mode: no tooltip offers a shortcut it holds back (Deja, #55); advanced mode shows the full text again. The
  *  full tooltip is kept beside the shown one, and a tooltip rewritten since (a new language) is taken as the full one. */
@@ -15155,8 +15155,8 @@ function noteExportBgRemove(range = exportRange(), realtime = false) {
   if (c && (!bgSeg.seg || realtime)) throw bgRemoveExportError(c.id, realtime);
 }
 /** The first clip in the range whose picture uses AI background removal (also by a keyframe), or undefined. */
-function exportBgRemoveClip(range = exportRange()) {
-  return mediaClips().find((c) => {
+function exportBgRemoveClip(range = exportRange(), only = null) {
+  return (only ? [only] : mediaClips()).find((c) => {
     if (!clipRenders(c) || (c.kind !== "video" && c.kind !== "image")) return false;
     const start = Math.max(c.start, range.start), end = Math.min(clipEnd(c), range.end);
     if (start >= end) return false;
@@ -21319,8 +21319,9 @@ function sameSourceFrame(el, mt, shown) {
 /* Where a hard seek aims: 1 ms past the frame time, not onto it. WebM / MKV keep times in whole milliseconds, so at
    30 fps every third frame starts 0.33 ms after n / fps (frame 29 at 0.967 s, not 0.96667 s); a seek to exactly
    n / fps shows the frame before it, and the export captured that stale frame (#224). 1 ms is less than a frame
-   at any rate the editor plays. */
-const SEEK_INSIDE_FRAME_S = 0.001;
+   at any rate the editor plays. The number is defined once, in app/mp4-demux.js, where the direct decode picks its frame
+   with it as well (#472): both export paths read the same moment of a frame. */
+const SEEK_INSIDE_FRAME_S = globalThis.MontClipMp4.SEEK_INSIDE_FRAME_S;
 function hardSeekVideo(el, mt, attempt = 0, shown = el._fcPresentedTime) {
   const hasRvfc = typeof el.requestVideoFrameCallback === "function";
   const maxAttempts = 3;
@@ -21336,8 +21337,9 @@ function hardSeekVideo(el, mt, attempt = 0, shown = el._fcPresentedTime) {
         if (sameSourceFrame(el, mt, shown)) { notePresented(el, shown); res(); return; }
         if (attempt + 1 < maxAttempts) { hardSeekVideo(el, mt, attempt + 1, shown).then(res, rej); return; }
         // Last try: the seek finished on mt with the frame's data loaded, so the element holds
-        // that frame even though no callback reported it. Better than failing the whole export.
-        if (el.readyState >= 2 && !el.seeking && Math.abs(el.currentTime - mt) < 0.002) { notePresented(el, mt); res(); return; }
+        // that frame even though no callback reported it. Better than failing the whole export, except in an export
+        // (#472): there a frame nothing reported is not drawn, the export stops (no "draw what is there").
+        if (!runtime.exportStrictSeek && el.readyState >= 2 && !el.seeking && Math.abs(el.currentTime - mt) < 0.002) { notePresented(el, mt); res(); return; }
         rej(err);
       });
     if (presentedClose(el, mt, 0.002) && el.readyState >= 2) {
@@ -21472,14 +21474,19 @@ function prefetchExportVideos(t) {
    stay on the <video> path. */
 const Mp4 = self.MontClipMp4;
 class ExportFrameSource {
-  static async open(src) {
-    if (typeof VideoDecoder !== "function" || !Mp4) return null;
+  /** The source, or null (why: see probe). */
+  static async open(src) { return (await ExportFrameSource.probe(src)).source || null; }
+  /** {source} when the file can be read frame by frame here, else {why}: "turned" (phone footage: the player turns the
+   *  picture, so it stays on its element), or one of the reasons the file can't be read this way at all (#472). The
+   *  export stops on those, it never goes on with another way of reading (no silent fallback). */
+  static async probe(src) {
+    if (typeof VideoDecoder !== "function" || !Mp4) return { why: "no-decoder" };
     try {
       const probe = await fetch(src, { headers: { Range: "bytes=0-0" } });
-      if (probe.status !== 206) { try { await probe.body?.cancel(); } catch { } return null; }
+      if (probe.status !== 206) { try { await probe.body?.cancel(); } catch { } return { why: "no-range" }; }
       const size = Number((probe.headers.get("content-range") || "").split("/")[1]);
       await probe.arrayBuffer();
-      if (!(size > 0)) return null;
+      if (!(size > 0)) return { why: "no-range" };
       const read = async (a, b) => {
         const r = await fetch(src, { headers: { Range: `bytes=${a}-${b - 1}` } });
         if (r.status !== 206) throw new Error("range request refused");
@@ -21487,13 +21494,13 @@ class ExportFrameSource {
       };
       const moov = await Mp4.findMoov(read, size);
       const mv = moov && Mp4.parseMovie(moov);
-      if (!mv || !mv.samples.length) return null;
+      if (!mv || !mv.samples.length) return { why: moov && Mp4.turned(moov) ? "turned" : "not-mp4" };
       const cfg = { codec: mv.codec, codedWidth: mv.width, codedHeight: mv.height };
       if (mv.description) cfg.description = mv.description;
       if (mv.displayWidth !== mv.width) Object.assign(cfg, { displayAspectWidth: mv.displayWidth, displayAspectHeight: mv.displayHeight });
       const ok = await VideoDecoder.isConfigSupported(cfg).catch(() => null);
-      return ok && ok.supported ? new ExportFrameSource(read, size, mv, cfg) : null;
-    } catch { return null; }
+      return ok && ok.supported ? { source: new ExportFrameSource(read, size, mv, cfg) } : { why: "codec" };
+    } catch { return { why: "read-failed" }; }
   }
   constructor(read, size, mv, cfg) {
     Object.assign(this, { read, size, cfg, samples: mv.samples, order: Mp4.presentationOrder(mv.samples) });
@@ -21527,7 +21534,7 @@ class ExportFrameSource {
   /** The frame a player shows at media time t (a VideoFrame owned by this
    *  source: valid until the next call or close()). */
   async frameAt(t) {
-    const k = Mp4.frameAt(this.samples, this.order, t), ts = Math.round(this.samples[k].pts * 1e6);
+    const k = Mp4.pickFrame(this.samples, this.order, t), ts = Math.round(this.samples[k].pts * 1e6);
     if (this.cur && this.cur.timestamp === ts) return this.cur;
     const sync = Mp4.syncBefore(this.samples, k);
     const passed = this.out.length > 0 && this.out[0].timestamp > ts;
@@ -21572,6 +21579,7 @@ function exportDecodeBegin() {
   runtime.exportDecode = runtime.noExportDecode ? null : { sources: new Map(), opening: new Map() };
   runtime.exportFrames = new Map();
   runtime.exportHeld = new Map();   // clip id → the frame taken from its element (holdElementFrame)
+  runtime.exportStrictSeek = true;  // #472: no frame, no file — see hardSeekVideo
 }
 function exportDecodeEnd() {
   const d = runtime.exportDecode;
@@ -21580,6 +21588,57 @@ function exportDecodeEnd() {
   runtime.exportDecode = null;
   runtime.exportFrames = null;
   runtime.exportHeld = null;
+  runtime.exportStrictSeek = false;
+}
+/* ── #472: an export never goes on with a picture it could not read ──
+   JJ's sentences (ui-preferences.js export-picture-unreadable*, export-cutout-lost). Said before anything is rendered
+   when the file can be seen to be unreadable (EXPORT_CANT_START_PICTURE), or at the frame where it went wrong. */
+const EXPORT_LIST_MAX = 5;
+function exportPictureUnreadable(list, early) {
+  const segs = exportSegmentNumbers(mediaClips(), 0, Infinity), seen = new Set(), items = [];
+  for (const c of list) {
+    const s = segs.get(c.id), k = s && s.n != null ? "n" + s.n : c.id;
+    if (seen.has(k)) continue;
+    seen.add(k); items.push({ n: s && s.n != null ? s.n : null, t: s ? s.t : c.start });
+  }
+  items.sort((x, y) => x.t - y.t);
+  const en = mcView.get().language === "en", sep = en ? ", " : "、";
+  const params = { n: String(items[0].n ?? ""), time: MontClipAutoSlices.hms(items[0].t) };
+  if (items.length > 1) {
+    params.N = String(items.length);
+    params.list = items.slice(0, EXPORT_LIST_MAX).map((x) => x.n).join(sep) + (items.length > EXPORT_LIST_MAX ? (en ? ", and more" : "…等") : "");
+  }
+  return Object.assign(new Error((early ? "EXPORT_CANT_START_PICTURE" : "EXPORT_PICTURE_UNREADABLE") + ": " + items.length + " clip(s) whose picture can't be read frame by frame"),
+    { code: early ? "EXPORT_CANT_START_PICTURE" : "EXPORT_PICTURE_UNREADABLE", params });
+}
+/** A picture an export took from the player that did not arrive in time: the cut-out's own sentence for an AI background
+ *  removal clip, else an error with no sentence of its own (the player path is only left for phone footage, which 〔帮我修好〕
+ *  is not known to help). Never "draw what is there". */
+function exportFrameLost(c, t, cause) {
+  if (cause && typeof cause.code === "string") return cause;
+  if (evalProps(c, t).bgRemove) {
+    const segs = exportSegmentNumbers(mediaClips(), 0, Infinity), s = segs.get(c.id);
+    return Object.assign(new Error("EXPORT_CUTOUT_FRAME_LOST: a frame of an AI background removal clip was not presented in time"),
+      { code: "EXPORT_CUTOUT_FRAME_LOST", params: { n: String(s && s.n != null ? s.n : ""), time: MontClipAutoSlices.hms(s ? s.t : c.start) } });
+  }
+  return Object.assign(new Error("EXPORT_FRAME_NOT_PRESENTED: " + ((cause && cause.message) || "no frame in time")), { code: "EXPORT_FRAME_NOT_PRESENTED" });
+}
+/** Before anything is rendered: every video clip in the range whose file can't be read frame by frame, all at once (one
+ *  sentence, however many). AI background removal clips read the player and phone footage keeps it: not listed. */
+async function exportPictureCheck(t0, t1) {
+  if (runtime.noExportDecode) return;
+  const verdicts = new Map(), bad = [];
+  for (const c of mediaClips()) {
+    if (c.kind !== "video" || !clipRenders(c)) continue;
+    if (Math.max(c.start, t0) >= Math.min(clipEnd(c), t1)) continue;
+    if (exportBgRemoveClip({ start: t0, end: t1 }, c)) continue;
+    const m = getMedia(c.mediaId);
+    if (!m || !m.src) continue;
+    if (!verdicts.has(m.src)) verdicts.set(m.src, ExportFrameSource.probe(m.src).then((r) => { if (r.source) r.source.close(); return r.source ? null : r.why; }));
+    const why = await verdicts.get(m.src);
+    if (why && why !== "turned") bad.push(c);
+  }
+  if (bad.length) throw exportPictureUnreadable(bad, true);
 }
 /** Take the frame a video element holds and draw that one (#224). Its frame callback said mt was presented, but a
  *  pause just after can still hand over the next frame, and the export drew that one a frame early. The frame's own
@@ -21620,8 +21679,11 @@ async function exportDecodeFrame(c, t) {
   if (src === undefined) {
     const m = getMedia(c.mediaId);
     if (!m || !m.src) { d.sources.set(c.id, null); return false; }
-    if (!d.opening.has(c.id)) d.opening.set(c.id, ExportFrameSource.open(m.src));
-    src = await d.opening.get(c.id);
+    if (!d.opening.has(c.id)) d.opening.set(c.id, ExportFrameSource.probe(m.src));
+    const r = await d.opening.get(c.id);
+    // a file that can't be read this way stops the export (#472); only phone footage stays on its element
+    if (!r.source && r.why !== "turned") throw exportPictureUnreadable([c], false);
+    src = r.source || null;
     d.sources.set(c.id, src);
   }
   if (!src) return false;
@@ -21638,10 +21700,10 @@ async function exportDecodeFrame(c, t) {
       throw Object.assign(new Error(MontClipView.t(mcView.get().language, "exportSourceDamaged", { name: (m && m.name) || c.name || "", at: fmt(t) })),
         { code: "EXPORT_SOURCE_DAMAGED" });
     }
-    // any other decode error: this clip falls back to its element for the rest of the export
-    console.warn("[MontClip] export decode failed, using the video element:", e && e.message);
+    // any other decode error: the export stops too (#472), it no longer goes on with the element behind her back
+    console.warn("[MontClip] export decode failed:", e && e.message);
     src.close(); d.sources.set(c.id, null); runtime.exportFrames.delete(c.id);
-    return false;
+    throw exportPictureUnreadable([c], false);
   }
 }
 async function seekVideosTo(t, { queueBusy } = {}) {
@@ -21722,14 +21784,15 @@ async function seekVideosTo(t, { queueBusy } = {}) {
       : Math.min(1, Math.max(0.5, mediaFrame * 16));
     const canPlayFwd = delta > eps && delta <= maxPlay
       && (alreadyPlaying || (el.readyState >= 2 && videoRangeBuffered(el, el.currentTime, mt)));
+    const lost = (e) => { throw exportFrameLost(c, t, e); };
     if (canPlayFwd) {
-      waits.push(playAdvanceVideo(el, mt, eps, sp, { keepPlaying }));
+      waits.push(playAdvanceVideo(el, mt, eps, sp, { keepPlaying }).catch(lost));
     } else {
-      waits.push(hardSeekVideo(el, mt));
+      waits.push(hardSeekVideo(el, mt).catch(lost));
     }
   }
   await Promise.all(waits);
-  await Promise.all(holds.map(([c, el, mt]) => holdElementFrame(c, el, mt)));
+  await Promise.all(holds.map(([c, el, mt]) => holdElementFrame(c, el, mt).catch((e) => { throw exportFrameLost(c, t, e); })));
   for (const c of restoreGain) {
     const chain = runtime.clipGain.get(c.id);
     if (chain?.vol) driveClipChain(chain, c, evalProps(c, t), t);
@@ -22060,7 +22123,11 @@ async function prepareFrameAssets(t) {
   }
 }
 /** A failed export, said in plain words (导出失败：…), with 〔复制问题信息〕 when it has no sentence of its own. */
-function sayExportFailure(e) { toastProblem(sayError(e, "export"), uiText("own.export-failed-prefix")); }
+function sayExportFailure(e) {
+  // found out before anything was rendered: 「没法开始导出：」, else 「导出失败：」 (JJ, #472)
+  if (e && e.code === "EXPORT_CANT_START_PICTURE") { toastProblem(sayError(e, "export"), uiText("own.export-cant-start-prefix")); return; }
+  toastProblem(sayError(e, "export"), uiText("own.export-failed-prefix"));
+}
 /** opts.job: an agent's export job id — progress and the result go back to
  *  the server instead of an alert / download (nobody may be watching).
  *  opts.profile: encoding profile id for this run.
@@ -22109,6 +22176,7 @@ async function fastExport(opts = {}) {
     const refused = await exportH264Refusal(deliveries ? deliveries.some((d) => deliveryIsH264(d.delivery)) : profileIsH264(profileId));
     if (refused) throw Object.assign(new Error(refused), { code: "EXPORT_NO_H264" });
     noteExportBgRemove({ start: t0, end: t1 });
+    await exportPictureCheck(t0, t1);   // #472: every clip whose picture can't be read, said at once, before anything is rendered
     els.exportTitle.textContent = uiText("own.mixing-audio");
     if (opts.onPhase) opts.onPhase("mixing");
     await mediaInfoSettled();
@@ -23215,6 +23283,7 @@ async function webCodecsExport() {
   let up = null;
   try {
     noteExportBgRemove({ start: t0, end: t1 });
+    await exportPictureCheck(t0, t1);   // #472
     els.exportTitle.textContent = uiText("own.mixing-audio");
     await mediaInfoSettled();
     const silent = [];
