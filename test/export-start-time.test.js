@@ -54,11 +54,13 @@ test.after(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); })
 async function exportThrough(t, media) {
   const data = makeDataDir(t, seedProject({ media: [], clips: [] }));
   fs.mkdirSync(path.join(data, "media"), { recursive: true });
-  fs.copyFileSync(path.join(dir, "obs-3600.mkv"), path.join(data, "media", "obs-3600.mkv"));
+  // The export reads frames from MP4 + H.264 only (an MKV is stopped before it starts, #472), so the export itself runs on
+  // an MP4 that starts at 3600 s too (test/fixtures/h264-synthetic: same picture, same beeps, same 3600 s start).
+  fs.copyFileSync(path.join(__dirname, "fixtures", "h264-synthetic", "obs-3600.mp4"), path.join(data, "media", "obs-3600.mp4"));
   const { base } = await startServer(t, data, { MONTCLIP_NO_FS_WATCH: "1" });
   const doc = await (await fetch(base + "/api/project")).json();
   Object.assign(doc, { name: "start", width: 320, height: 180, fps: FPS, revision: (doc.revision || 0) + 1,
-    media: [{ id: "m", name: "obs-3600.mkv", kind: "video", src: "/media/obs-3600.mkv", width: 320, height: 180, ...media }],
+    media: [{ id: "m", name: "obs-3600.mp4", kind: "video", src: "/media/obs-3600.mp4", width: 320, height: 180, ...media }],
     clips: [{ id: "v", kind: "video", mediaId: "m", track: "V1", start: 0, in: 0, duration: SECONDS, props: { volume: 0 } },
       { id: "a", kind: "audio", mediaId: "m", track: "A1", start: 0, in: 0, duration: SECONDS }] });
   a.equal((await fetch(base + "/api/project", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(doc) })).status, 200);
