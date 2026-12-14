@@ -116,7 +116,7 @@ test('no wording the streamer sees mentions laughter (笑声)',()=>{
  const walk=(v,out)=>{if(typeof v==='string')out.push(v);else if(v&&typeof v==='object')for(const x of Object.values(v))walk(x,out);return out;};
  const strings=walk(V.text,[]);a.ok(strings.length>500,'the whole string table');
  a.deepEqual(strings.filter(x=>/笑声|laugh/i.test(x)),[]);
- for(const f of ['index.html','app/app.js','auto-slices.js','app/highlight-candidates.js','app/cindy-official.js'])a.ok(!/笑声|laugh/i.test(read(f)),f);
+ for(const f of ['index.html','app/app.js','auto-slices.js','highlight-candidates.js','app/cindy-official.js'])a.ok(!/笑声|laugh/i.test(read(f)),f);
 });
 // Deja (2026-11-03): nor what the AI reads — an AI told "a laugh" might tell the streamer it found laughter; the software only
 // hears loudness. Every MCP tool's description (and the descriptions inside its arguments), and the manual montclip_docs serves

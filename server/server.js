@@ -2146,6 +2146,57 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, 422, { error: X.maskUserPath(e.message), code: e.code || "SIGNALS_FAILED" }); }   // no local paths in the answer (QQ, #52)
     return;
   }
+  /* API: headless highlight candidates (#461) — shares root highlight-candidates.js with showHighlightCandidates() in app/app.js. */
+  if (p === "/api/highlight-candidates" && (req.method === "GET" || req.method === "POST")) {
+    // bound here, before the first await (a POST body may take a while to arrive): the project open when the request
+    // came in, and its revision; the service checks both when it reads the project and when it answers (#469, QQ 2nd review)
+    const openId = () => projects.peekActive() || "default";
+    const boundId = openId();
+    let boundRevision = null;
+    try {
+      const text = fs.readFileSync(PROJECT_FILE, "utf8");
+      const d = JSON.parse(text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text);   // a leading byte-order mark is not JSON
+      if (d && typeof d === "object" && !Array.isArray(d)) { const r = d.revision || 0; boundRevision = Number.isSafeInteger(r) && r >= 0 ? r : null; }
+    } catch { boundRevision = null; }   // unreadable: the service reports it as before
+    let rawArgs = {};
+    if (req.method === "GET") {
+      for (const [k, v] of url.searchParams.entries()) {
+        if (k === "max") rawArgs.max = /^-?\d+$/.test(v) ? Number(v) : v;
+        else if (k === "computeSignals") rawArgs.computeSignals = v === "true" ? true : (v === "false" ? false : v);
+        else rawArgs[k] = v;
+      }
+    } else {
+      const rawText = (await readBody(req)).toString("utf8").trim();
+      if (rawText) {
+        try { rawArgs = JSON.parse(rawText); }
+        catch {
+          sendJSON(res, 400, { ok: false, code: "INVALID_CANDIDATE_ARGS", error: "Request body is not valid JSON" });
+          return;
+        }
+      }
+    }
+    try {
+      // the project is the one open when the request arrived, as the server knows it — never what the caller says;
+      // the service checks it is still open, at the same revision, before the result goes out (#469 review)
+      const result = await require("./highlight-candidates-service").findHighlightCandidates(rawArgs, {
+        projectFile: PROJECT_FILE,
+        resolveSrc,
+        signals,
+        context: { projectId: boundId, revision: boundRevision, fileFor: (id) => (openId() === id ? PROJECT_FILE : null) },
+      });
+      sendJSON(res, 200, result);
+    } catch (e) {
+      const status = Number.isInteger(e && e.status) ? e.status : 400;
+      const code = (e && e.code) || "HIGHLIGHT_CANDIDATES_FAILED";
+      sendJSON(res, status, {
+        ok: false,
+        code,
+        error: X.maskUserPath(String((e && e.message) || "Failed to compute highlight candidates")),
+        ...(Array.isArray(e && e.skipped) ? { skipped: e.skipped } : {}),
+      });
+    }
+    return;
+  }
   /* API: the songs in a file (P2 「找出每首歌」; song-scan.js reads, songs.js finds).
        POST /api/songs {src, again?} → 202 {src, state, done, total} — starts the scan, or carries on from the first segment
                                        not read yet; again:true forgets what was read
