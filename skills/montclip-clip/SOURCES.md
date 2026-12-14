@@ -51,7 +51,7 @@
 
 ## C. MontClip 的证据
 
-依据是 `good-night-oppie/MontClip` 的 `origin/main` @ `1e70cddd1f6d`（2026-12-09 05:00 北京时间，和 GitHub 上一致；在 `b7de39a2` 基础上合入 #451、#467 与上轮同步 #456，此前在 `d1e331b0` 基础上合入 #455，在 `4192d566` 基础上合入 #339-#450）以及 `good-night-oppie/MontClip-Cindy` 的 `origin/main` @ `6ad8f226122a`（含 #120 与 #119；`engine-lock.json`（blob `b56861b2`）已随 #120 指向 MontClip `commit 22061e56`，包含 #455 与 #451，不含 #467）。读法是只读的 `gh api` 文件与补丁读取（`contents` / `compare`）加只读的独立克隆 `git fetch`；没有运行仓库脚本，也没装任何依赖。
+依据是 `good-night-oppie/MontClip` 的 `origin/main` @ `72cbec45ccb9`（2026-12-15 05:00 北京时间，即 2026-12-14T21:00Z，和 GitHub 上一致；在 `49b73313` 基础上合入 #469/#461，此前在 `b7de39a2` 基础上合入 #451、#467 与 #456）以及 `good-night-oppie/MontClip-Cindy` 的 `origin/main` @ `2ef1013772be`（在 `5c25df76` 基础上合入 #121；`engine-lock.json`（blob `84eb852`）已随 #121 指向 MontClip `commit 72cbec45`，包含 #467 与 #469/#461；此前 #123 已镜像 `skills/montclip-clip/`）。读法是只读的 `gh api` 文件与补丁读取（`contents` / `compare`）加只读的独立克隆 `git fetch`；没有运行仓库脚本，也没装任何依赖。
 
 **插件说明**：任务里写的 `plugins/montclip-cindy` 在 main 上**不存在**。插件在单独的仓库 `good-night-oppie/MontClip-Cindy` 里（`origin/main` @ `8af4d0cdb918`，2026-11-11 复查）：
 - 工具定义在 `ghost.json`：插件自己的 `montclip_status`（直接调）、`list_tools`、`call_tool`、`montclip_undo`、`montclip_redo`、`montclip_seek`、插件自己的 `montclip_export`（直接调）、`montclip_install_ffmpeg`、`montclip_open_task_view`。
@@ -77,7 +77,7 @@
 | `montclip_review` | 428 | `montclip_track` | 478 |
 | `montclip_lyrics` | 518 | `montclip_danmaku` | 506 |
 | `montclip_lyrics_apply` | 534 | `montclip_proxy` | 374 |
-| `montclip_export_interchange` | 546 | | |
+| `montclip_export_interchange` | 546 | `montclip_highlight_candidates` | 594（`72cbec45`） |
 
 - 多音轨选择（#177，合并提交 `982b1312`）：`mcp-tools.js` 第 206–216 行是 `montclip_audio_track` 的原文参数与约束；`mcp-server.js` 的 `audioTrackTool` 实现列表、`listen` 每轨 6 秒、0 起编号、一次撤销和重跑分析，`audioWindow` 原来让导出固定读 track 0，#397 之后分析、波形、导出混音和导出窗口都读同一条 `audioTrack`。`media-lib.js` 的 `audioTrackOf` 默认 0；`app.js` 第 3414、3518–3600 行是右键〔选音轨…〕、逐条〔试听〕和换轨，`ui-preferences.js` 第 428–448 行是「主播的声音在哪条轨」「第 {n} 轨」「试听」等界面原文。多音轨 MP4 保留全部轨道；技能里只写主播确认后才换轨。
 - 找歌没达标的说法（0.12 / 0.38，门槛 0.6）出自 `mcp-tools.js` 里 `montclip_songs` 的描述，以及 `auto-slices.js` 的 `SONG_GATE` / `SONG_MEASURED`。
@@ -333,3 +333,12 @@
   - `#120`（合并提交 `bbdce446`）将 `engine` 与 `engine-lock.json` 推至 `22061e56`（含 `#451` 与 `#455`，不含 `#467`）；`build.cjs` 第 56–61 行自动打包根目录 `.js` 文件；`main.js` 第 5–20 行与第 831–875 行按引擎 `mcp-tools.js` 动态生成 `list_tools`（未归类工具落入 `other`）并通过 `call_tool` 转发。`#119`（合并提交 `6ad8f226`）为上轮 skill 同步。
 - **未收进 SKILL 正文的增量及原因**：`test/nle-export-402.test.js`、`test/motion-comp-virtual.test.js`、`test/motion-move-452.test.js`、`test/motion-origin-calls.test.js`、`test/motion-schema.test.js`、`test/motion-trim-467.test.js`、`test/capabilities.test.js`、`test/static-roots.test.js` 为纯测试；`docs/demo/*` 与 `docs/docs/*`、`CHANGELOG.md` 为 demo 镜像、站点文档与变更日志；MontClip `#456` 与 MontClip-Cindy `#119` 为上轮同步 PR。
 - **仍开放 PR（`gh pr list` 核对，截点 `2026-12-08T21:00Z`）**：MontClip 开着 **#469**（无头高光候选 REST/MCP 入口）、**#463**（导出成片自检抽样上限与中性文案），均不改 `skills/`；MontClip-Cindy 开着 **#121**（`deja/engine-bump-6e42caee`，升锁到 `#467`，不改 `skills/`）与 **#123**（`deja/362-mirror-skills`，镜像 `MontClip@1e70cddd` 至 Cindy `skills/montclip-clip/`）。
+**本轮（2026-12-15 05:00 北京时间，即 2026-12-14T21:00Z）新增证据（MontClip main `72cbec45`，MontClip-Cindy main `2ef10137`）**：
+- **无头高光候选 REST / MCP 入口与工程上下文绑定（PR #469，合并提交 `72cbec45`，对应 #461 + #469；代码提交 `7461d012` / `16f12501` / `c5b60202` / `6e51e57e` / `81fc19af` / `1895843d`）**：
+  - `app/highlight-candidates.js` 移至仓库根 `highlight-candidates.js`，新增 `timelinePlan`、`buildSignals`、`reasonView`、`cardWhen`、`cardView`，供界面 `app/app.js`（`highlightSignals` / `highlightReasonText`）与无头服务端共用同一候选引擎（保留 `DEFAULTS.max = 12` 与 `loudestWindow`），不改动 `montclip_highlights`（`highlights.js`）。
+  - `server/highlight-candidates-service.js`（`validateArgs` 第 36 行、`missingReason` 第 132 行、`bindContext` / `assertContextCurrent` 第 189–219 行、`findHighlightCandidates` 第 221 行）：支持 `sequenceId`（默认当前序列）或 `mediaId`（二选一，不可同时传）、`language`（`"zh-CN"` 默认 / `"en"`）、`computeSignals`（默认 `true`，本地 ffmpeg 计算并缓存响度；`false` 仅读 `analysis/signals/` 缓存，缺则报 `SIGNALS_NOT_GENERATED`）、`max`（`1..1000` 整数，默认 `12`）。目标或信号缺失显式报错（`PROJECT_NOT_FOUND` / `SEQUENCE_NOT_FOUND` / `MEDIA_NOT_FOUND` / `INVALID_CANDIDATE_ARGS` / `SIGNALS_MISSING` / `SIGNALS_NOT_GENERATED`），不返回 `0` 条掩盖。
+  - 请求到达时即在服务端绑定 `projectId` 与 `revision`（不信任调用方传参，REST 在读取 POST body 前绑定；`server/server.js` 第 2150–2198 行 `GET` / `POST /api/highlight-candidates`），返回前再核对项目仍为当前打开且 `revision` 未变，否则返回 **409** `CONTEXT_STALE`（上下文已失效，不改任何项目）；时间线里条目/来源/文件丢失的音轨参照文稿页跳过，并在 `skipped` 中以 `{mediaId, reason}`（`MEDIA_ENTRY_MISSING` / `MEDIA_SOURCE_MISSING` / `MEDIA_FILE_MISSING`，不带路径）列出，全丢失且无字幕句报 **422** `NO_ANALYZABLE_MEDIA`；单独指定 `mediaId` 且文件丢失仍报 `SIGNALS_MISSING`；`emptyReason: "nothing-stands-out"` 仅在有效信号读入后无候选达标时返回。
+  - `server/signals.js` 新增 `cachedLoudness`；`server/mcp-tools.js` 第 594–625 行、`server/mcp-server.js` 第 1557–1596 / 2079–2080 行、`capabilities.js` 第 56 行（`"read"`）、`manifest.json` 第 45 行新增并注册 `montclip_highlight_candidates`。
+- **Cindy 插件引擎锁推进（MontClip-Cindy #121，合并提交 `2ef10137`，含 `12bae7d` / `b97d326`）**：将 `engine` gitlink 与 `engine-lock.json` 从 `22061e56` 推至 `72cbec45ccb968f236d0b38e3930d1521bcb569f`（带入 `#467` 声明式动效与 `#469`/`#461` 无头高光候选；`main.js` `CATEGORIES` 未单列 `montclip_highlight_candidates`，经 `list_tools({category:"other"})` 与 `call_tool` 动态转发）。`ghost.json` / `package.json` 版本号仍为 `0.5.5`。
+- **未收进 SKILL 正文的增量及原因**：`test/highlight-candidates-context-469.test.js`、`test/highlight-candidates-headless-461.test.js` 等纯测试；`docs/demo/*`、`docs/docs/*`、`CHANGELOG.md`、`CLAUDE.md` 与前后对比截图（`before-22061e56.page.png` / `after-461.page.png`）为 demo 镜像、站点文档、变更日志与视觉对照图；上轮同步结果已包含在 `49b73313` 与 `5c25df76` 中。
+- **仍开放 PR（2026-12-14T21:00Z 经 `oppie-github` `list_pulls` 核对）**：MontClip 开着 **#476**（#472 导出读不出画面直接停下并提示）、**#463**（#394 导出成片自检抽样上限与中性文案），MontClip-Cindy 开着 **#127**（#125 移动端只读预览页）；均不改 `skills/`。MontClip-Cindy #10 已合并，MontClip #186 已关闭未合并。
