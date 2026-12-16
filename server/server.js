@@ -75,6 +75,7 @@ const { denoiseFile, AMOUNT_IDS: DENOISE_AMOUNTS } = require("./denoise");
 const {
   APP_DIR, DATA_DIR, MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR,
   hashFile, resolveSafeUnderRoot, resolveControlledMediaPath,
+  resolveSafeExportTarget, writeSafeExportFiles,
   PROJECT_FILE, LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, ensureDirs, readSaved, writeSaved,
 } = require("./paths");
 /** Uploads arrive here first (same volume as media/; a dot folder, so never served). At start only .part files older than
@@ -97,6 +98,7 @@ const Scenes = require("../scenes");          // montclip.scenes: integer-tick e
 const { createProxies, PROXY_H264 } = require("./proxy");
 const { createTranscripts } = require("./transcripts");
 const Delivery = require("../delivery");
+const NleExport = require("../nle-export");
 const ExportCleanup = require("./export-cleanup");
 const { createPreviewStore } = require("./preview-store");
 const ExportCheck = require("./export-check");
@@ -773,12 +775,20 @@ async function blankCheck(sess, file, loud, soundless = false) {
     sess.quiet = r.quiet;   // pieces silent in their files too: a warning in the report (ExportCheck.withQuiet)
     sess.unchecked = r.unchecked;   // pieces whose file took too long to read: the file is kept, with a warning
     sess.uncheckedPicture = !!r.uncheckedPicture;   // part of the picture could not be read (#463): not a pass, file kept
+    sess.unreadTimes = r.unreadTimes || [];
+    sess.originalsMissing = !!r.originalsMissing;
+    sess.checkIncomplete = false;
     /* #463 (Deja): ok:false means "not a pass", which is not the same as "the export is broken". An export whose check
        ran out of time still produced its file and gets a warning in the report; only a measured failure (black picture,
        lost sound, an unreadable piece) is an error here. Reading ok as the error switch turned 未检 into 静音. */
     const failed = r.picture || r.sound || (r.lost && r.lost.length > 0);
     return failed ? { code: ExportCheck.failCode(r), params: ExportCheck.failParams(r), error: ExportCheck.failText(r), check: r } : null;
-  } catch { return null; }   // a check that cannot run never fails an export
+  } catch {
+    /* #463 (Deja / JJ 7510877360): a check that crashes or cannot run must never look like a clean pass.
+       Keep the exported file and attach EXPORT_CHECK_INCOMPLETE (ok: false) to the report. */
+    sess.checkIncomplete = true;
+    return { ok: false, code: "EXPORT_CHECK_INCOMPLETE", incomplete: true };
+  }
 }
 /** Spawn one ffmpeg per output of a delivery session. */
 function startDeliveryEncoders(sess) {
@@ -2149,6 +2159,57 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, 422, { error: X.maskUserPath(e.message), code: e.code || "SIGNALS_FAILED" }); }   // no local paths in the answer (QQ, #52)
     return;
   }
+  /* API: headless highlight candidates (#461) — shares root highlight-candidates.js with showHighlightCandidates() in app/app.js. */
+  if (p === "/api/highlight-candidates" && (req.method === "GET" || req.method === "POST")) {
+    // bound here, before the first await (a POST body may take a while to arrive): the project open when the request
+    // came in, and its revision; the service checks both when it reads the project and when it answers (#469, QQ 2nd review)
+    const openId = () => projects.peekActive() || "default";
+    const boundId = openId();
+    let boundRevision = null;
+    try {
+      const text = fs.readFileSync(PROJECT_FILE, "utf8");
+      const d = JSON.parse(text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text);   // a leading byte-order mark is not JSON
+      if (d && typeof d === "object" && !Array.isArray(d)) { const r = d.revision || 0; boundRevision = Number.isSafeInteger(r) && r >= 0 ? r : null; }
+    } catch { boundRevision = null; }   // unreadable: the service reports it as before
+    let rawArgs = {};
+    if (req.method === "GET") {
+      for (const [k, v] of url.searchParams.entries()) {
+        if (k === "max") rawArgs.max = /^-?\d+$/.test(v) ? Number(v) : v;
+        else if (k === "computeSignals") rawArgs.computeSignals = v === "true" ? true : (v === "false" ? false : v);
+        else rawArgs[k] = v;
+      }
+    } else {
+      const rawText = (await readBody(req)).toString("utf8").trim();
+      if (rawText) {
+        try { rawArgs = JSON.parse(rawText); }
+        catch {
+          sendJSON(res, 400, { ok: false, code: "INVALID_CANDIDATE_ARGS", error: "Request body is not valid JSON" });
+          return;
+        }
+      }
+    }
+    try {
+      // the project is the one open when the request arrived, as the server knows it — never what the caller says;
+      // the service checks it is still open, at the same revision, before the result goes out (#469 review)
+      const result = await require("./highlight-candidates-service").findHighlightCandidates(rawArgs, {
+        projectFile: PROJECT_FILE,
+        resolveSrc,
+        signals,
+        context: { projectId: boundId, revision: boundRevision, fileFor: (id) => (openId() === id ? PROJECT_FILE : null) },
+      });
+      sendJSON(res, 200, result);
+    } catch (e) {
+      const status = Number.isInteger(e && e.status) ? e.status : 400;
+      const code = (e && e.code) || "HIGHLIGHT_CANDIDATES_FAILED";
+      sendJSON(res, status, {
+        ok: false,
+        code,
+        error: X.maskUserPath(String((e && e.message) || "Failed to compute highlight candidates")),
+        ...(Array.isArray(e && e.skipped) ? { skipped: e.skipped } : {}),
+      });
+    }
+    return;
+  }
   /* API: the songs in a file (P2 「找出每首歌」; song-scan.js reads, songs.js finds).
        POST /api/songs {src, again?} → 202 {src, state, done, total} — starts the scan, or carries on from the first segment
                                        not read yet; again:true forgets what was read
@@ -3314,6 +3375,76 @@ async function handleRequest(req, res) {
     } catch (e) { sendJSON(res, 400, { error: String(e.message || e) }); }
     return;
   }
+  if (p === "/api/export/interchange" && req.method === "POST") {
+    let body;
+    try {
+      body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    } catch {
+      sendJSON(res, 400, { ok: false, code: "INVALID_JSON", error: "Request body must be valid JSON" });
+      return;
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJSON(res, 400, { ok: false, code: "INVALID_JSON", error: "Request body must be a JSON object" });
+      return;
+    }
+    const allowedFields = new Set(["format", "filename", "sequenceId", "range", "keepRanges", "dropFrame", "reelMode", "overwrite"]);
+    for (const key of Object.keys(body)) {
+      if (!allowedFields.has(key)) {
+        sendJSON(res, 400, { ok: false, code: "UNKNOWN_FIELD", error: `Unknown field "${key}"` });
+        return;
+      }
+    }
+    try {
+      // Pre-check exports/ realpath containment and explicit filename before touching project/timebase
+      const probeName = body.filename !== undefined && body.filename !== null && body.filename !== ""
+        ? body.filename
+        : "__interchange_probe__.tmp";
+      const pre = resolveSafeExportTarget(EXPORTS_DIR, probeName, { dataDir: DATA_DIR, overwrite: true });
+      if (!pre.ok) {
+        sendJSON(res, pre.status || 403, { ok: false, code: pre.code || "EXPORT_PATH_OUTSIDE_ROOT", error: X.maskUserPath(pre.message) });
+        return;
+      }
+      const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(/^\uFEFF/, ""));
+      const rendered = NleExport.serializeInterchange(doc, {
+        format: body.format,
+        filename: body.filename,
+        sequenceId: body.sequenceId,
+        range: body.range,
+        keepRanges: body.keepRanges,
+        dropFrame: body.dropFrame,
+        reelMode: body.reelMode,
+      });
+      const receipts = writeSafeExportFiles(EXPORTS_DIR, rendered.files, {
+        dataDir: DATA_DIR,
+        overwrite: body.overwrite === true,
+      });
+      for (const r of receipts) exportedThisRun.add(r.filename);
+      sendJSON(res, 200, {
+        ok: true,
+        format: rendered.format,
+        sequenceId: rendered.sequenceId,
+        sequenceName: rendered.sequenceName,
+        revision: rendered.revision,
+        fps: rendered.fps,
+        durationTicks: rendered.durationTicks,
+        durationRational: rendered.durationRational,
+        segmentCount: rendered.segmentCount,
+        primarySegmentCount: rendered.primarySegmentCount,
+        captionCount: rendered.captionCount,
+        files: receipts,
+      });
+    } catch (e) {
+      const status = Number.isInteger(e && e.status) ? e.status : 400;
+      const code = (e && e.code) || "EXPORT_INTERCHANGE_FAILED";
+      sendJSON(res, status, {
+        ok: false,
+        code,
+        error: X.maskUserPath(String((e && e.message) || "Interchange export failed")),
+        ...(e && e.recovery ? { recovery: e.recovery } : {}),
+      });
+    }
+    return;
+  }
   // the desktop close prompt (desktop/export-close.js) asks this: is an export session open (begun, not ended)?
   if (p === "/api/export/active" && req.method === "GET") { sendJSON(res, 200, { active: exportSessions.size }); return; }
   /* The close prompt's 删掉它们并关闭: deletes exported copies that were not saved. Only a bare file name that this server
@@ -3519,11 +3650,13 @@ async function handleRequest(req, res) {
             return { file, ok: false, error: blank.error, code: blank.code, params: blank.params };
           }
           if (sess.preview) registerPreviewFile(o.outPath, savedPart);   // #325: ours from now on; keep the newest 20
-          if (blank) return { file, ok: false, src: exportSrc(sess, file), error: blank.error, code: blank.code, ...(report ? { report } : {}) };
+          const blankFailed = blank && !blank.incomplete;
+          if (blankFailed) return { file, ok: false, src: exportSrc(sess, file), error: blank.error, code: blank.code, ...(blank.params ? { params: blank.params } : {}), ...(report ? { report } : {}) };
+          const checkExtra = { unreadTimes: sess.unreadTimes, originalsMissing: sess.originalsMissing, checkIncomplete: sess.checkIncomplete };
           /* `ok` here has always meant "the file was written", never "the self-check passed" (#463, Deja).
              The verdict is `report.ok`. `ok` stays for the callers that already read it; `exported` names the
              same thing without the ambiguity. Do not reuse `ok` for a verdict. */
-          return { file, ok: true, exported: true, note: "ok means the file was written; the check's verdict is report.ok", src: exportSrc(sess, file), ...(report ? { report: ExportCheck.withQuiet(report, sess.quiet, sess.unchecked, sess.uncheckedPicture)  /* #463: the no-audio profile (codec "none") returned the report untouched, so an unchecked picture looked passed */ } : {}),
+          return { file, ok: true, exported: true, note: "ok means the file was written; the check's verdict is report.ok", src: exportSrc(sess, file), ...(report ? { report: ExportCheck.withQuiet(report, sess.quiet, sess.unchecked, sess.uncheckedPicture, checkExtra)  /* #463: the no-audio profile (codec "none") returned the report untouched, so an unchecked picture looked passed */ } : {}),
             ...(o.loudnorm ? { mixLoudness: o.loudnorm.input_i } : {}) };
         }));
         cleanupExport(id);
@@ -3544,9 +3677,10 @@ async function handleRequest(req, res) {
       cleanupExport(id);
       if (blank && blank.code === "EXPORT_AUDIO_FAILED") { try { fs.unlinkSync(out); } catch { } exportedThisRun.delete(path.basename(out)); freshExports.delete(path.basename(out)); }
       else if (sess.preview) registerPreviewFile(out, savedPart);   // #325: ours from now on; keep the newest 20
-      if (blank) throw Object.assign(new Error(`${path.basename(out)}: ${blank.error}`), { code: blank.code, params: blank.params });
+      const blankFailed = blank && !blank.incomplete;
+      if (blankFailed) throw Object.assign(new Error(`${path.basename(out)}: ${blank.error}`), { code: blank.code, params: blank.params });
       // a profile export has no delivery report: its warnings (a silent piece, one not checked in time) come on their own
-      const warned = ExportCheck.warningReport(sess.quiet, sess.unchecked, sess.uncheckedPicture);
+      const warned = ExportCheck.warningReport(sess.quiet, sess.unchecked, sess.uncheckedPicture, { unreadTimes: sess.unreadTimes, originalsMissing: sess.originalsMissing, checkIncomplete: sess.checkIncomplete });
       /* Same two names as the delivery report above (#463, Deja): `ok` here means "the file was written", the
          verdict is `report.ok`. Without this, one path says "not a pass" and the other says a bare `ok: true`. */
       sendJSON(res, 200, { ok: true, exported: true, note: "ok means the file was written; the check's verdict is report.ok", src: exportSrc(sess, path.basename(out)), ...(warned ? { report: warned } : {}) });

@@ -147,11 +147,12 @@ test("the self-check: black or silent only counts when the footage at those mome
   a.equal(fine.ok, true, "a file with its picture and sound passes");
   // A black source exported black is what was asked for. A missing source used to be "not a reason to fail", which in
   // practice also meant "not a reason to doubt" - one missing original was enough to turn a black export into a pass.
-  // Deja/QQ on #463: a spot whose original cannot be found is 未检, so the "found no black or silent spots" sentence
-  // cannot be shown. It is still not a failure, and the file is kept.
+  // Deja/QQ/JJ on #463 (#394 7510877360): a spot whose original cannot be found is item 5 (originalsMissing), not
+  // uncheckedPicture, so the "found no black or silent spots" sentence cannot be shown. It is still not a failure, and
+  // the file is kept.
   const dark = await ExportCheck.check({ ffmpeg: ffmpeg(), file: black, resolve: (s) => (s === "/media/black.mp4" ? black : null),
     plan: ExportCheck.cleanPlan({ video: [{ t: 1, src: "/media/black.mp4", at: 1 }, { t: 2, src: "/media/gone.mp4", at: 2 }], audio: [{ src: "/media/black.mp4", at: 0, dur: 5 }] }), silent: true });
-  a.deepEqual([dark.ok, dark.picture, dark.uncheckedPicture], [false, false, true], JSON.stringify(dark));
+  a.deepEqual([dark.ok, dark.picture, dark.originalsMissing, dark.uncheckedPicture], [false, false, true, false], JSON.stringify(dark));
   a.deepEqual(ExportCheck.cleanPlan({ video: [{ t: -1, src: "/m", at: 1 }, { t: 1, src: 3, at: 1 }, null], audio: [{ src: "/m", at: 0, dur: 0 }] }), { video: [], audio: [], silent: [] });
 });
 
@@ -201,15 +202,15 @@ test("the editor reads every player and the export's decoder on media time, and 
   a.equal(playerStart({ src: "/media/a.mp4" }, "/media/a.mp4"), 0);
 });
 
-/* JJ's final words (2026-11-04, #161), word for word, and what the streamer sees with them: the 〔复制问题信息〕 they ask
+/* JJ's final words (#394 7526907831 fallbacks when timestamps are absent), word for word, and what the streamer sees with them: the 〔复制问题信息〕 they ask
    for (#129's button and its redaction), never 「完成」 or a way to open the file. */
 const BLANK = {
-  "export-blank-picture": ["The export went wrong: the video is black from start to finish, but the clips on the timeline have picture. Don't use this file. Your originals are unchanged. Export again, and if it's still black, click “Copy problem details” and send it to us.",
-    "导出出了问题：成片从头到尾都是黑屏，但时间线上的素材是有画面的。这个文件先别用，原片没有改动。请再导出一次；还是黑屏的话，点〔复制问题信息〕发给我们。"],
+  "export-blank-picture": ["The export went wrong: every spot we checked in the video is black, but the clips on the timeline have picture. Don't use this file. Your originals are unchanged. Export again, and if it's still black, click “Copy problem details” and send it to us.",
+    "导出出了问题：成片里查过的几个位置全是黑屏，但时间线上的素材是有画面的。这个文件先别用，原片没有改动。请再导出一次；还是黑屏的话，点〔复制问题信息〕发给我们。"],
   "export-blank-sound": ["The export went wrong: the video has no sound from start to finish, but the clips on the timeline have sound. Don't use this file. Your originals are unchanged. Export again, and if there's still no sound, click “Copy problem details” and send it to us.",
     "导出出了问题：成片从头到尾都没有声音，但时间线上的素材是有声音的。这个文件先别用，原片没有改动。请再导出一次；还是没声音的话，点〔复制问题信息〕发给我们。"],
-  "export-blank-both": ["The export went wrong: the video is black and silent from start to finish, but the clips on the timeline have picture and sound. Don't use this file. Your originals are unchanged. Export again, and if it happens again, click “Copy problem details” and send it to us.",
-    "导出出了问题：成片从头到尾都是黑屏、也没有声音，但时间线上的素材有画面也有声音。这个文件先别用，原片没有改动。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。"],
+  "export-blank-both": ["The export went wrong: every spot we checked in the video is black, and the video has no sound from start to finish. But the clips on the timeline have picture and sound. Don't use this file. Your originals are unchanged. Export again, and if it happens again, click “Copy problem details” and send it to us.",
+    "导出出了问题：成片里查过的几个位置全是黑屏，成片从头到尾也没有声音；但时间线上的素材有画面也有声音。这个文件先别用，原片没有改动。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。"],
 };
 const CODES = { "export-blank-picture": "EXPORT_BLANK_PICTURE", "export-blank-sound": "EXPORT_BLANK_SOUND", "export-blank-both": "EXPORT_BLANK_BOTH" };
 

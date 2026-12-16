@@ -56,6 +56,10 @@ Every Claude Code session then has these tools:
   on that canvas whose shots follow the subject. See "Sequences" below.
 - `montclip_highlights` — the best moments of long footage cut into a short edit, in a new
   sequence. See "Sequences" below.
+- `montclip_highlight_candidates` — ranked highlight candidate ranges on the open (or named)
+  sequence or one recording without an editor window, sharing `highlight-candidates.js` with the
+  Transcript tab's Highlight candidates dialog (read-only; leaves `montclip_highlights` untouched).
+  See "Captions" below.
 - `montclip_audio_track` — a recording with several audio tracks (OBS: microphone, game,
   music…): list them, cut a few seconds of each to listen to, pick the streamer's voice.
   See "Media management" below.
@@ -72,6 +76,11 @@ Every Claude Code session then has these tools:
   karaoke, highlight, word pop); export or import SRT / WebVTT. See "Captions" below.
 - `montclip_export` — render the timeline to a file in `exports/` with the editor's own
   Fast export (open tab, or headless Chrome / Edge). See "Export" below.
+- `montclip_export_interchange` — export the timeline as public standard NLE interchange
+  files under `exports/` (`.otio`, `.fcpxml` 1.10, CMX 3600 `.edl`, or cut-aligned `.srt` +
+  `.time-map.json`), with exact `120,000 ticks/s` integer/rational time conversion, full
+  escaping, relative media paths and `fs.realpath` containment (never silently overwriting
+  existing files). See "Export" below.
 - `montclip_scopes` — measure the graded picture at a moment (levels, clipping, colour
   cast), as the editor's scopes see it; also what a grade layer or a clip's masks
   select. See "Color" and "Masks" below.
@@ -2672,6 +2681,8 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   another project is open (see "Projects"). Writes are atomic (tmp file +
   rename), so a crashed write never corrupts the file.
 - `GET  /api/media`   — list files in ./media (name, src, size)
+- `POST /api/export/interchange` — body `{format:"otio"|"fcpxml"|"edl"|"srt"|"all", filename?, sequenceId?, range?:"entire"|"in-out", keepRanges?:[{from,to}], dropFrame?, overwrite?}` writes standard timeline interchange files into `./exports/` and returns `{ok:true, format, sequenceId, revision, fps, durationTicks, durationRational, files:[{role, filename, src:"/exports/…", bytes}]}` (relative paths only; never host paths). Rejects traversal, drive letters, UNC paths, symlinks and Windows directory junctions with **403** `EXPORT_PATH_OUTSIDE_ROOT`, and refuses existing files with **409** `EXPORT_EXISTS` unless `overwrite:true`.
+- `GET  /api/highlight-candidates` · `POST /api/highlight-candidates` — query/body `{sequenceId?, mediaId?, language?:"zh-CN"|"en", computeSignals?:boolean, max?:1..1000}` runs the shared `highlight-candidates.js` engine without an editor window and returns `{ok:true, projectId, scope:"sequence"|"media", sequenceId, mediaId, revision, duration, count, emptyReason, skipped:[{mediaId, reason}], candidates:[{rank, from, to, duration, when, score, reasons, reasonLabels:[{text, title}], sentenceIds, text, loudestWindow}]}`. Fails explicitly (never returning an empty candidate list) with **404** `PROJECT_NOT_FOUND` / `SEQUENCE_NOT_FOUND` / `MEDIA_NOT_FOUND`, **400** `INVALID_CANDIDATE_ARGS`, or **422** `SIGNALS_NOT_GENERATED` / `SIGNALS_MISSING` when the target or local signals are missing. `projectId` is the project the server bound the request to when it arrived (never taken from the caller); if that project is no longer open at the same revision when the result is ready (another project opened, A→B or A→B→A, or an edit), the answer is **409** `CONTEXT_STALE` (上下文已失效) and no candidates. On a timeline, a sound source whose media entry, `src` or file is gone is left out, as in the Transcript tab, and listed in `skipped` (`MEDIA_ENTRY_MISSING` · `MEDIA_SOURCE_MISSING` · `MEDIA_FILE_MISSING`; ids only, no paths); when every source is gone and there are no caption sentences: **422** `NO_ANALYZABLE_MEDIA` (无可分析素材) with `skipped`. A `mediaId` named on its own whose file is gone still fails with `SIGNALS_MISSING`.
 - `GET  /api/media-info?src=/media/x.mp4` → `{src, info}` · `POST /api/media-info {srcs:[…], stat?}` →
   `{info:{src: info}}` (up to 2000; `stat:true` answers only `{size, mtimeMs}`, no ffprobe —
   how the editor checks for offline files) — a file's metadata from ffprobe: `size`, `fps`, `codec`,
@@ -3216,6 +3227,18 @@ agent last wrote, so an export right after a patch includes that patch.
   refusal names the busy job and the call that cancels it; a hidden or disconnected tab that stops answering
   frees the queue after 20 s (see "REST API").
 
+### Timeline interchange export
+
+Export the open or named sequence as public standard NLE interchange files inside `./exports/` from the Export dialog (**Export timeline interchange files**), `POST /api/export/interchange`, or `montclip_export_interchange`:
+
+- `format:"otio"` — OpenTimelineIO JSON (`Timeline.1` → `Stack.1` → `Track.1` → `Clip.1` / `Gap.1` + `ExternalReference.1` / `GeneratorReference.1`), with exact integer `RationalTime.1` at `120,000 ticks/s` and relative media paths (`media/…`).
+- `format:"fcpxml"` — well-formed FCPXML `1.10` (`<resources>`, `<library><event><project><sequence><spine>`) with exact reduced rational times (e.g. `1001/30000s`) and complete XML 1.0 entity/control-character escaping (`&`, `<`, `>`, `"`, `'`).
+- `format:"edl"` — CMX 3600 EDL (`TITLE:`, `FCM: NON-DROP FRAME` by default — pass `dropFrame:true` on `29.97` / `59.94` sequences for broadcast SMPTE 12M `DROP FRAME` `;` timecode — event rows with controlled 8-character reel IDs, `V` / `A` / `AA` track codes, `C` cut timecodes derived from one rounded frame length with a 1-frame minimum so source and record spans always match, and single-line `* FROM CLIP NAME:` / `* SOURCE FILE:` comments stripped of `\r`, `\n` and control characters and capped at 200 characters with `"..."`).
+- `format:"srt"` — cut-aligned truncated `.srt` subtitles plus deterministic `.time-map.json` (`schema:"montclip.time-map"`, `version:1`, `ticksPerSecond:120000`) recording bidirectional post-edit timeline ↔ source `mediaId` + `[sourceInTicks, sourceOutTicks]` ranges. Captions in cut-out spans are dropped; captions crossing a cut point are split/truncated on the post-edit cut boundary.
+- `format:"all"` — pre-validates every target, stages all five files (`.otio`, `.fcpxml`, `.edl`, `.srt` + `.time-map.json`) in private `.tmp` files first, and publishes them sequentially without destructive rollback unlinks on public target paths (if a mid-publish conflict or I/O error occurs after some targets are published, already-published targets and any displaced `.bak-*` backups are preserved on disk and reported via `EXPORT_ROLLBACK_INCOMPLETE` with project-relative `exports/…` recovery paths).
+
+Target filenames must be pure single-segment names inside `./exports/`; path traversal (`..`), slashes, drive letters, UNC paths, symlinks and Windows directory junctions are rejected with **403** `EXPORT_PATH_OUTSIDE_ROOT` (`fs.realpath` re-checked before and after writing), and existing files return **409** `EXPORT_EXISTS` unless `overwrite:true` is explicitly passed.
+
 ### Delivery presets
 
 The Export dialog's **Preset** list. Each preset is a structured spec — no ffmpeg
@@ -3454,7 +3477,7 @@ SRT/WebVTT parsing preserves the full normalized cue body instead of truncating 
 
 ### Highlight candidate cards (P2, MontClip)
 
-The Transcript tab's **高光候选 / Highlight candidates** reads local signals only and runs no model. The signals are the timeline's sentences (caption clips), the loudness of each sounding clip's file (read once by the server through ffmpeg as a stream, 8 kHz mono, 0.5 s bins, cached in `analysis/signals/` per file version — `GET /api/signals/loudness?src=` — and mapped onto the timeline through start, in point, speed, volume and gain; without a server, the mix itself in 60 s pieces), and imported danmaku (`project.danmaku`, mapped onto the timeline through each clip that plays its recording, and kept by the editor as it is through load and save) when present. It shows up to 12 candidate ranges, best first, each with reasons that name the signal, the value, the baseline and the window. `highlight-candidates.js` holds the pure logic (`loudestWindow` picks the 6 s `[peak - 2s, peak + 4s]` preview window inside `[from, to)`). **听最响的 6 秒 / Play loudest 6s** (shown only when the card has local loudness samples) auditions that window and auto-stops without touching `project.json`, `IN / OUT` or undo; **Go to** moves the playhead; **Keep the ticked ones** keeps the full card ranges through the range engine as one undo step. With nothing to go on, it says why. Design and clean-room exception: `docs/decisions/2026-11-02-p2-highlight-cards.md`.
+The Transcript tab's **高光候选 / Highlight candidates**, `GET` / `POST /api/highlight-candidates`, and `montclip_highlight_candidates` read local signals only, run no model, and execute the single shared root module `highlight-candidates.js` (leaving `montclip_highlights` in `highlights.js` untouched). The signals are the timeline's sentences (caption clips on the sequence; `mediaId` scope reads the recording's loudness and danmaku directly), the loudness of each sounding clip's file (read once by the server through ffmpeg as a stream, 8 kHz mono, 0.5 s bins, cached in `analysis/signals/` per file version — `GET /api/signals/loudness?src=` — and mapped onto the timeline through start, in point, speed, volume and gain; without a server, the mix itself in 60 s pieces), and imported danmaku (`project.danmaku`, mapped onto the timeline through each clip that plays its recording, and kept by the editor as it is through load and save) when present. The UI shows up to 12 candidate ranges (headless accepts `max: 1..1000`, default 12), best first, each with `{rank, from, to, duration, when, score, reasons, reasonLabels, sentenceIds, text, loudestWindow}` (`loudestWindow` picks the 6 s `[peak - 2s, peak + 4s]` preview window inside `[from, to)`). Headless calls fail explicitly with `PROJECT_NOT_FOUND`, `SEQUENCE_NOT_FOUND`, `MEDIA_NOT_FOUND`, `SIGNALS_NOT_GENERATED`, `SIGNALS_MISSING`, `NO_ANALYZABLE_MEDIA`, or `INVALID_CANDIDATE_ARGS` when inputs or signals are absent rather than returning `0` candidates, and with `CONTEXT_STALE` when the project they were bound to was switched or changed before the result was ready; timeline sources that are gone are skipped and listed in `skipped`; `emptyReason: "nothing-stands-out"` is returned only when valid signals were read and nothing crossed the threshold. **听最响的 6 秒 / Play loudest 6s** (shown only when the card has local loudness samples) auditions that window and auto-stops without touching `project.json`, `IN / OUT` or undo; **Go to** moves the playhead; **Keep the ticked ones** keeps the full card ranges through the range engine as one undo step. With nothing to go on, the dialog says why. Design and clean-room exception: `docs/decisions/2026-11-02-p2-highlight-cards.md`.
 
 ### Danmaku (Bilibili recordings)
 

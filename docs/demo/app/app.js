@@ -5970,7 +5970,7 @@ function applySourceWindowToClip(c, win) {
     const movers = withoutLocked(withLinked(project.clips.filter((x) =>
       !groupIds.has(x.id) && tracks.has(x.track) && isEditTarget(x.track) && x.start >= oldEnd - eps
     )));
-    for (const x of movers) x.start = Math.max(0, +(x.start + delta).toFixed(4));
+    for (const x of movers) { EDIT.shiftMotionOrigin(x, delta); x.start = Math.max(0, +(x.start + delta).toFixed(4)); }
   }
   selectClip(c.id);
   state.time = +(c.start + newDur).toFixed(4);
@@ -6455,6 +6455,7 @@ function trimToPlayhead(side) {
   pushUndo();
   if (side === "in" && t > c.start && t < clipEnd(c) - MIN_DUR) {
     const d = t - c.start;
+    EDIT.markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
     c.start = t; c.in += d * clipSpeed(c); c.duration -= d;
   } else if (side === "out" && t > c.start + MIN_DUR && t < clipEnd(c)) {
     c.duration = t - c.start;
@@ -7642,6 +7643,7 @@ function startTrimToolGesture(e, c, mode) {
   const cloneTr = (tr) => (tr ? { ...tr } : tr);
   const base = new Map(project.clips.map((x) => [x.id, {
     start: x.start, in: x.in, duration: x.duration, keyframes: x.keyframes,
+    motionStart: x.props && x.props.motionSpec ? x.props.motionStart : undefined,   // every step starts from the originals (#467)
     transitionIn: cloneTr(x.transitionIn), transitionOut: cloneTr(x.transitionOut),
     masks: x.props && x.props.masks,   // head trims re-base mask keys: each step starts from the originals
     tracks: x.props && x.props.tracks,
@@ -7653,6 +7655,9 @@ function startTrimToolGesture(e, c, mode) {
       if (!b) continue;
       x.start = b.start; x.in = b.in; x.duration = b.duration; x.keyframes = b.keyframes;
       x.transitionIn = cloneTr(b.transitionIn); x.transitionOut = cloneTr(b.transitionOut);
+      if (x.props && x.props.motionSpec) {
+        if (b.motionStart != null) x.props.motionStart = b.motionStart; else delete x.props.motionStart;
+      }
       if (x.props) {
         if (b.masks) x.props.masks = b.masks; else delete x.props.masks;
         if (b.tracks) x.props.tracks = b.tracks; else delete x.props.tracks;
@@ -7875,7 +7880,17 @@ function startClipGesture(e, c, mode, collapseOnClick) {
       // one time-delta for the whole group, clamped so nothing crosses 0
       let d = ns - orig.start;
       d = Math.max(d, -Math.min(...group.map((x) => groupOrig.get(x.id).start)));
-      for (const x of group) x.start = groupOrig.get(x.id).start + d;
+      /* QQ on #452: a move carries the graphic's origin with the clip, so the same moment of the clip shows the same
+         moment of the graphic where it lands - computed here rather than through EDIT, because this handler is also
+         run outside the page (the drag tests) where EDIT does not exist. */
+      for (const x of group) {
+        const was = x.start, to = groupOrig.get(x.id).start + d;
+        if (x.props && x.props.motionSpec) {
+          const origin = x.props.motionStart != null ? x.props.motionStart : was;
+          x.props.motionStart = +(origin + (to - was)).toFixed(4);
+        }
+        x.start = to;
+      }
       // Dragged clip may change track; its AV-linked partner stays on its own lane
       const tk = trackAtEvent(ev);
       if (tk) {
@@ -7891,6 +7906,7 @@ function startClipGesture(e, c, mode, collapseOnClick) {
       const maxShiftLeft = MontClipEdit.hasSourceTime(c) ? orig.in / sp : 1e6;
       ns = clamp(ns, Math.max(0, orig.start - maxShiftLeft), orig.start + orig.duration - MIN_DUR);
       const d = ns - orig.start;
+      EDIT.markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
       c.start = ns;
       c.in = MontClipEdit.hasSourceTime(c) ? orig.in + d * sp : 0;
       c.duration = orig.duration - d;
@@ -9083,7 +9099,12 @@ function renderInspector(lite) {
         c.props.bgRemove = false; scheduleSave(); renderInspector();
       });
       if (k === "name") { c.name = String(v); state.dirtyTimeline = true; }
-      else if (k === "start") { c.start = Math.max(0, +v || 0); state.dirtyTimeline = true; inspPropGen++; }
+      else if (k === "start") {
+        /* #400/#467: typing a new start moves the clip without moving its material, so the graphic travels with it. */
+        const to = Math.max(0, +v || 0);
+        EDIT.shiftMotionOrigin(c, to - c.start);
+        c.start = to; state.dirtyTimeline = true; inspPropGen++;
+      }
       else if (k === "duration") { c.duration = Math.max(MIN_DUR, +v || MIN_DUR); state.dirtyTimeline = true; inspPropGen++; }
       else if (k === "transIn" || k === "transOut") {
         const key = k === "transIn" ? "transitionIn" : "transitionOut";
@@ -11876,36 +11897,43 @@ function removeDanmaku(m) {
    of its own sound mix (rendered here in 60 s pieces) and, when the project has any, danmaku. Nothing is
    sent anywhere and no model runs. Go to moves the playhead; Keep goes through the range engine as one undo step. */
 async function highlightSignals(isCurrent = () => true) {
-  const duration = projDur();
-  const sentences = project.clips.filter((c) => MontClipCaptions.isCaption(c) && !c.disabled && !(project.disabledTracks || []).includes(c.track))
-    .map((c) => ({ id: c.id, start: c.start, end: c.start + c.duration, text: (c.props && c.props.text) || "" }));
-  let loudness = null;
-  const audible = mediaClips().filter((c) => clipRenders(c) && (c.kind === "audio" || (c.kind === "video" && ((c.props && c.props.volume) ?? 1) > 0)));
+  const plan = MontClipHighlightCandidates.timelinePlan(project, {
+    Captions: MontClipCaptions,
+    Comp: CompLib,
+    inComp: compCtxId(),
+    disabledTracks: [...state.disabledTracks],
+    hiddenTracks: state.hiddenTracks ? [...state.hiddenTracks] : [],
+    trackIds: [...TRACK_IDS],
+  });
+  const perMedia = {};
   // the server reads each file's sound once, as a stream, and keeps it (a 2-hour recording decoded whole in the page
   // took 705 s and 3.1 GB, and failed); the page maps it onto the timeline. Effects, faders and volume keyframes are
   // not applied here: this is a guide to where the timeline is louder, not the export mix.
-  if (duration > 0 && audible.length && state.connected) {
-    const perMedia = {};
+  if (plan.duration > 0 && plan.audible.length && state.connected) {
     try {
-      for (const id of new Set(audible.map((c) => c.mediaId))) {
+      for (const id of plan.audibleMediaIds) {
         if (!isCurrent()) return null;
         const m = getMedia(id); if (!m || !m.src) continue;
         const r = await fetch("/api/signals/loudness?src=" + encodeURIComponent(m.src));
         if (r.ok) perMedia[id] = await r.json();
       }
-      const clips = audible.filter((c) => perMedia[c.mediaId]).map((c) => ({ mediaId: c.mediaId, start: c.start, in: c.in || 0, duration: c.duration,
-        speed: (c.props && c.props.speed) || 1, volume: (c.props && c.props.volume) ?? 1, gain: (c.props && c.props.gain) || 0 }));
-      if (clips.length) loudness = MontClipHighlightCandidates.mapLoudness(clips, perMedia, { duration, step: 0.5 });
-    } catch { loudness = null; }
+    } catch { for (const k of Object.keys(perMedia)) delete perMedia[k]; }
   }
+  const sig = MontClipHighlightCandidates.buildSignals(project, perMedia, {
+    Captions: MontClipCaptions,
+    Danmaku: MontClipDanmaku,
+    Comp: CompLib,
+    inComp: compCtxId(),
+    plan,
+  });
   // without the server (the web demo), or when it could not read the files: the mix itself, in 60 s pieces.
   // No beat analysis for highlights any more (JJ, #52); beats.js only folds the channels here.
-  const mixNeeded = duration > 0 && audible.length && !loudness;
+  const mixNeeded = plan.duration > 0 && plan.audible.length && !sig.loudness;
   if (mixNeeded) {
     const step = 0.5, values = [];
-    for (let t0 = 0; t0 < duration; t0 += 60) {
+    for (let t0 = 0; t0 < plan.duration; t0 += 60) {
       if (!isCurrent()) return null;
-      const t1 = Math.min(duration, t0 + 60), buf = await renderAudioMix(t0, t1, { raw: true });
+      const t1 = Math.min(plan.duration, t0 + 60), buf = await renderAudioMix(t0, t1, { raw: true });
       const bins = Math.ceil((t1 - t0) / step - 1e-9);
       if (!buf) { for (let i = 0; i < bins; i++) values.push(-90); continue; }
       const chs = []; for (let ch = 0; ch < buf.numberOfChannels; ch++) chs.push(buf.getChannelData(ch));
@@ -11916,21 +11944,14 @@ async function highlightSignals(isCurrent = () => true) {
         values.push(n ? Math.max(-90, 10 * Math.log10(acc / n + 1e-12)) : -90);
       }
     }
-    loudness = { step, values };
+    sig.loudness = { step, values };
   }
-  // imported danmaku are in their recording's seconds: onto the timeline through each clip that plays it (or timeline-second entries [{t}])
-  const danmaku = Array.isArray(project.danmaku) && project.danmaku.some((e) => e && Array.isArray(e.items))
-    ? MontClipDanmaku.toTimeline(project.danmaku, mediaClips().filter((c) => (c.kind === "video" || c.kind === "audio") && clipRenders(c)))
-    : (Array.isArray(project.danmaku) ? project.danmaku : []);
-  return { duration, sentences, loudness, danmaku };
+  return sig;
 }
 /** A reason on a card: {text, title} — the words, and the numbers behind them for the tooltip. Loudness with only
  *  its peak above the usual level (value 0) has its own sentence. */
 function highlightReasonText(r) {
-  const v = { db: r.value, peak: r.peak, ratio: r.value, count: r.count };
-  const key = r.signal === "loudness" && !(r.value > 0) ? "own.hl-r-loudness-peak" : "own.hl-r-" + r.signal;
-  const detail = uiText(key + "-detail", v), when = MontClipHighlightCandidates.clock(r.window[0]) + "–" + MontClipHighlightCandidates.clock(r.window[1]);
-  return { text: uiText(key, v), title: detail ? detail + " · " + when : when };
+  return MontClipHighlightCandidates.reasonView(r, uiText);
 }
 /** Keep the given timeline ranges (in this order) with the range engine, as one undo step. */
 function keepHighlightRanges(ranges) {
@@ -16788,7 +16809,26 @@ els.preview.addEventListener("pointercancel", endCanvasDrag);
 function drawClip(c, W, H, t, asMatte = false) {
   if (c.kind === "null") return;   // a null only carries a transform for its children
   if (+c.props.motionBlur > 0 && c.kind !== "adjust" && drawMotionBlurred(c, W, H, t, asMatte)) return;
-  drawClipCut(c, W, H, t, asMatte, false);
+  const wasMatte = runtime.paintingMatte;
+  runtime.paintingMatte = asMatte;            // a matte track only cuts: the graphic must not enter it
+  try { drawClipCut(c, W, H, t, asMatte, false); } finally { runtime.paintingMatte = wasMatte; }
+}
+/* A clip may carry a declarative motion graphic in `props.motionSpec` (#400): data, never code, drawn over the
+   clip's own picture on this same canvas. Because it hangs off drawClip, preview and export both get it through
+   drawFrame and there is no second render path. The only time conversion in the app lives here: scenes.js toTicks
+   (#395), once, never accumulated. This file keeps no tick constant of its own. */
+function drawMotionSpec(c, W, H, t) {
+  const spec = c.props && c.props.motionSpec;
+  if (!spec || runtime.paintingMatte) return;   // a graphic drawn into a matte would change what it cuts
+  const M = self.MotionSchema, S = self.MontClipScenes;
+  if (!M || !S) return;                     // the scripts are not loaded: nothing to draw, nothing to guess
+  const r = M.drawLayer(ctx2d, spec, { nowTicks: S.toTicks(t), clipStartTicks: S.toTicks(EDIT.motionOrigin(c)), W, H });
+  runtime.motionRefusals = runtime.motionRefusals || new Map();
+  if (r.drew) { runtime.motionRefusals.delete(c.id); return; }
+  if (!r.reason || runtime.motionRefusals.get(c.id) === r.reason) return;
+  // a refused layer must not vanish silently: say it once per distinct reason, not on every frame
+  runtime.motionRefusals.set(c.id, r.reason);
+  console.warn("[motion] " + (c.id || "clip") + ": " + r.reason);
 }
 /** The clip cut by its masks / matte. raw: no opacity or blend (a motion-blur sample). */
 function drawClipCut(c, W, H, t, asMatte, raw) {
@@ -16822,7 +16862,10 @@ function drawMotionBlurred(c, W, H, t, asMatte) {
       smp.setTransform(1, 0, 0, 1, 0, 0); smp.globalAlpha = 1; smp.globalCompositeOperation = "source-over"; smp.filter = "none";
       smp.clearRect(0, 0, W, H);
       ctx2d = smp;
-      try { drawClipCut(c, W, H, ts, asMatte, true); } finally { ctx2d = main; }
+      // the graphic is part of the picture, so it is sampled (and blurred) with it, not drawn once at the end
+      const wasMatte = runtime.paintingMatte;
+      runtime.paintingMatte = asMatte;
+      try { drawClipCut(c, W, H, ts, asMatte, true); } finally { runtime.paintingMatte = wasMatte; ctx2d = main; }
       // running average, exact in transparent areas too: acc = acc·(1−a) + sample·a with a = 1/(i+1).
       // (Adding every sample at 1/n instead rounds each 8-bit contribution and bands the result.)
       const a = 1 / (i + 1);
@@ -16932,6 +16975,7 @@ function drawClipPicture(c, W, H, t, layered) {
     ctx2d.filter = buildFilter(p);
     Motion.draw(ctx2d, shapeItemsAt(c, t), [+p.trimStart || 0, p.trimEnd == null ? 100 : +p.trimEnd, +p.trimOffset || 0]);
     ctx2d.filter = "none";
+    drawMotionSpec(c, W, H, t);
     ctx2d.restore();
     return { p, geom };
   }
@@ -16939,6 +16983,7 @@ function drawClipPicture(c, W, H, t, layered) {
     const b = layerBox(c, p, W, H, t);   // a path's box is usually off the origin (ox / oy)
     geom = noteMaskGeom(c, ctx2d.getTransform(), (b.ox || 0) - b.hw, (b.oy || 0) - b.hh, b.hw * 2, b.hh * 2);
     drawText(c, p, t - c.start);
+    drawMotionSpec(c, W, H, t);
     ctx2d.restore();
     return { p, geom };
   }
@@ -17011,6 +17056,7 @@ function drawClipPicture(c, W, H, t, layered) {
     }
     if (p.grain > 0) drawGrain(p.grain, -dw / 2, -dh / 2, dw, dh, t);
   }
+  drawMotionSpec(c, W, H, t);   // inside the clip's own transform, opacity and blend: the graphic is part of its picture
   ctx2d.restore();
   return { p, geom };
 }
@@ -20821,6 +20867,7 @@ async function openExportSetup() {
   }
   fillExportRangeSelect();
   syncExportRangeUi();
+  if ($("nleExportStatus")) { $("nleExportStatus").textContent = ""; $("nleExportStatus").classList.add("hidden"); }
   syncExportProfileVisibility();
   Promise.all([fetchEncodeProfiles(), fetchDeliveryInfo()]).then(() => {
     populateExportProfileSelect();
@@ -21748,15 +21795,35 @@ function exportCheckPlan(t0, t1) {
     // the source's own track: the check must read the stream the export mixed, or a lost sound looks like a silent file (#425)
     /* noAudio: a probed file with no audio stream at all (a silent screen recording). The export cannot have sound there
        and that is correct, so the check is told (#463 review) instead of failing the export as a lost sound. */
-    audio.push({ src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))),
+    audio.push({ t: round(a), src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))),
       audioTrack: pickedTrack(m), ...(m.audioChannels === 0 ? { noAudio: true } : {}) });
   }
   return { video, audio };
 }
+/** Up to 5 timestamps in the interface language (JJ #394 7510396513): 「、」 / ", ", overflow 「…等」 / ", and more". */
+function exportTimesWords(list) {
+  const en = mcView.get().language === "en";
+  const sep = en ? ", " : "、";
+  return list.slice(0, 5).map((t) => MontClipAutoSlices.hms(t)).join(sep) + (list.length > 5 ? (en ? ", and more" : "…等") : "");
+}
+/** Blank-check failure params ({count, times: number[], time: number}) → formatted strings for ui-preferences.js. */
+function exportBlankWords(p) {
+  const out = {};
+  if (p.count != null && p.count !== "" && p.times != null) {
+    if (Array.isArray(p.times) && p.times.length) { out.count = String(p.count); out.times = exportTimesWords(p.times); }
+    else if (typeof p.times === "string" && p.times) { out.count = String(p.count); out.times = p.times; }
+  }
+  if (typeof p.time === "number" && Number.isFinite(p.time) && p.time >= 0) out.time = MontClipAutoSlices.hms(p.time);
+  else if (typeof p.time === "string" && p.time) out.time = p.time;
+  return out;
+}
 /** An /api/export/end that failed, as an Error with the server's reason code (sayError says it in the interface language). */
 function exportEndError(end, fallback) {
-  // the self-check's lost pieces ({clips: [{n, t}]}) become the words of JJ's sentence (exportClipWords)
-  const params = end.params && Array.isArray(end.params.clips) ? exportClipWords(end.params.clips) : end.params;
+  // the self-check's lost pieces ({clips: [{n, t}]}) become the words of JJ's sentence (exportClipWords);
+  // blank picture / sound params ({count, times, time}) become formatted times in the interface language (#394 / #463)
+  let params = end.params;
+  if (params && Array.isArray(params.clips)) params = exportClipWords(params.clips);
+  else if (params && (Array.isArray(params.times) || typeof params.time === "number")) params = exportBlankWords(params);
   return Object.assign(new Error(end.error || fallback), end.code ? { code: end.code } : {}, params ? { params } : {});
 }
 /* The export mix asks the server for only the part of each file it plays (/api/audio-window), on the container's clock.
@@ -21809,6 +21876,11 @@ function exportCheckText(c) {
     const p = exportClipWords([{ n: c.n ?? null, t: +c.t || 0 }]);
     return uiText(p.n != null ? "own.export-clip-unchecked" : "own.export-clip-unchecked-track", p);
   }
+  if (c.code === "EXPORT_PICTURE_UNCHECKED") {
+    return Array.isArray(c.times) && c.times.length ? uiText("own.export-picture-unchecked", { times: exportTimesWords(c.times) }) : uiText("own.export-picture-unchecked-status");
+  }
+  if (c.code === "EXPORT_ORIGINALS_MISSING") return uiText("own.export-originals-missing");
+  if (c.code === "EXPORT_CHECK_INCOMPLETE") return uiText("own.export-check-incomplete");
   return c.text;
 }
 function exportReportLine(r) {
@@ -22579,8 +22651,11 @@ function finishBgExport(j, res) {
   }
   const o = res && Array.isArray(res.outputs) ? res.outputs[0] : null;
   if (!o || !o.ok || !o.src) {
+    const rawParams = o && o.code ? o.params : res ? res.params : undefined;
+    const fmtParams = rawParams && Array.isArray(rawParams.clips) ? exportClipWords(rawParams.clips)
+      : rawParams && (Array.isArray(rawParams.times) || typeof rawParams.time === "number") ? exportBlankWords(rawParams) : rawParams;
     Object.assign(q, { status: "failed", error: (o && o.error) || (res && res.error) || "export failed",
-      ...(o && o.code ? { code: o.code } : res ? { code: res.code, params: res.params, featurePack: res.featurePack } : {}) });
+      ...(o && o.code ? { code: o.code, ...(fmtParams ? { params: fmtParams } : {}) } : res ? { code: res.code, params: fmtParams, featurePack: res.featurePack } : {}) });
     renderQueue();
     if (q.code === "PROFILE_FILTER_MAPPING_UNSUPPORTED") toast(uiText("own.export-profile-unsupported"));
     else sayExportFailure(Object.assign(new Error(q.error), { code: q.code, params: q.params, featurePack: q.featurePack }));
@@ -23416,6 +23491,57 @@ $("btnDelete").addEventListener("click", () => {
 $("btnRippleDelete").addEventListener("click", () => {
   if (!clearFocusedTransition()) rippleDeleteSelected();
 });
+async function exportTimelineInterchange() {
+  const statusEl = $("nleExportStatus");
+  const showStatus = (msg) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.classList.toggle("hidden", !msg);
+  };
+  if (!state.connected) {
+    const msg = uiText("own.nle-no-server");
+    showStatus(msg);
+    toast(msg);
+    return;
+  }
+  const format = $("nleFormatSel")?.value || "all";
+  const rawName = ($("nleFilename")?.value || "").trim();
+  const overwrite = Boolean($("nleOverwrite")?.checked);
+  const btn = $("btnExportInterchange");
+  if (btn) btn.disabled = true;
+  try {
+    const payload = {
+      format,
+      range: exportRangeMode(),
+      overwrite,
+      ...(rawName ? { filename: rawName } : {}),
+    };
+    const r = await fetch("/api/export/interchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok || !body.ok) {
+      const msg = body.code === "EXPORT_EXISTS" ? uiText("own.nle-exists") : String(body.error || `Export failed (${r.status})`);
+      showStatus(msg);
+      toast(msg);
+      return;
+    }
+    const names = Array.isArray(body.files) ? body.files.map((f) => f.filename).join(", ") : "";
+    const msg = uiText("own.nle-done", { files: names });
+    showStatus(msg);
+    toast(msg);
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    showStatus(msg);
+    toast(msg);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+$("btnExportInterchange")?.addEventListener("click", exportTimelineInterchange);
 $("btnExport").addEventListener("click", openExportSetup);
 $("btnStartExport").addEventListener("click", startChosenExport);
 els.exportSetup?.addEventListener("change", (e) => {

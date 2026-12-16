@@ -147,34 +147,37 @@ function cleanPlan(plan) {
   const video = [], audio = [], silent = [];
   /* QQ on #463: a plan longer than the guard must not be measured "up to the cap and called fine". Count what is
      dropped and let check() report it as 未检. */
-  /* Video points are thinned on purpose (MAX_SAMPLES), so they are not dropped; a sound list past the guard still
-     is, because there the cut is arbitrary and the report must say so. */
-  const dropped = Math.max(0, ((plan && plan.audio) || []).length - MAX_POINTS)
-    + Math.max(0, ((plan && plan.silent) || []).length - MAX_POINTS);
   /* Thin the raw list, not the 4096-guard slice: the guard is about what one plan may carry, while what a slow
      machine can actually read is a separate question, and the last point has to stay the last point of the film. */
   /* #463 (PG, comment 7509379978): at or below MAX_SAMPLES every point is measured - no thinning at all, because
      there is nothing to save. Above it the first and last points are kept and the rest are taken evenly, which
-     covers the film without promising that every cut got its own sample: that promise is what this cannot keep. */
+     covers the film without promising that every cut got its own sample: that promise is what this cannot keep.
+     #463 (ReviewInbox 4851054809): thin by unique timestamp, then keep every source-track entry at each selected
+     timestamp so a black V1 never hides a lit V2 at the same moment. */
   const rawVideo = (plan && Array.isArray(plan.video) ? plan.video : [])
     .map((p) => (p && typeof p.src === "string" && num(p.t) != null && num(p.at) != null ? { t: num(p.t), src: p.src, at: num(p.at) } : null))
     .filter(Boolean);
-  const planned = rawVideo.length;
-  let thinned = 0;
-  if (rawVideo.length > MAX_SAMPLES) {
-    const picked = [];
-    for (let i = 0; i < MAX_SAMPLES; i++) picked.push(rawVideo[Math.round(i * (rawVideo.length - 1) / (MAX_SAMPLES - 1))]);
-    const seen = new Set();
-    video.push(...picked.filter((p) => (seen.has(p.t) ? false : seen.add(p.t))).sort((a, b) => a.t - b.t));
-    thinned = rawVideo.length - video.length;
+  const uniqueTimes = [...new Set(rawVideo.map((p) => p.t))].sort((a, b) => a - b);
+  const planned = uniqueTimes.length;
+  let pickedTimes, thinned = 0;
+  if (uniqueTimes.length > MAX_SAMPLES) {
+    pickedTimes = new Set();
+    for (let i = 0; i < MAX_SAMPLES; i++) pickedTimes.add(uniqueTimes[Math.round(i * (uniqueTimes.length - 1) / (MAX_SAMPLES - 1))]);
+    thinned = uniqueTimes.length - pickedTimes.size;
   } else {
-    video.push(...rawVideo.slice(0, MAX_POINTS).sort((a, b) => a.t - b.t));
+    pickedTimes = new Set(uniqueTimes);
   }
+  const keptVideo = rawVideo.filter((p) => pickedTimes.has(p.t)).sort((a, b) => a.t - b.t);
+  const dropped = Math.max(0, keptVideo.length - MAX_POINTS)
+    + Math.max(0, ((plan && plan.audio) || []).length - MAX_POINTS)
+    + Math.max(0, ((plan && plan.silent) || []).length - MAX_POINTS);
+  video.push(...keptVideo.slice(0, MAX_POINTS));
   for (const p of (plan && Array.isArray(plan.audio) ? plan.audio : []).slice(0, MAX_POINTS)) {
     const track = p && Number.isInteger(p.audioTrack) && p.audioTrack >= 0 && p.audioTrack < 64 ? p.audioTrack : 0;
     /* noAudio: the page already knows this file has no sound stream at all (#463 review); an export without sound
        there is correct, not a lost sound. */
-    if (p && typeof p.src === "string" && num(p.at) != null && num(p.dur) > 0) audio.push({ src: p.src, at: num(p.at), dur: Math.min(30, num(p.dur)), audioTrack: track, noAudio: p.noAudio === true });
+    if (p && typeof p.src === "string" && num(p.at) != null && num(p.dur) > 0)
+      audio.push({ ...(num(p.t) != null ? { t: num(p.t) } : {}), src: p.src, at: num(p.at), dur: Math.min(30, num(p.dur)), audioTrack: track, noAudio: p.noAudio === true });
   }
   for (const p of (plan && Array.isArray(plan.silent) ? plan.silent : []).slice(0, MAX_POINTS)) {
     // n: the number of a piece with a picture, null for a sound on its own; t: where it starts on the timeline
@@ -187,7 +190,7 @@ function cleanPlan(plan) {
      shape it always had - a caller that compares the whole object should not see counters for nothing.
      Absent means 0, not "not counted": when there is nothing to count the three fields are left out, and any reader
      that adds them up should treat a missing one as zero. */
-  if (planned) { out.planned = planned; out.sampled = video.length; out.thinned = thinned; }
+  if (planned) { out.planned = planned; out.sampled = pickedTimes.size; out.thinned = thinned; }
   if (dropped) out.dropped = dropped;
   return out;
 }
@@ -201,7 +204,8 @@ function cleanPlan(plan) {
 async function check(o) {
   const t0 = Date.now();
   const plan = o.plan || { video: [], audio: [] };
-  let picture = false, sound = false, unread = 0, uncheckedPicture = plan.dropped > 0;   // #463: a plan we could not take whole is 未检
+  let picture = false, sound = false, unread = 0, uncheckedPicture = plan.dropped > 0, originalsMissing = false;   // #463: a plan we could not take whole is 未检
+  let blackTimes = [], unreadTimes = [], soundTime = null;
   const times = [...new Set(plan.video.map((p) => p.t))];
   if (times.length) {
     /* #463 (Deja): the budget must scale with how many points were asked for. A fixed ceiling that ignores real
@@ -218,7 +222,8 @@ async function check(o) {
        frame (a range export that asks for its own end) used to come back null and quietly turned "black" into "not
        black". An unreadable sample is now 未检: the file is kept, but the report does not pass. */
     const read = outs.filter((v) => v != null);
-    unread = outs.length - read.length;
+    unreadTimes = times.filter((_, i) => outs[i] == null);
+    unread = unreadTimes.length;
     if (unread) uncheckedPicture = true;
     const enough = read.length >= Math.ceil(outs.length / 2) && read.length >= 2;
     if (read.length > 0 && !enough && read.every(isBlackFrame)) uncheckedPicture = true;
@@ -226,7 +231,8 @@ async function check(o) {
       /* #463 review: judge only the samples we actually read. A sample whose export frame could not be read says
          nothing about what was shown there, so its bright source frame must not turn a correct export into a
          blank-picture report. Those moments stay reported as unread (uncheckedPicture above). */
-      const wasRead = new Set(times.filter((_, i) => outs[i] != null));
+      blackTimes = times.filter((_, i) => outs[i] != null);
+      const wasRead = new Set(blackTimes);
       const seen = new Map();
       let unresolved = 0;
       for (const p of plan.video) {
@@ -236,14 +242,13 @@ async function check(o) {
         /* #463 (Deja/JJ): the export frame here is black and there is nothing to compare it with. Not evidence of a
            lost picture, and equally not evidence that the picture is fine - 未检, so the "found no black or silent
            spots" sentence cannot rest on a comparison that never happened. This is the 定稿's item 5
-           (EXPORT_ORIGINALS_MISSING), never item 6: we only look for originals once the export is already measured as
-           black or silent, so "it is black" is a measured fact here. Item 6 means the check itself broke, and using it
-           would hide that measurement. */
+           (EXPORT_ORIGINALS_MISSING), never item 4 or item 6: we only look for originals once the export is already
+           measured as black or silent, so "it is black" is a measured fact here. */
         else unresolved++;
       }
       const lit = await pool([...seen.values()], ([f, at]) => frameMax(o.ffmpeg, f, at, o.run || run));
       picture = lit.some((v) => v != null && v > SOURCE_LIT);
-      if (unresolved) uncheckedPicture = true;
+      if (unresolved && !picture) originalsMissing = true;
     }
   }
   if (plan.audio.length) {
@@ -252,11 +257,13 @@ async function check(o) {
     if (silent == null) silent = o.mix ? await soundPeak(o.ffmpeg, o.mix).then((db) => db == null || db < QUIET_DB) : true;
     if (silent) {
       const seen = new Map();
+      let audioUnresolved = 0;
       /* noAudio: the page already knows this file has no sound stream at all (#463 review) - an export without sound
          there is the correct result, not a lost sound, so those entries are read but never counted as a loss. */
       for (const p of plan.audio) {
         const f = o.resolve(p.src);
-        if (f) seen.set(f + "\0" + p.at.toFixed(3) + "\0a" + p.audioTrack, [f, p.at, p.dur, p.audioTrack, p.noAudio === true]);
+        if (f) seen.set(f + "\0" + p.at.toFixed(3) + "\0a" + p.audioTrack, [f, p.at, p.dur, p.audioTrack, p.noAudio === true, p.t]);
+        else if (!p.noAudio) audioUnresolved++;
       }
       const entries = [...seen.values()];
       const reads = await pool(entries, ([f, at, dur, track]) =>
@@ -265,6 +272,11 @@ async function check(o) {
          all (#394): the timeline says sound plays there, so a file without a track is a lost sound, not a quiet one.
          The one exception is an entry the page marked noAudio (#463 review). */
       sound = reads.some((x, i) => !entries[i][4] && (x.noStream || x.db == null || x.db > QUIET_DB));
+      /* #394 / #463 (JJ 7510396513): {time} is the timeline start of the first entry whose original actually measured
+         above QUIET_DB (-60 dBFS). Old plans without t leave soundTime null so the page uses the fallback sentence. */
+      const heard = entries.find((e, i) => !e[4] && reads[i].db != null && reads[i].db > QUIET_DB && e[5] != null);
+      if (heard) soundTime = heard[5];
+      if (audioUnresolved && !sound) originalsMissing = true;
     }
   }
   const lost = [], quiet = [], unchecked = [];
@@ -284,9 +296,10 @@ async function check(o) {
   /* #463 (Deja, A): 未检 is not a pass. `ok` carries both kinds of unchecked now, so a caller cannot read
      "no failure found" as "checked". The file is still kept - a read that ran out of time is not a reason to
      delete the user's export - which is why ok:false and a kept file travel together. */
-  const passed = !picture && !sound && !lost.length && !unchecked.length && !uncheckedPicture;
-  return { ok: passed, picture, sound, lost, quiet, unchecked, uncheckedPicture, unread,
-    planned: plan.planned != null ? plan.planned : plan.video.length, sampled: plan.video.length, thinned: plan.thinned || 0,
+  const passed = !picture && !sound && !lost.length && !unchecked.length && !uncheckedPicture && !originalsMissing;
+  return { ok: passed, picture, sound, lost, quiet, unchecked, uncheckedPicture, unread, unreadTimes,
+    originalsMissing, blackTimes, soundTime,
+    planned: plan.planned != null ? plan.planned : times.length, sampled: plan.sampled != null ? plan.sampled : times.length, thinned: plan.thinned || 0,
     ms: Date.now() - t0 };
 }
 /** The reason code of a failed check (app.js CODE_TEXT says it in the interface language). */
@@ -298,8 +311,19 @@ function failCode(r) {
  *  under the 400 ms ebur128 needs: silent: null) or there is no report: then the mix itself is measured against QUIET_DB. */
 const silentFromLoudness = (loud) => (loud ? (loud.silent === null ? null : !!loud.silent) : null);
 /** The failure's params: every lost piece {n, t} — the page names them (app.js exportClipWords: the pieces with a
- *  picture, at most 5, 「第 3、5、8 段」; else the sounds' times). */
-function failParams(r) { return r.lost && r.lost.length ? { clips: r.lost.map((x) => ({ n: x.n, t: x.t })) } : null; }
+ *  picture, at most 5, 「第 3、5、8 段」; else the sounds' times); or blank picture/sound timestamps ({count, times, time})
+ *  so the page formats JJ's #394 sentences in the interface language. */
+function failParams(r) {
+  if (r.lost && r.lost.length) return { clips: r.lost.map((x) => ({ n: x.n, t: x.t })) };
+  if (!r.picture && !r.sound) return null;
+  const out = {};
+  if (r.picture && Array.isArray(r.blackTimes) && r.blackTimes.length) {
+    out.count = r.blackTimes.length;
+    out.times = r.blackTimes.slice(0, 6);
+  }
+  if (r.sound && Number.isFinite(r.soundTime) && r.soundTime >= 0) out.time = r.soundTime;
+  return Object.keys(out).length ? out : null;
+}
 /** English, for agents and logs: "clip 3, 5 (at 1:12, 1:30)", or "the sound at 0:10". */
 function clipsText(list) {
   const pic = list.filter((x) => x.n != null);
@@ -317,18 +341,27 @@ function failText(r) {
 /** A delivery report with a warning for each silent piece (EXPORT_CLIP_SILENT, n) and each piece that could not be
  *  checked in time (EXPORT_CLIP_UNCHECKED, n): the report is then not "passed", however loud the whole export measured.
  *  The page says them in the interface language (app.js exportCheckText). */
-function withQuiet(report, quiet, unchecked, uncheckedPicture = false) {
+function withQuiet(report, quiet, unchecked, uncheckedPicture = false, extra = null) {
+  const unreadTimes = extra && Array.isArray(extra.unreadTimes) && extra.unreadTimes.length ? extra.unreadTimes.slice(0, 6) : null;
+  const originalsMissing = !!(extra && extra.originalsMissing);
+  const checkIncomplete = !!(extra && extra.checkIncomplete);
   const warn = [...(quiet || []).map(({ n, t }) => ({ ok: false, code: "EXPORT_CLIP_SILENT", n, t, text: `${clipsText([{ n, t }])} is silent — check that it is meant to be` })),
     ...(unchecked || []).map(({ n, t }) => ({ ok: false, code: "EXPORT_CLIP_UNCHECKED", n, t,
       text: `${n != null ? "the sound of " : ""}${clipsText([{ n, t }])} could not be checked in time — the file was kept; listen to it` })),
     /* #463 review: part of the picture could not be read, so "not black" was never actually checked. */
-    ...(uncheckedPicture ? [{ ok: false, code: "EXPORT_PICTURE_UNCHECKED",
-      text: "part of the picture could not be read, so this export was not checked all the way — watch it yourself" }] : [])];
+    ...(uncheckedPicture ? [{ ok: false, code: "EXPORT_PICTURE_UNCHECKED", ...(unreadTimes ? { times: unreadTimes } : {}),
+      text: "part of the picture could not be read, so this export was not checked all the way — watch it yourself" }] : []),
+    /* #463 (JJ 7510396513 item 5): export measured black or silent, originals could not be resolved. */
+    ...(originalsMissing ? [{ ok: false, code: "EXPORT_ORIGINALS_MISSING",
+      text: "parts of the video are black or silent, and the originals to compare them with couldn't be found — watch and listen to it yourself" }] : []),
+    /* #463 (JJ 7510396513 item 6): the check itself crashed or could not finish. */
+    ...(checkIncomplete ? [{ ok: false, code: "EXPORT_CHECK_INCOMPLETE",
+      text: "the check after exporting couldn't finish — watch and listen to it yourself" }] : [])];
   if (!report || !warn.length) return report;
   const checks = [...report.checks, ...warn];
   return { ...report, ok: false, checks, line: checks.map((x) => (x.ok ? "" : "⚠ ") + x.text).join(" · ") };
 }
 /** The warnings of an export with no delivery report (a profile export): withQuiet on an empty report, or null. */
-function warningReport(quiet, unchecked, uncheckedPicture = false) { const r = withQuiet({ ok: true, checks: [], line: "" }, quiet, unchecked, uncheckedPicture); return r.checks.length ? r : null; }
+function warningReport(quiet, unchecked, uncheckedPicture = false, extra = null) { const r = withQuiet({ ok: true, checks: [], line: "" }, quiet, unchecked, uncheckedPicture, extra); return r.checks.length ? r : null; }
 
 module.exports = { frameStats, isBlackFrame, BLACK_MEAN, NON_BLACK_MIN, silentFromLoudness, check, cleanPlan, frameMax, soundPeak, soundRead, warningReport, TIMEOUT_MS, failCode, failParams, failText, withQuiet, BLACK, SOURCE_LIT, QUIET_DB };

@@ -306,12 +306,30 @@
     /* ── Split ── */
     /* Cut a clip at timeline time t (must fall strictly inside the clip). Leaves
        the left piece as `c` and appends the right piece. */
+    /* A motion graphic counts its life from the clip's first frame. Every head trim and every split moves `start`,
+       which would otherwise restart the graphic; the original first frame travels in props.motionStart instead.
+       These two are the only places that rule lives, so a new trim path cannot forget it in its own way. */
+    function markMotionOrigin(c) {
+      if (c.props && c.props.motionSpec && c.props.motionStart == null) c.props.motionStart = c.start;
+      return c;
+    }
+    /* QQ on #452 (issuecomment-7503764947): the graphic's progress belongs to the material, not the timeline. A cut
+       keeps the progress (markMotionOrigin); a move carries the origin with the clip, so the same moment of the clip
+       shows the same moment of the graphic where it lands - no replay, no jump, no expiring early. */
+    function shiftMotionOrigin(c, delta) {
+      if (!c || !c.props || !c.props.motionSpec || !delta) return;   // call it before c.start changes, or the origin it reads is the new one
+      c.props.motionStart = +(motionOrigin(c) + delta).toFixed(4);
+    }
+    function motionOrigin(c) {
+      return c.props && c.props.motionStart != null ? c.props.motionStart : c.start;
+    }
     function splitClipAt(c, t) {
       if (!(t > c.start + MIN_DUR && t < clipEnd(c) - MIN_DUR)) return null;
       const cut = t - c.start;
       const right = {
         ...c, id: "c_" + uid(), props: { ...c.props },
         start: t, in: +(timeAt(c, t)).toFixed(4), duration: clipEnd(c) - t,
+        ...(c.props && c.props.motionSpec ? { props: { ...c.props, motionStart: motionOrigin(c) } } : {}),   // the right half keeps the graphic's origin
         keyframes: shiftKF(c.keyframes, cut, clipEnd(c) - t),
         transitionIn: undefined,
         linkedId: undefined,
@@ -397,6 +415,7 @@
         if (t1 - t0 < MIN_DUR) { doomed.add(c.id); continue; }
         const dIn = t0 - start;
         if (dIn > 1e-6) {
+          markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
           c.start = t0;
           if (hasSourceTime(c)) c.in += dIn * clipSpeed(c);
           else c.in = 0;
@@ -476,7 +495,7 @@
       for (const c of solo) {
         if (isClipLocked(c)) continue; // locked clips stay put
         const d = shiftFor(rangesByTrack.get(c.track) || [], c.start);
-        if (d > 0) c.start = Math.max(0, +(c.start - d).toFixed(4));
+        if (d > 0) { const to = Math.max(0, +(c.start - d).toFixed(4)); shiftMotionOrigin(c, to - c.start); c.start = to; }
       }
       for (const g of groups) {
         if (g.clips.some(isClipLocked)) continue; // a locked member pins the whole group
@@ -495,7 +514,7 @@
         }
         for (const c of g.clips) {
           const d = shiftFor(merged, c.start);
-          if (d > 0) c.start = Math.max(0, +(c.start - d).toFixed(4));
+          if (d > 0) { const to = Math.max(0, +(c.start - d).toFixed(4)); shiftMotionOrigin(c, to - c.start); c.start = to; }
         }
       }
       return result;
@@ -538,7 +557,7 @@
       // Sync lock: linked partners ride along even on untargeted tracks.
       const movers = withoutLocked(withLinked(P().clips.filter((c) => isEditTarget(c.track) && c.start >= R - GAP_EPS)));
       if (!movers.length) return "Nothing to close at playhead";
-      for (const c of movers) c.start = Math.max(0, c.start - G);
+      for (const c of movers) { const was = c.start, to = Math.max(0, c.start - G); shiftMotionOrigin(c, to - was); c.start = to; }
       return G;
     }
     /* Aligned gaps on targeted tracks inside [t0, t1] — same notion as closeGapAt. */
@@ -683,6 +702,7 @@
             } else if (end - t1 >= MIN_DUR) {
               // Head is the stub → keep the tail, start it at t1.
               const oldStart = c.start;
+              markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
               c.in = +(timeAt(c, t1)).toFixed(4);
               c.duration = +(end - t1).toFixed(4);
               c.start = +t1.toFixed(4);
@@ -720,6 +740,7 @@
         // Tail overhang: starts inside the window → trim In to t1
         if (c.start < t1 - eps && end > t1 + eps) {
           const oldStart = c.start;
+          markMotionOrigin(c);   // the head moves; the graphic keeps counting from the original first frame
           c.in = +(timeAt(c, t1)).toFixed(4);
           c.duration = +(end - t1).toFixed(4);
           c.start = +t1.toFixed(4);
@@ -761,7 +782,7 @@
       // Sync lock: linked partners ride along even on untargeted tracks; locked
       // groups stay put.
       const movers = withoutLocked(withLinked(project.clips.filter((c) => onTrack(c) && c.start >= at - eps)));
-      for (const c of movers) c.start = +(c.start + duration).toFixed(4);
+      for (const c of movers) { const was = c.start, to = +(c.start + duration).toFixed(4); shiftMotionOrigin(c, to - was); c.start = to; }
       return { clip: placeSourceWindowClips(m, inn, duration, at, stems), at };
     }
     /** Premiere-style Overwrite: place media at `at`, punching the destination
@@ -837,6 +858,7 @@
      *  the clip keeps its start and only its source In advances (ripple). */
     function trimGroupHead(c, d, moveStart) {
       for (const x of withLinked([c])) {
+        markMotionOrigin(x);   // the head moves; the graphic keeps counting from the original first frame
         if (moveStart) x.start = +(x.start + d).toFixed(4);
         if (hasSourceTime(x)) x.in = +(x.in + d * clipSpeed(x)).toFixed(4);
         x.duration = +(x.duration - d).toFixed(4);
@@ -881,7 +903,7 @@
       if (Math.abs(d) < 1e-9) return 0;
       if (side === "out") trimGroupTail(c, c.duration + d); else trimGroupHead(c, d, false);
       const shift = side === "out" ? d : -d;
-      for (const x of movers) x.start = +(x.start + shift).toFixed(4);
+      for (const x of movers) { shiftMotionOrigin(x, shift); x.start = +(x.start + shift).toFixed(4); }
       return d;
     }
     /** Roll edit: move the cut on c's head or tail. The clip on the other side
@@ -983,7 +1005,7 @@
       if (Math.abs(d) < 1e-9) return 0;
       if (prev) trimGroupTail(prev, prev.duration + d);
       if (next) trimGroupHead(next, d, true);
-      for (const x of withLinked([c])) x.start = +(x.start + d).toFixed(4);
+      for (const x of withLinked([c])) { shiftMotionOrigin(x, d); x.start = +(x.start + d).toFixed(4); }
       return d;
     }
     /** Lift removes t0→t1 on the targeted tracks and leaves the gap; extract
@@ -1004,7 +1026,7 @@
         const gap = t1 - t0;
         const movers = withoutLocked(withLinked(P().clips.filter((c) =>
           isEditTarget(c.track) && c.start >= t1 - 1e-6)));
-        for (const c of movers) c.start = Math.max(0, +(c.start - gap).toFixed(4));
+        for (const c of movers) { const was = c.start, to = Math.max(0, +(c.start - gap).toFixed(4)); shiftMotionOrigin(c, to - was); c.start = to; }
       }
       return null;
     }
@@ -1054,6 +1076,10 @@
         for (const x of ga) x.duration = +(x.duration + e1).toFixed(4);
         for (const x of gb) {
           const sp = clipSpeed(x);
+          /* Both start and In move by e2, so the material under any timeline instant is unchanged - and the graphic
+             hangs on the material. It must keep its origin, not travel (#467 review): shifting it here advanced the
+             animation on frames that did not change. */
+          markMotionOrigin(x);
           x.start = +(x.start - e2).toFixed(4);
           x.in = +Math.max(0, x.in - e2 * sp).toFixed(4);
           x.duration = +(x.duration + e2).toFixed(4);
@@ -1199,7 +1225,9 @@
         const copy = JSON.parse(JSON.stringify(item.source));
         copy.id = "c_" + uid();
         copy.track = item.track;
-        copy.start = item.source.start;
+        copy.start = item.source.start;   // equal today, so motionStart needs no shift. If an import ever puts the copy
+                                           // elsewhere, shift it by (copy.start - item.source.start) too: otherwise the
+                                           // graphic starts that many seconds late (or before its own first frame).
         if (item.source.in !== undefined) copy.in = item.source.in;
         copy.duration = item.source.duration;
         delete copy.locked;
@@ -1215,7 +1243,7 @@
     return {
       isTrackLocked, isEditTarget, isClipLocked, isGroupLocked, withoutLocked, editTargetTracks,
       withLinked, relinkClips, duplicateToOverlay,
-      splitClipAt, relinkSplitRights, splitAt, splitAtTimes, trimToRange,
+      splitClipAt, relinkSplitRights, splitAt, splitAtTimes, trimToRange, markMotionOrigin, motionOrigin, shiftMotionOrigin,
       removeClips, rippleDelete,
       gapAt, closeGapAt, listAlignedGaps,
       sourceEditTracks, sourceReplacePunchTracks, placeSourceWindowClips, punchTrackRange, insertAt, overwriteAt,

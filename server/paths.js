@@ -355,9 +355,451 @@ async function resolveControlledMediaPath(mediaDir, rawInput, { dataDir } = {}) 
   };
 }
 
+const WIN_RESERVED_BASENAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+/** Validate a pure single-segment export filename (no path separators, .., drive letters, UNC, NUL, or control chars). */
+function validateExportFilename(rawName) {
+  if (typeof rawName !== "string" || !rawName || rawName.length > 160) {
+    return { ok: false, status: 400, code: "INVALID_EXPORT_FILENAME", message: "Export filename must be a non-empty string up to 160 characters" };
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(rawName)) {
+    return { ok: false, status: 400, code: "INVALID_EXPORT_FILENAME", message: "Export filename must not contain control characters" };
+  }
+  if (
+    rawName.startsWith("\\\\") ||
+    rawName.startsWith("//") ||
+    rawName.includes("/") ||
+    rawName.includes("\\") ||
+    rawName.includes(":") ||
+    rawName === "." ||
+    rawName === ".." ||
+    rawName.includes("..") && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawName)
+  ) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target must be a pure filename inside exports/" };
+  }
+  if (rawName !== rawName.trim() || /[ .]$/.test(rawName)) {
+    return { ok: false, status: 400, code: "INVALID_EXPORT_FILENAME", message: "Export filename must not have leading/trailing spaces or a trailing dot" };
+  }
+  if (
+    path.basename(rawName) !== rawName ||
+    path.posix.basename(rawName) !== rawName ||
+    path.win32.basename(rawName) !== rawName
+  ) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target must be a pure filename inside exports/" };
+  }
+  if (WIN_RESERVED_BASENAME.test(rawName)) {
+    return { ok: false, status: 400, code: "INVALID_EXPORT_FILENAME", message: "Export filename uses a reserved device name" };
+  }
+  return { ok: true, filename: rawName };
+}
+
+function realpathStrictSync(p) {
+  return typeof fs.realpathSync.native === "function" ? fs.realpathSync.native(p) : fs.realpathSync(p);
+}
+
+/** Synchronous lexical + lstat + fs.realpath containment & overwrite gate for writing one file inside exports/.
+ *  Never echoes any host absolute path or OS username in error messages. */
+function resolveSafeExportTarget(exportsDir, rawName, { dataDir, overwrite = false } = {}) {
+  const valid = validateExportFilename(rawName);
+  if (!valid.ok) return valid;
+
+  const exportsResolved = path.resolve(exportsDir);
+  let realData = null;
+  if (dataDir) {
+    const dataResolved = path.resolve(dataDir);
+    if (!isStrictlyInside(dataResolved, exportsResolved)) {
+      return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Exports directory must stay inside the project data directory" };
+    }
+    try {
+      realData = realpathStrictSync(dataResolved);
+    } catch {
+      return { ok: false, status: 500, code: "EXPORTS_DIR_UNAVAILABLE", message: "Project data directory is unavailable" };
+    }
+  }
+
+  let expLstat = null;
+  try {
+    expLstat = fs.lstatSync(exportsResolved);
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      try {
+        fs.mkdirSync(exportsResolved, { recursive: true });
+        expLstat = fs.lstatSync(exportsResolved);
+      } catch {
+        return { ok: false, status: 500, code: "EXPORTS_DIR_UNAVAILABLE", message: "Exports directory could not be created" };
+      }
+    } else {
+      return { ok: false, status: 500, code: "EXPORTS_DIR_UNAVAILABLE", message: "Exports directory is unavailable" };
+    }
+  }
+
+  if (!expLstat || expLstat.isSymbolicLink() || !expLstat.isDirectory()) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Exports directory must be a real directory inside the workspace" };
+  }
+
+  let realExports;
+  try {
+    realExports = realpathStrictSync(exportsResolved);
+  } catch {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Exports directory could not be verified" };
+  }
+
+  if (realData && !isStrictlyInside(realData, realExports)) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Exports directory escapes the project data directory" };
+  }
+
+  const candidate = path.resolve(realExports, valid.filename);
+  if (!isStrictlyInside(realExports, candidate) || normCase(path.dirname(candidate)) !== normCase(realExports)) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target must stay inside exports/" };
+  }
+
+  let realParent;
+  try {
+    realParent = realpathStrictSync(path.dirname(candidate));
+  } catch {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target parent directory could not be verified" };
+  }
+  if (normCase(realParent) !== normCase(realExports)) {
+    return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target parent directory escapes exports/" };
+  }
+
+  let targetLstat = null;
+  try {
+    targetLstat = fs.lstatSync(candidate);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") {
+      return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target could not be inspected" };
+    }
+  }
+
+  if (targetLstat) {
+    if (targetLstat.isSymbolicLink()) {
+      return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Export target must not be a symbolic link or junction" };
+    }
+    if (targetLstat.isDirectory()) {
+      return { ok: false, status: 400, code: "INVALID_EXPORT_FILENAME", message: "Export target names an existing directory" };
+    }
+    if (overwrite !== true) {
+      return { ok: false, status: 409, code: "EXPORT_EXISTS", message: "Target export file already exists; pass overwrite: true to replace it" };
+    }
+    let realExisting;
+    try {
+      realExisting = realpathStrictSync(candidate);
+    } catch {
+      return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Existing export target could not be verified" };
+    }
+    if (!isStrictlyInside(realExports, realExisting)) {
+      return { ok: false, status: 403, code: "EXPORT_PATH_OUTSIDE_ROOT", message: "Existing export target escapes exports/" };
+    }
+  }
+
+  return {
+    ok: true,
+    filename: valid.filename,
+    file: candidate,
+    realExports,
+    existed: Boolean(targetLstat),
+    src: "/exports/" + encodeURIComponent(valid.filename),
+  };
+}
+
+/** Pre-validate, stage in private `.tmp` files, and publish a batch of export files [{role?, filename, content}] under exports/.
+ *  Never destructively unlinks an already-published public target path on mid-publish failure; preserves published targets
+ *  and displaced `.bak-*` backups with `EXPORT_ROLLBACK_INCOMPLETE`. Returns project-relative `/exports/...` receipts only. */
+function writeSafeExportFiles(exportsDir, entries, { dataDir, overwrite = false } = {}) {
+  if (!Array.isArray(entries) || !entries.length) {
+    const err = new Error("No export files to write");
+    err.status = 400;
+    err.code = "INVALID_EXPORT_FILES";
+    throw err;
+  }
+  const seen = new Set();
+  const plans = [];
+  for (const item of entries) {
+    const key = process.platform === "win32" ? String(item.filename || "").toLowerCase() : String(item.filename || "");
+    if (seen.has(key)) {
+      const err = new Error("Duplicate export filename in batch");
+      err.status = 400;
+      err.code = "INVALID_EXPORT_FILENAME";
+      throw err;
+    }
+    seen.add(key);
+    const res = resolveSafeExportTarget(exportsDir, item.filename, { dataDir, overwrite });
+    if (!res.ok) {
+      const err = new Error(res.message);
+      err.status = res.status;
+      err.code = res.code;
+      throw err;
+    }
+    const content = String(item.content ?? "");
+    plans.push({
+      ...res,
+      index: plans.length,
+      relPath: "exports/" + res.filename,
+      role: item.role || null,
+      content,
+      buf: Buffer.from(content, "utf8"),
+      tmp: null,
+    });
+  }
+
+  const batchId = crypto.randomUUID();
+  const tmps = [];
+  const backups = [];
+  const committed = [];
+  const receipts = [];
+
+  function lstatBigIntOrNull(p) {
+    try {
+      return fs.lstatSync(p, { bigint: true });
+    } catch (err) {
+      if (err && err.code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
+  function linkOrCopyExcl(srcPath, destPath) {
+    try {
+      fs.linkSync(srcPath, destPath);
+      return "linked";
+    } catch (linkErr) {
+      const code = linkErr && linkErr.code;
+      if (code === "ENOTSUP" || code === "ENOSYS" || code === "EXDEV") {
+        fs.copyFileSync(srcPath, destPath, fs.constants.COPYFILE_EXCL);
+        return "copied";
+      }
+      throw linkErr;
+    }
+  }
+
+  function restoreBackupNoClobber(b) {
+    const bakStat = lstatBigIntOrNull(b.bak);
+    if (!bakStat || !bakStat.isFile()) {
+      const err = new Error("Backup entry is missing or not a regular file");
+      err.code = bakStat ? "EPERM" : "ENOENT";
+      throw err;
+    }
+    const existing = lstatBigIntOrNull(b.file);
+    if (existing) {
+      const err = new Error("Target path already exists during backup restore");
+      err.code = "EEXIST";
+      throw err;
+    }
+    linkOrCopyExcl(b.bak, b.file);
+    try {
+      fs.unlinkSync(b.bak);
+    } catch (unlinkErr) {
+      const err = new Error("Target restored, but temporary backup file could not be removed");
+      err.code = (unlinkErr && unlinkErr.code) || "BACKUP_CLEANUP_FAILED";
+      err.restoredTarget = true;
+      throw err;
+    }
+  }
+
+  try {
+    // Stage 1: Complete every write inside a private .tmp file before touching or publishing any public target path.
+    for (let i = 0; i < plans.length; i++) {
+      const plan = plans[i];
+      const recheck = resolveSafeExportTarget(exportsDir, plan.filename, { dataDir, overwrite: overwrite === true });
+      if (!recheck.ok) {
+        const err = new Error(recheck.message);
+        err.status = recheck.status;
+        err.code = recheck.code;
+        throw err;
+      }
+      const tmp = path.join(plan.realExports, `.nle-${batchId}-${i}.tmp`);
+      plan.tmp = tmp;
+      tmps.push(tmp);
+      try {
+        fs.writeFileSync(tmp, plan.buf, { flag: "wx" });
+      } catch (writeErr) {
+        if (writeErr && writeErr.code === "EEXIST") tmps.pop();
+        throw writeErr;
+      }
+      const realTmp = realpathStrictSync(tmp);
+      if (!isStrictlyInside(plan.realExports, realTmp)) {
+        const err = new Error("Temporary export file escaped exports/");
+        err.status = 403;
+        err.code = "EXPORT_PATH_OUTSIDE_ROOT";
+        throw err;
+      }
+    }
+
+    // Stage 2: When overwrite:true, move existing regular targets aside to visible single-segment backups.
+    if (overwrite === true) {
+      for (let i = 0; i < plans.length; i++) {
+        const plan = plans[i];
+        const finalLstat = lstatBigIntOrNull(plan.file);
+        if (finalLstat) {
+          if (finalLstat.isSymbolicLink() || finalLstat.isDirectory()) {
+            const err = new Error("Export target changed to a link or directory before commit");
+            err.status = 403;
+            err.code = "EXPORT_PATH_OUTSIDE_ROOT";
+            throw err;
+          }
+          const stem = plan.filename.length > 130 ? plan.filename.slice(0, 130) : plan.filename;
+          const bakName = `${stem}.bak-${batchId}-${i}`;
+          const bak = path.join(plan.realExports, bakName);
+          if (lstatBigIntOrNull(bak)) {
+            const err = new Error("Temporary backup path collision in exports/");
+            err.status = 500;
+            err.code = "EXPORT_INTERCHANGE_FAILED";
+            throw err;
+          }
+          fs.renameSync(plan.file, bak);
+          backups.push({
+            index: i,
+            file: plan.file,
+            filename: plan.filename,
+            relPath: plan.relPath,
+            bak,
+            bakName,
+            bakRelPath: "exports/" + bakName,
+          });
+        }
+      }
+    }
+
+    // Stage 3: Publish each completed .tmp to its target exclusively (never overwriting a concurrent newcomer).
+    for (const plan of plans) {
+      const racedLstat = lstatBigIntOrNull(plan.file);
+      if (racedLstat) {
+        const isUnsafe = racedLstat.isSymbolicLink() || racedLstat.isDirectory();
+        const err = new Error(
+          isUnsafe
+            ? "Export target changed to a link or directory before commit"
+            : "Target export file already exists; pass overwrite: true to replace it"
+        );
+        err.status = isUnsafe ? 403 : 409;
+        err.code = isUnsafe ? "EXPORT_PATH_OUTSIDE_ROOT" : "EXPORT_EXISTS";
+        throw err;
+      }
+      try {
+        linkOrCopyExcl(plan.tmp, plan.file);
+      } catch (commitMoveErr) {
+        if (commitMoveErr && commitMoveErr.code === "EEXIST") {
+          const nowStat = (() => { try { return lstatBigIntOrNull(plan.file); } catch { return null; } })();
+          const isUnsafe = Boolean(nowStat && (nowStat.isSymbolicLink() || nowStat.isDirectory()));
+          const err = new Error(
+            isUnsafe
+              ? "Export target changed to a link or directory before commit"
+              : "Target export file already exists; pass overwrite: true to replace it"
+          );
+          err.status = isUnsafe ? 403 : 409;
+          err.code = isUnsafe ? "EXPORT_PATH_OUTSIDE_ROOT" : "EXPORT_EXISTS";
+          throw err;
+        }
+        throw commitMoveErr;
+      }
+      committed.push({
+        index: plan.index,
+        file: plan.file,
+        filename: plan.filename,
+        relPath: plan.relPath,
+      });
+      try { fs.unlinkSync(plan.tmp); } catch {}
+      const realWritten = realpathStrictSync(plan.file);
+      if (!isStrictlyInside(plan.realExports, realWritten)) {
+        const err = new Error("Written export file escaped exports/");
+        err.status = 403;
+        err.code = "EXPORT_PATH_OUTSIDE_ROOT";
+        throw err;
+      }
+      receipts.push({
+        ...(plan.role ? { role: plan.role } : {}),
+        filename: plan.filename,
+        src: plan.src,
+        bytes: plan.buf.length,
+      });
+    }
+
+    for (const b of backups) {
+      try { fs.unlinkSync(b.bak); } catch {}
+    }
+  } catch (commitErr) {
+    // Never unlink or rm a published public target path: pathname unlink cannot atomically confirm
+    // ownership if another writer replaces the same filename in exports/. Preserve already-published
+    // targets and displaced .bak-* backups on disk, restore only unpublished targets whose public path
+    // is free, and report EXPORT_ROLLBACK_INCOMPLETE with project-relative paths.
+    const preservedTargets = committed.map((c) => ({
+      filename: c.filename,
+      target: c.relPath,
+      reasonCode: "PUBLISHED_TARGET_PRESERVED",
+    }));
+
+    const restored = [];
+    const retainedBackups = [];
+    for (let i = backups.length - 1; i >= 0; i--) {
+      const b = backups[i];
+      try {
+        restoreBackupNoClobber(b);
+        restored.push(b.relPath);
+      } catch (restoreErr) {
+        retainedBackups.push({
+          filename: b.filename,
+          target: b.relPath,
+          backupFilename: b.bakName,
+          backup: b.bakRelPath,
+          reasonCode: String((restoreErr && restoreErr.code) || "RESTORE_FAILED"),
+          targetRestored: Boolean(restoreErr && restoreErr.restoredTarget),
+        });
+      }
+    }
+
+    if (retainedBackups.length > 0 || preservedTargets.length > 0) {
+      const origCode = (commitErr && commitErr.code) || "EXPORT_INTERCHANGE_FAILED";
+      const origMsg = String((commitErr && commitErr.message) || "Batch export failed");
+      const keptText = retainedBackups
+        .map((b) => `${b.target} -> ${b.backup} (${b.reasonCode})`)
+        .join(", ");
+      const preservedText = preservedTargets
+        .map((p) => `${p.target} (${p.reasonCode})`)
+        .join(", ");
+      const detailParts = [
+        origMsg,
+        retainedBackups.length ? `retained backup(s): ${keptText}` : "",
+        preservedTargets.length ? `preserved published target(s): ${preservedText}` : "",
+      ].filter(Boolean);
+      const preserveHttpStatus =
+        Boolean(commitErr && (commitErr.status === 409 || commitErr.status === 403)) &&
+        retainedBackups.every((b) => b.reasonCode === "EEXIST");
+      const rollbackErr = new Error(`Batch export rollback incomplete — ${detailParts.join("; ")}`);
+      rollbackErr.code = "EXPORT_ROLLBACK_INCOMPLETE";
+      rollbackErr.status = preserveHttpStatus ? commitErr.status : 500;
+      rollbackErr.originalCode = origCode;
+      rollbackErr.cause = commitErr;
+      rollbackErr.recovery = {
+        status: "incomplete",
+        originalCode: origCode,
+        restored,
+        preservedTargets,
+        retainedBackups,
+      };
+      throw rollbackErr;
+    }
+
+    if (commitErr && typeof commitErr === "object") {
+      commitErr.recovery = {
+        status: "rolled_back",
+        restored,
+        preservedTargets: [],
+        retainedBackups: [],
+      };
+    }
+    throw commitErr;
+  } finally {
+    for (const tmp of tmps) {
+      try { fs.unlinkSync(tmp); } catch {}
+    }
+  }
+  return receipts;
+}
+
 module.exports = {
   APP_DIR, DATA_DIR, SPLIT,
   MEDIA_DIR, EXPORTS_DIR, PREVIEWS_DIR, REVIEWS_DIR, ANALYSIS_DIR, LIBRARY_DIR, PROJECT_FILE,
   LIBRARY_SUBDIRS, FRAMES_DIR, PROXIES_DIR, IDEMPOTENCY_FILE, ensureDirs, readSaved, writeSaved,
   hashFile, isStrictlyInside, resolveSafeUnderRoot, resolveControlledMediaPath,
+  validateExportFilename, resolveSafeExportTarget, writeSafeExportFiles,
 };
