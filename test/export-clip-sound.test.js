@@ -17,13 +17,14 @@ const V = require('../ui-preferences');
 
 /** The page's pure export-sound helpers, run outside the browser. */
 function helpers(language = 'zh-CN') {
-  const src = ['function exportAudioHeard(', 'function exportMixFailure(', 'function exportSegmentNumbers(', 'function exportClipPeak(',
+  const src = ['function exportAudioHeard(', 'function exportMixFailure(', 'function exportSegmentNumbers(', 'function exportClipRms(',
     'function exportWindowShort(', 'function exportSilentSegments(', 'function exportClipWords('].map((h) => body(app, h)).join('\n');
-  a.match(app, /const EXPORT_QUIET_DB = -50;/);
+  // #394: the page and the check judge the same measurement (dBFS RMS) against the same number
+  a.match(app, /const EXPORT_QUIET_DB = -60;/);
   // exportSilentSegments names the track the export mixed (#397/#425): pickedTrack reads the entry's audioTrack
   const prelude = 'const MediaLib = { audioTrackOf: (m) => (m && Number.isInteger(m.audioTrack) && m.audioTrack >= 0 ? m.audioTrack : 0) };\n' +
     'function pickedTrack(m) { return MediaLib.audioTrackOf(m); }\nconst getMedia = () => null;\n';
-  return new Function('uiText', 'EXPORT_QUIET_DB', 'mcView', 'MontClipAutoSlices', prelude + src + '\nreturn { exportAudioHeard, exportMixFailure, exportSegmentNumbers, exportClipPeak, exportWindowShort, exportSilentSegments, exportClipWords };')(
+  return new Function('uiText', 'EXPORT_QUIET_DB', 'mcView', 'MontClipAutoSlices', prelude + src + '\nreturn { exportAudioHeard, exportMixFailure, exportSegmentNumbers, exportClipRms, exportWindowShort, exportSilentSegments, exportClipWords };')(
     (k, v) => V.t(language, k, v), -50, { get: () => ({ language }) }, require('../auto-slices'));
 }
 /** A stand-in AudioBuffer: channels of Float32Array at 48 kHz. */
@@ -95,13 +96,13 @@ test('第 N 段 counts only pieces with a picture (a video and its linked sound)
 });
 
 test('a timeline with one silent clip and loud music: the silent clip is still flagged; a clip with sound is not', () => {
-  const { exportClipPeak, exportSilentSegments } = helpers();
+  const { exportClipRms, exportSilentSegments } = helpers();
   const loud = buffer([tone(20, 0.5), tone(20, 0.5)]), quiet = buffer([new Float32Array(48000 * 12), new Float32Array(48000 * 12)]);
-  a.ok(exportClipPeak(loud, 2, 5) > -7, 'the music peaks near −6 dB');
-  a.equal(exportClipPeak(quiet, 1, 10), -Infinity);
+  a.ok(exportClipRms(loud, 2, 5) > -12, 'a 0.5 sine is about −9 dB RMS, so well above the line');
+  a.equal(exportClipRms(quiet, 1, 10), -Infinity);
   // the clip's own part only: sound before or after the part it plays does not count
   const tail = buffer([Float32Array.from({ length: 48000 * 10 }, (_, i) => (i > 48000 * 8 ? 0.5 : 0))]);
-  a.equal(exportClipPeak(tail, 1, 5), -Infinity);
+  a.equal(exportClipRms(tail, 1, 5), -Infinity);
   const results = [
     { c: { id: 'music', kind: 'audio', props: {} }, n: null, t: 0, heard: true, buf: loud, at: 0, m0: 0, m1: 20, src: '/media/music.wav' },
     { c: { id: 'v', kind: 'video', props: { volume: 0 } }, n: 2, t: 10, heard: false, buf: quiet, at: 0, m0: 1, m1: 11, src: '/media/rec.mp4' },
@@ -312,7 +313,7 @@ test('the self-check never counts a source it couldn\'t read as silent: the expo
   const r2 = await C.check({ ffmpeg: FF.path('ffmpeg'), file: exp, resolve, silent: false, mix: null,
     plan: C.cleanPlan({ video: [], audio: [], silent: [{ n: 4, t: 30, src: '/media/broken.wav', at: 1, dur: 5 }] }) });
   a.deepEqual(r2.lost, [{ n: 4, t: 30 }]); a.deepEqual(r2.quiet, []); a.equal(C.failCode(r2), 'EXPORT_AUDIO_FAILED');
-  // a mix the check can't read is not taken as "has sound": the sources are read
+  // a mix the check can't read is not taken as has sound: the sources are read
   const r3 = await C.check({ ffmpeg: FF.path('ffmpeg'), file: exp, resolve, silent: null, mix: F('broken.wav'),
     plan: C.cleanPlan({ video: [], audio: [{ src: '/media/broken.wav', at: 1, dur: 5 }] }) });
   a.equal(r3.sound, true);
