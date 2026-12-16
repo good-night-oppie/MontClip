@@ -9,7 +9,7 @@ const a = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const H = require('../app/highlight-candidates');
+const H = require('../highlight-candidates');
 const RangePlan = require('../range-plan');
 const EditOps = require('../edit-ops');
 const V = require('../ui-preferences');

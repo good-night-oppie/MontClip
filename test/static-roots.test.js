@@ -22,7 +22,7 @@ test("the page's files sit where index.html and app.js ask for them (app/ for th
   const files = pageFiles();
   const scripts = [...read("index.html").matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(scripts.length, 58, "index.html loads 58 scripts");   // + app/review-check.js (#326), + scenes.js (#395), + nle-export.js (#402), + motion-schema.js (#400)
-  assert.equal(scripts.filter((s) => s.startsWith("app/")).length, 21, "21 of them are the page's own, in app/");
+  assert.equal(scripts.filter((s) => s.startsWith("app/")).length, 20, "20 of them are the page's own, in app/ (highlight-candidates.js moved to root in #461)");
   for (const w of ["app/ruler-worker.js", "app/jpeg-worker.js", "app/fx-worklet.js", "app/meter-worklet.js"]) assert.ok(files.includes(w), w + " is started by name");
   const missing = files.filter((f) => !fs.existsSync(path.join(ROOT, f)));
   assert.deepEqual(missing, [], "every file the page loads exists");
@@ -46,7 +46,7 @@ test("the static route serves every page file with its own bytes, and refuses se
   assert.equal(index.body, read("index.html"));
 
   // the files that moved are no longer at the root
-  for (const f of ["app.js", "agent-pane.js", "ruler-worker.js"]) assert.equal((await rawGet(port, "/" + f, host)).status, 404, "/" + f);
+  for (const f of ["app.js", "agent-pane.js", "ruler-worker.js", "app/highlight-candidates.js"]) assert.equal((await rawGet(port, "/" + f, host)).status, 404, "/" + f);
 
   // AS.2: the local service's code is never a page file
   const refused = ["/server/server.js", "/server/paths.js", "/server/", "/SERVER/server.js", "/Server/mcp-server.js",

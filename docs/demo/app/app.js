@@ -11897,36 +11897,43 @@ function removeDanmaku(m) {
    of its own sound mix (rendered here in 60 s pieces) and, when the project has any, danmaku. Nothing is
    sent anywhere and no model runs. Go to moves the playhead; Keep goes through the range engine as one undo step. */
 async function highlightSignals(isCurrent = () => true) {
-  const duration = projDur();
-  const sentences = project.clips.filter((c) => MontClipCaptions.isCaption(c) && !c.disabled && !(project.disabledTracks || []).includes(c.track))
-    .map((c) => ({ id: c.id, start: c.start, end: c.start + c.duration, text: (c.props && c.props.text) || "" }));
-  let loudness = null;
-  const audible = mediaClips().filter((c) => clipRenders(c) && (c.kind === "audio" || (c.kind === "video" && ((c.props && c.props.volume) ?? 1) > 0)));
+  const plan = MontClipHighlightCandidates.timelinePlan(project, {
+    Captions: MontClipCaptions,
+    Comp: CompLib,
+    inComp: compCtxId(),
+    disabledTracks: [...state.disabledTracks],
+    hiddenTracks: state.hiddenTracks ? [...state.hiddenTracks] : [],
+    trackIds: [...TRACK_IDS],
+  });
+  const perMedia = {};
   // the server reads each file's sound once, as a stream, and keeps it (a 2-hour recording decoded whole in the page
   // took 705 s and 3.1 GB, and failed); the page maps it onto the timeline. Effects, faders and volume keyframes are
   // not applied here: this is a guide to where the timeline is louder, not the export mix.
-  if (duration > 0 && audible.length && state.connected) {
-    const perMedia = {};
+  if (plan.duration > 0 && plan.audible.length && state.connected) {
     try {
-      for (const id of new Set(audible.map((c) => c.mediaId))) {
+      for (const id of plan.audibleMediaIds) {
         if (!isCurrent()) return null;
         const m = getMedia(id); if (!m || !m.src) continue;
         const r = await fetch("/api/signals/loudness?src=" + encodeURIComponent(m.src));
         if (r.ok) perMedia[id] = await r.json();
       }
-      const clips = audible.filter((c) => perMedia[c.mediaId]).map((c) => ({ mediaId: c.mediaId, start: c.start, in: c.in || 0, duration: c.duration,
-        speed: (c.props && c.props.speed) || 1, volume: (c.props && c.props.volume) ?? 1, gain: (c.props && c.props.gain) || 0 }));
-      if (clips.length) loudness = MontClipHighlightCandidates.mapLoudness(clips, perMedia, { duration, step: 0.5 });
-    } catch { loudness = null; }
+    } catch { for (const k of Object.keys(perMedia)) delete perMedia[k]; }
   }
+  const sig = MontClipHighlightCandidates.buildSignals(project, perMedia, {
+    Captions: MontClipCaptions,
+    Danmaku: MontClipDanmaku,
+    Comp: CompLib,
+    inComp: compCtxId(),
+    plan,
+  });
   // without the server (the web demo), or when it could not read the files: the mix itself, in 60 s pieces.
   // No beat analysis for highlights any more (JJ, #52); beats.js only folds the channels here.
-  const mixNeeded = duration > 0 && audible.length && !loudness;
+  const mixNeeded = plan.duration > 0 && plan.audible.length && !sig.loudness;
   if (mixNeeded) {
     const step = 0.5, values = [];
-    for (let t0 = 0; t0 < duration; t0 += 60) {
+    for (let t0 = 0; t0 < plan.duration; t0 += 60) {
       if (!isCurrent()) return null;
-      const t1 = Math.min(duration, t0 + 60), buf = await renderAudioMix(t0, t1, { raw: true });
+      const t1 = Math.min(plan.duration, t0 + 60), buf = await renderAudioMix(t0, t1, { raw: true });
       const bins = Math.ceil((t1 - t0) / step - 1e-9);
       if (!buf) { for (let i = 0; i < bins; i++) values.push(-90); continue; }
       const chs = []; for (let ch = 0; ch < buf.numberOfChannels; ch++) chs.push(buf.getChannelData(ch));
@@ -11937,21 +11944,14 @@ async function highlightSignals(isCurrent = () => true) {
         values.push(n ? Math.max(-90, 10 * Math.log10(acc / n + 1e-12)) : -90);
       }
     }
-    loudness = { step, values };
+    sig.loudness = { step, values };
   }
-  // imported danmaku are in their recording's seconds: onto the timeline through each clip that plays it (or timeline-second entries [{t}])
-  const danmaku = Array.isArray(project.danmaku) && project.danmaku.some((e) => e && Array.isArray(e.items))
-    ? MontClipDanmaku.toTimeline(project.danmaku, mediaClips().filter((c) => (c.kind === "video" || c.kind === "audio") && clipRenders(c)))
-    : (Array.isArray(project.danmaku) ? project.danmaku : []);
-  return { duration, sentences, loudness, danmaku };
+  return sig;
 }
 /** A reason on a card: {text, title} — the words, and the numbers behind them for the tooltip. Loudness with only
  *  its peak above the usual level (value 0) has its own sentence. */
 function highlightReasonText(r) {
-  const v = { db: r.value, peak: r.peak, ratio: r.value, count: r.count };
-  const key = r.signal === "loudness" && !(r.value > 0) ? "own.hl-r-loudness-peak" : "own.hl-r-" + r.signal;
-  const detail = uiText(key + "-detail", v), when = MontClipHighlightCandidates.clock(r.window[0]) + "–" + MontClipHighlightCandidates.clock(r.window[1]);
-  return { text: uiText(key, v), title: detail ? detail + " · " + when : when };
+  return MontClipHighlightCandidates.reasonView(r, uiText);
 }
 /** Keep the given timeline ranges (in this order) with the range engine, as one undo step. */
 function keepHighlightRanges(ranges) {
@@ -21828,8 +21828,20 @@ function exportCheckPlan(t0, t1) {
   const dur = t1 - t0, video = [], audio = [];
   if (!(dur > 0)) return { video, audio };
   const round = (v) => Math.round(v * 1000) / 1000;
-  for (let i = 0; i < 8; i++) {
-    const t = ((i + 0.5) / 8) * dur, at = t0 + t;
+  /* Where the check looks (PG on #394, QQ on #463): the first frame, the last frame, and half a second either side of
+     every cut - a black stretch that starts at a cut is only visible if the check looks across it. Eight midpoints alone
+     never see a cut that falls between two of them. A piece shorter than 1 s has no room for the pair, so it gets its two
+     ends; the ends are always there. */
+  const times = new Set([0, round(Math.max(0, dur - 0.05))]);   // the last frame, not past it (#463 review)
+  if (dur >= 1) {
+    for (const c of mediaClips()) {
+      for (const edge of [c.start, clipEnd(c)]) {
+        for (const t of [edge - t0 - 0.5, edge - t0 + 0.5]) if (t > 0 && t < dur) times.add(round(t));
+      }
+    }
+  }
+  for (const t of [...times].sort((x, y) => x - y)) {
+    const at = t0 + t;
     for (const c of mediaClips()) {
       if (c.kind !== "video" || !clipRenders(c) || !activeAt(c, at)) continue;
       const m = getMedia(c.mediaId);
@@ -21844,14 +21856,37 @@ function exportCheckPlan(t0, t1) {
     const m = getMedia(c.mediaId);
     if (b - a < 0.05 || !m || !isLocalSrc(m.src) || !(clipAudioGain(evalProps(c, (a + b) / 2)) > 0.001)) continue;
     // the source's own track: the check must read the stream the export mixed, or a lost sound looks like a silent file (#425)
-    audio.push({ src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))), audioTrack: pickedTrack(m) });
+    /* noAudio: a probed file with no audio stream at all (a silent screen recording). The export cannot have sound there
+       and that is correct, so the check is told (#463 review) instead of failing the export as a lost sound. */
+    audio.push({ t: round(a), src: m.src, at: round(Math.max(0, mediaTimeAt(c, a))), dur: round(Math.min(10, (b - a) * clipSpeed(c))),
+      audioTrack: pickedTrack(m), ...(m.audioChannels === 0 ? { noAudio: true } : {}) });
   }
   return { video, audio };
 }
+/** Up to 5 timestamps in the interface language (JJ #394 7510396513): 「、」 / ", ", overflow 「…等」 / ", and more". */
+function exportTimesWords(list) {
+  const en = mcView.get().language === "en";
+  const sep = en ? ", " : "、";
+  return list.slice(0, 5).map((t) => MontClipAutoSlices.hms(t)).join(sep) + (list.length > 5 ? (en ? ", and more" : "…等") : "");
+}
+/** Blank-check failure params ({count, times: number[], time: number}) → formatted strings for ui-preferences.js. */
+function exportBlankWords(p) {
+  const out = {};
+  if (p.count != null && p.count !== "" && p.times != null) {
+    if (Array.isArray(p.times) && p.times.length) { out.count = String(p.count); out.times = exportTimesWords(p.times); }
+    else if (typeof p.times === "string" && p.times) { out.count = String(p.count); out.times = p.times; }
+  }
+  if (typeof p.time === "number" && Number.isFinite(p.time) && p.time >= 0) out.time = MontClipAutoSlices.hms(p.time);
+  else if (typeof p.time === "string" && p.time) out.time = p.time;
+  return out;
+}
 /** An /api/export/end that failed, as an Error with the server's reason code (sayError says it in the interface language). */
 function exportEndError(end, fallback) {
-  // the self-check's lost pieces ({clips: [{n, t}]}) become the words of JJ's sentence (exportClipWords)
-  const params = end.params && Array.isArray(end.params.clips) ? exportClipWords(end.params.clips) : end.params;
+  // the self-check's lost pieces ({clips: [{n, t}]}) become the words of JJ's sentence (exportClipWords);
+  // blank picture / sound params ({count, times, time}) become formatted times in the interface language (#394 / #463)
+  let params = end.params;
+  if (params && Array.isArray(params.clips)) params = exportClipWords(params.clips);
+  else if (params && (Array.isArray(params.times) || typeof params.time === "number")) params = exportBlankWords(params);
   return Object.assign(new Error(end.error || fallback), end.code ? { code: end.code } : {}, params ? { params } : {});
 }
 /* The export mix asks the server for only the part of each file it plays (/api/audio-window), on the container's clock.
@@ -21904,6 +21939,11 @@ function exportCheckText(c) {
     const p = exportClipWords([{ n: c.n ?? null, t: +c.t || 0 }]);
     return uiText(p.n != null ? "own.export-clip-unchecked" : "own.export-clip-unchecked-track", p);
   }
+  if (c.code === "EXPORT_PICTURE_UNCHECKED") {
+    return Array.isArray(c.times) && c.times.length ? uiText("own.export-picture-unchecked", { times: exportTimesWords(c.times) }) : uiText("own.export-picture-unchecked-status");
+  }
+  if (c.code === "EXPORT_ORIGINALS_MISSING") return uiText("own.export-originals-missing");
+  if (c.code === "EXPORT_CHECK_INCOMPLETE") return uiText("own.export-check-incomplete");
   return c.text;
 }
 function exportReportLine(r) {
@@ -21951,15 +21991,17 @@ function exportClipWords(list) {
   const time = use.map((x) => MontClipAutoSlices.hms(x.t)).join(sep);
   return pic.length ? { n: use.map((x) => x.n).join(sep), time } : { time };
 }
-/** The peak of buf from `off` seconds for `dur` seconds, every channel, dBFS (−Infinity for digital silence). */
-function exportClipPeak(buf, off, dur) {
+/** The RMS of buf from `off` seconds for `dur` seconds, every channel, dBFS (−Infinity for digital silence).
+ *  RMS, not peak, because that is what export-check.js measures with astats and what EXPORT_QUIET_DB judges (#394,
+ *  PG 7479675767): two numbers in two places that decide the same thing must be the same measurement. */
+function exportClipRms(buf, off, dur) {
   const sr = buf.sampleRate, i0 = Math.max(0, Math.floor(off * sr)), i1 = Math.min(buf.length, Math.ceil((off + dur) * sr));
-  let mx = 0;
+  let sum = 0, n = 0;
   for (let ch = 0; ch < buf.numberOfChannels; ch++) {
     const d = buf.getChannelData(ch);
-    for (let i = i0; i < i1; i++) { const v = d[i] < 0 ? -d[i] : d[i]; if (v > mx) mx = v; }
+    for (let i = i0; i < i1; i++) { sum += d[i] * d[i]; n++; }
   }
-  return mx > 0 ? 20 * Math.log10(mx) : -Infinity;
+  return n > 0 && sum > 0 ? 10 * Math.log10(sum / n) : -Infinity;
 }
 /** A read whose sound stops before the clip does (MC-14: a whole-file decode that gave up part way was played as
  *  silence) → why, in English for the log; null when it covers the clip. `at`: the media time of buf's first sample;
@@ -21972,7 +22014,9 @@ function exportWindowShort(buf, at, end, mediaDur) {
 /* The check looks at every piece (MC-14): one whose heard clips are all silent where they play is sent to the server's
    check (export-check.js), which measures that part of its file — silent there too: a warning, 「第 N 段是无声的」;
    sound there: the export failed. Loud music over the whole export never hides it. */
-const EXPORT_QUIET_DB = -50;   // export-check.js QUIET_DB
+/* The same number as export-check.js's QUIET_DB (dBFS RMS), and the same measurement: change one, change the other, or
+   the page will call a piece silent that the check calls audible (#394). */
+const EXPORT_QUIET_DB = -60;
 /** → [{n, t, src, at, dur}]: the pieces whose heard sound is silent where it plays, in timeline order — n null for a
  *  sound on its own, t where the piece starts on the timeline (dur at most 30 s, as the check reads). */
 function exportSilentSegments(results) {
@@ -21980,9 +22024,11 @@ function exportSilentSegments(results) {
   for (const r of results) {
     if (!r || r.failed || !r.heard || !r.buf) continue;
     const k = r.n != null ? "n" + r.n : "c" + r.c.id;
-    const peak = exportClipPeak(r.buf, r.m0 - r.at, r.m1 - r.m0), s = seg.get(k);
-    if (!s) seg.set(k, { quiet: peak < EXPORT_QUIET_DB, r });
-    else s.quiet &&= peak < EXPORT_QUIET_DB;
+    /* #463 (QQ): -60 is the line, and exactly -60 must mean the same thing here and in the server's check. The rule is
+       "audible only above -60 dBFS", so a piece at exactly -60 is quiet; export-check.js says the same with > QUIET_DB. */
+    const rms = exportClipRms(r.buf, r.m0 - r.at, r.m1 - r.m0), s = seg.get(k);
+    if (!s) seg.set(k, { quiet: rms <= EXPORT_QUIET_DB, r });
+    else s.quiet &&= rms <= EXPORT_QUIET_DB;
   }
   const round = (v) => Math.round(v * 1000) / 1000;
   return [...seg.values()].filter((s) => s.quiet).map(({ r }) => r).sort((x, y) => x.t - y.t)
@@ -22310,8 +22356,11 @@ async function fastExport(opts = {}) {
         src: o.src, file: o.file, report: o.report || null });
       renderQueue();
       const oneSided = o.report && o.report.checks.find((c) => !c.ok && c.code === "AUDIO_ONE_SIDED");
+      /* These two were hardcoded English, so a Chinese window said "Exported … checks passed" (Deja, #463). Same
+         sentences as the other path: the file line, then what the check saw - never "every check passed", which a
+         thinned sample cannot promise. */
       saveDownload(end.src, decodeURIComponent(end.src.split("/").pop()), { exportFile: true, savedMsg: oneSided ? () => showOneSidedWarning(oneSided) :
-        o.report && !o.report.ok ? `Exported ${o.file} — check: ${o.report.checks.filter((c) => !c.ok).map(exportCheckText).join("; ")} (Export → Queue)` : `Exported ${o.file}${o.report ? " — checks passed" : ""}` });
+        uiText("own.bg-export-done", { file: o.file }) + (o.report && !o.report.ok ? "\n" + exportReportLine(o.report) : o.report ? "\n" + uiText("own.bg-export-check-clean") : "") });
     }
     else saveDownload(end.src, decodeURIComponent(end.src.split("/").pop()), { exportFile: true, ...(end.report ? { savedMsg: exportReportLine(end.report) } : {}) });
   } catch (e) {
@@ -22670,8 +22719,11 @@ function finishBgExport(j, res) {
   }
   const o = res && Array.isArray(res.outputs) ? res.outputs[0] : null;
   if (!o || !o.ok || !o.src) {
+    const rawParams = o && o.code ? o.params : res ? res.params : undefined;
+    const fmtParams = rawParams && Array.isArray(rawParams.clips) ? exportClipWords(rawParams.clips)
+      : rawParams && (Array.isArray(rawParams.times) || typeof rawParams.time === "number") ? exportBlankWords(rawParams) : rawParams;
     Object.assign(q, { status: "failed", error: (o && o.error) || (res && res.error) || "export failed",
-      ...(o && o.code ? { code: o.code } : res ? { code: res.code, params: res.params, featurePack: res.featurePack } : {}) });
+      ...(o && o.code ? { code: o.code, ...(fmtParams ? { params: fmtParams } : {}) } : res ? { code: res.code, params: fmtParams, featurePack: res.featurePack } : {}) });
     renderQueue();
     if (q.code === "PROFILE_FILTER_MAPPING_UNSUPPORTED") toast(uiText("own.export-profile-unsupported"));
     else sayExportFailure(Object.assign(new Error(q.error), { code: q.code, params: q.params, featurePack: q.featurePack }));
@@ -22682,7 +22734,10 @@ function finishBgExport(j, res) {
   Object.assign(q, { status: "done", src: o.src, file, progress: 1, report: o.report || null, note: completed });
   renderQueue();
   // the readback check's warnings (export-check.js) are said as before; the version sentence follows
-  toastHeld((o.report && !o.report.ok ? exportReportLine(o.report) + "\n" : "") + completed);
+  /* JJ's line is said only when the check finished and left nothing unchecked: it reports what was seen, never that
+     everything was inspected (a thinned sample cannot promise that). */
+  const clean = o.report && o.report.ok && !o.report.uncheckedPicture && !(o.report.unchecked && o.report.unchecked.length) && !o.report.unread;
+  toastHeld((o.report && !o.report.ok ? exportReportLine(o.report) + "\n" : "") + completed + (clean ? "\n" + uiText("own.bg-export-check-clean") : ""));
   const oneSided = o.report && o.report.checks.find((c) => !c.ok && c.code === "AUDIO_ONE_SIDED");
   saveDownload(o.src, file, { exportFile: true, ...(oneSided ? { savedMsg: () => showOneSidedWarning(oneSided) } : {}) });
 }

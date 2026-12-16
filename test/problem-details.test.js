@@ -60,9 +60,9 @@ test("JJ 1: what happened in plain words — not what to do, no raw error, call 
     a.equal(lines[lines.length - 1], (language === "en" ? "For developers (you can ignore this): " : "给开发者看（不用管）：") + "EXPORT_BLANK_PICTURE");
     for (const g of GONE.slice(0, 8)) a.ok(!out.includes(g), `「${g}」 (the raw error) is in:\n${out}`);
   }
-  // JJ's example: the screen keeps the whole sentence, the copy only what happened
+  // JJ's example (#394 7526907831 fallback): the screen keeps the whole sentence, the copy only what happened
   const zh = V.errorText("zh-CN", { code: "EXPORT_BLANK_PICTURE" });
-  a.equal(zh.what, "导出出了问题：成片从头到尾都是黑屏，但时间线上的素材是有画面的。");
+  a.equal(zh.what, "导出出了问题：成片里查过的几个位置全是黑屏，但时间线上的素材是有画面的。");
   a.ok(zh.text.startsWith(zh.what) && zh.text.length > zh.what.length, "the screen's sentence is unchanged");
   a.equal(V.errorText("en", { code: "EXPORT_BLANK_SOUND" }).what, "The export went wrong: the video has no sound from start to finish, but the clips on the timeline have sound.");
   // a code with a path or junk in it is not copied

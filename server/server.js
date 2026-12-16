@@ -774,8 +774,21 @@ async function blankCheck(sess, file, loud, soundless = false) {
     if (process.env.MONTCLIP_EXPORT_CHECK_LOG) console.log("[export-check] " + JSON.stringify(r));
     sess.quiet = r.quiet;   // pieces silent in their files too: a warning in the report (ExportCheck.withQuiet)
     sess.unchecked = r.unchecked;   // pieces whose file took too long to read: the file is kept, with a warning
-    return r.ok ? null : { code: ExportCheck.failCode(r), params: ExportCheck.failParams(r), error: ExportCheck.failText(r), check: r };
-  } catch { return null; }   // a check that cannot run never fails an export
+    sess.uncheckedPicture = !!r.uncheckedPicture;   // part of the picture could not be read (#463): not a pass, file kept
+    sess.unreadTimes = r.unreadTimes || [];
+    sess.originalsMissing = !!r.originalsMissing;
+    sess.checkIncomplete = false;
+    /* #463 (Deja): ok:false means "not a pass", which is not the same as "the export is broken". An export whose check
+       ran out of time still produced its file and gets a warning in the report; only a measured failure (black picture,
+       lost sound, an unreadable piece) is an error here. Reading ok as the error switch turned 未检 into 静音. */
+    const failed = r.picture || r.sound || (r.lost && r.lost.length > 0);
+    return failed ? { code: ExportCheck.failCode(r), params: ExportCheck.failParams(r), error: ExportCheck.failText(r), check: r } : null;
+  } catch {
+    /* #463 (Deja / JJ 7510877360): a check that crashes or cannot run must never look like a clean pass.
+       Keep the exported file and attach EXPORT_CHECK_INCOMPLETE (ok: false) to the report. */
+    sess.checkIncomplete = true;
+    return { ok: false, code: "EXPORT_CHECK_INCOMPLETE", incomplete: true };
+  }
 }
 /** Spawn one ffmpeg per output of a delivery session. */
 function startDeliveryEncoders(sess) {
@@ -2144,6 +2157,57 @@ async function handleRequest(req, res) {
     if (Number.isNaN(track)) { sendJSON(res, 400, BAD_TRACK); return; }
     try { sendJSON(res, 200, { ...(await signals.loudness(file, { track })), track }); }
     catch (e) { sendJSON(res, 422, { error: X.maskUserPath(e.message), code: e.code || "SIGNALS_FAILED" }); }   // no local paths in the answer (QQ, #52)
+    return;
+  }
+  /* API: headless highlight candidates (#461) — shares root highlight-candidates.js with showHighlightCandidates() in app/app.js. */
+  if (p === "/api/highlight-candidates" && (req.method === "GET" || req.method === "POST")) {
+    // bound here, before the first await (a POST body may take a while to arrive): the project open when the request
+    // came in, and its revision; the service checks both when it reads the project and when it answers (#469, QQ 2nd review)
+    const openId = () => projects.peekActive() || "default";
+    const boundId = openId();
+    let boundRevision = null;
+    try {
+      const text = fs.readFileSync(PROJECT_FILE, "utf8");
+      const d = JSON.parse(text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text);   // a leading byte-order mark is not JSON
+      if (d && typeof d === "object" && !Array.isArray(d)) { const r = d.revision || 0; boundRevision = Number.isSafeInteger(r) && r >= 0 ? r : null; }
+    } catch { boundRevision = null; }   // unreadable: the service reports it as before
+    let rawArgs = {};
+    if (req.method === "GET") {
+      for (const [k, v] of url.searchParams.entries()) {
+        if (k === "max") rawArgs.max = /^-?\d+$/.test(v) ? Number(v) : v;
+        else if (k === "computeSignals") rawArgs.computeSignals = v === "true" ? true : (v === "false" ? false : v);
+        else rawArgs[k] = v;
+      }
+    } else {
+      const rawText = (await readBody(req)).toString("utf8").trim();
+      if (rawText) {
+        try { rawArgs = JSON.parse(rawText); }
+        catch {
+          sendJSON(res, 400, { ok: false, code: "INVALID_CANDIDATE_ARGS", error: "Request body is not valid JSON" });
+          return;
+        }
+      }
+    }
+    try {
+      // the project is the one open when the request arrived, as the server knows it — never what the caller says;
+      // the service checks it is still open, at the same revision, before the result goes out (#469 review)
+      const result = await require("./highlight-candidates-service").findHighlightCandidates(rawArgs, {
+        projectFile: PROJECT_FILE,
+        resolveSrc,
+        signals,
+        context: { projectId: boundId, revision: boundRevision, fileFor: (id) => (openId() === id ? PROJECT_FILE : null) },
+      });
+      sendJSON(res, 200, result);
+    } catch (e) {
+      const status = Number.isInteger(e && e.status) ? e.status : 400;
+      const code = (e && e.code) || "HIGHLIGHT_CANDIDATES_FAILED";
+      sendJSON(res, status, {
+        ok: false,
+        code,
+        error: X.maskUserPath(String((e && e.message) || "Failed to compute highlight candidates")),
+        ...(Array.isArray(e && e.skipped) ? { skipped: e.skipped } : {}),
+      });
+    }
     return;
   }
   /* API: the songs in a file (P2 「找出每首歌」; song-scan.js reads, songs.js finds).
@@ -3586,8 +3650,13 @@ async function handleRequest(req, res) {
             return { file, ok: false, error: blank.error, code: blank.code, params: blank.params };
           }
           if (sess.preview) registerPreviewFile(o.outPath, savedPart);   // #325: ours from now on; keep the newest 20
-          if (blank) return { file, ok: false, src: exportSrc(sess, file), error: blank.error, code: blank.code, ...(report ? { report } : {}) };
-          return { file, ok: true, src: exportSrc(sess, file), ...(report ? { report: o.spec.audio.codec === "none" ? report : ExportCheck.withQuiet(report, sess.quiet, sess.unchecked) } : {}),
+          const blankFailed = blank && !blank.incomplete;
+          if (blankFailed) return { file, ok: false, src: exportSrc(sess, file), error: blank.error, code: blank.code, ...(blank.params ? { params: blank.params } : {}), ...(report ? { report } : {}) };
+          const checkExtra = { unreadTimes: sess.unreadTimes, originalsMissing: sess.originalsMissing, checkIncomplete: sess.checkIncomplete };
+          /* `ok` here has always meant "the file was written", never "the self-check passed" (#463, Deja).
+             The verdict is `report.ok`. `ok` stays for the callers that already read it; `exported` names the
+             same thing without the ambiguity. Do not reuse `ok` for a verdict. */
+          return { file, ok: true, exported: true, note: "ok means the file was written; the check's verdict is report.ok", src: exportSrc(sess, file), ...(report ? { report: ExportCheck.withQuiet(report, sess.quiet, sess.unchecked, sess.uncheckedPicture, checkExtra)  /* #463: the no-audio profile (codec "none") returned the report untouched, so an unchecked picture looked passed */ } : {}),
             ...(o.loudnorm ? { mixLoudness: o.loudnorm.input_i } : {}) };
         }));
         cleanupExport(id);
@@ -3608,10 +3677,13 @@ async function handleRequest(req, res) {
       cleanupExport(id);
       if (blank && blank.code === "EXPORT_AUDIO_FAILED") { try { fs.unlinkSync(out); } catch { } exportedThisRun.delete(path.basename(out)); freshExports.delete(path.basename(out)); }
       else if (sess.preview) registerPreviewFile(out, savedPart);   // #325: ours from now on; keep the newest 20
-      if (blank) throw Object.assign(new Error(`${path.basename(out)}: ${blank.error}`), { code: blank.code, params: blank.params });
+      const blankFailed = blank && !blank.incomplete;
+      if (blankFailed) throw Object.assign(new Error(`${path.basename(out)}: ${blank.error}`), { code: blank.code, params: blank.params });
       // a profile export has no delivery report: its warnings (a silent piece, one not checked in time) come on their own
-      const warned = ExportCheck.warningReport(sess.quiet, sess.unchecked);
-      sendJSON(res, 200, { ok: true, src: exportSrc(sess, path.basename(out)), ...(warned ? { report: warned } : {}) });
+      const warned = ExportCheck.warningReport(sess.quiet, sess.unchecked, sess.uncheckedPicture, { unreadTimes: sess.unreadTimes, originalsMissing: sess.originalsMissing, checkIncomplete: sess.checkIncomplete });
+      /* Same two names as the delivery report above (#463, Deja): `ok` here means "the file was written", the
+         verdict is `report.ok`. Without this, one path says "not a pass" and the other says a bare `ok: true`. */
+      sendJSON(res, 200, { ok: true, exported: true, note: "ok means the file was written; the check's verdict is report.ok", src: exportSrc(sess, path.basename(out)), ...(warned ? { report: warned } : {}) });
     } catch (e) { cleanupExport(id); sendJSON(res, 500, { error: String(e), ...(e && e.code ? { code: e.code } : {}), ...(e && e.params ? { params: e.params } : {}) }); }
     return;
   }

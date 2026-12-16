@@ -236,6 +236,10 @@
     "bg-export-cancelling": ["Cancelling…", "正在取消…"],
     "bg-export-cancelled": ["Export cancelled. No file was kept.", "导出已取消，没有留下文件。"],
     "bg-export-done": ["Exported {file}.", "导出完成：{file}。"],
+    /* JJ (PG #394 7509379978 4/6, comment 7509423043): the sentence after a clean self-check, and the wait hint.
+       Neither claims a full check: with thinning the check saw samples, and the sentence only says it found nothing. */
+    "bg-export-check-clean": ["The automatic check found no black or silent spots.", "自动检查没有发现黑屏或没声音的地方。"],
+    "bg-export-check-running": ["Checking the video for black or silent spots…", "正在检查成片里有没有黑屏或没声音…"],
     "bg-export-version-changed": ["Exported {file}. This file is how things were at {time}, when you clicked Export. Edits made after that are not in it. To include them, export again.","导出完成：{file}。这个文件是你 {time} 点「导出」时的样子，之后的改动不在里面。想带上新改动，请再导出一次。"],
     // MC-14 / MC-15: JJ 定稿, both languages, word for word (#231 issuecomment-6714366423). {n}: the number of a piece with a
     // picture (app.js exportSegmentNumbers), {time}: where it is on the timeline (MontClipAutoSlices.hms) — several are
@@ -1053,12 +1057,23 @@
       "有 {N} 段的画面没法一帧一帧准确读出来：第 {list} 段，第一段在时间线 {time} 处。为了不让成片里混进黑屏或卡顿的画面，这次没有导出。对这几段点〔帮我修好〕另存一份，再导出一次。"],
     "export-cutout-lost": ["clip {n} (at {time} on the timeline) uses AI background removal, and its picture couldn't be read in time. To keep black or stuttering frames out of your video, nothing was exported. Export again, and if it happens again, click “Copy problem details” and send it to us.",
       "第 {n} 段（时间线 {time} 处）开了 AI 抠像，这一段的画面没能按时读出来。为了不让成片里混进黑屏或卡顿的画面，这次没有导出。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。"],
-    // the export self-check (export-check.js): the file came out black / silent from start to end while the footage is not.
-    // JJ 定稿 (2026-11-04, #161), word for word, except the English button's name: “Copy problem details”, its real name on
-    // screen (btnCopyProblem; JJ's rule, Deja) — test/export-start-time.test.js
-    "export-blank-picture": ["The export went wrong: the video is black from start to finish, but the clips on the timeline have picture. Don't use this file. Your originals are unchanged. Export again, and if it's still black, click “Copy problem details” and send it to us.", "导出出了问题：成片从头到尾都是黑屏，但时间线上的素材是有画面的。这个文件先别用，原片没有改动。请再导出一次；还是黑屏的话，点〔复制问题信息〕发给我们。"],
+    // the export self-check (export-check.js): JJ 定稿 (#394 7510396513 + 7526907831), word for word.
+    // The unsuffixed keys are the fallbacks (when timestamps are absent); -at / -picture-at / -sound-at carry {count}/{times}/{time}.
+    "export-blank-picture": ["The export went wrong: every spot we checked in the video is black, but the clips on the timeline have picture. Don't use this file. Your originals are unchanged. Export again, and if it's still black, click “Copy problem details” and send it to us.", "导出出了问题：成片里查过的几个位置全是黑屏，但时间线上的素材是有画面的。这个文件先别用，原片没有改动。请再导出一次；还是黑屏的话，点〔复制问题信息〕发给我们。"],
+    "export-blank-picture-at": ["The export went wrong: we checked {count} spots in the video ({times}) and every one is black, but the clips on the timeline have picture. Don't use this file. Your originals are unchanged. Export again, and if it's still black, click “Copy problem details” and send it to us.", "导出出了问题：成片里查了 {count} 个位置（{times}），全是黑屏，但时间线上的素材是有画面的。这个文件先别用，原片没有改动。请再导出一次；还是黑屏的话，点〔复制问题信息〕发给我们。"],
     "export-blank-sound": ["The export went wrong: the video has no sound from start to finish, but the clips on the timeline have sound. Don't use this file. Your originals are unchanged. Export again, and if there's still no sound, click “Copy problem details” and send it to us.", "导出出了问题：成片从头到尾都没有声音，但时间线上的素材是有声音的。这个文件先别用，原片没有改动。请再导出一次；还是没声音的话，点〔复制问题信息〕发给我们。"],
-    "export-blank-both": ["The export went wrong: the video is black and silent from start to finish, but the clips on the timeline have picture and sound. Don't use this file. Your originals are unchanged. Export again, and if it happens again, click “Copy problem details” and send it to us.", "导出出了问题：成片从头到尾都是黑屏、也没有声音，但时间线上的素材有画面也有声音。这个文件先别用，原片没有改动。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。"],
+    "export-blank-sound-at": ["The export went wrong: the video has no sound from start to finish, but the clip at {time} on the timeline has sound. Don't use this file. Your originals are unchanged. Export again, and if there's still no sound, click “Copy problem details” and send it to us.", "导出出了问题：成片从头到尾都没有声音，但时间线 {time} 处的素材是有声音的。这个文件先别用，原片没有改动。请再导出一次；还是没声音的话，点〔复制问题信息〕发给我们。"],
+    "export-blank-both": ["The export went wrong: every spot we checked in the video is black, and the video has no sound from start to finish. But the clips on the timeline have picture and sound. Don't use this file. Your originals are unchanged. Export again, and if it happens again, click “Copy problem details” and send it to us.", "导出出了问题：成片里查过的几个位置全是黑屏，成片从头到尾也没有声音；但时间线上的素材有画面也有声音。这个文件先别用，原片没有改动。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。"],
+    "export-blank-both-at": ["The export went wrong: we checked {count} spots in the video ({times}) and every one is black, and the video has no sound from start to finish. But the clips on the timeline have picture, and the clip at {time} has sound. Don't use this file. Your originals are unchanged. Export again, and if it happens again, click “Copy problem details” and send it to us.", "导出出了问题：成片里查了 {count} 个位置（{times}），全是黑屏，成片从头到尾也没有声音；但时间线上的素材有画面，{time} 处也有声音。这个文件先别用，原片没有改动。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。"],
+    "export-blank-both-sound-at": ["The export went wrong: every spot we checked in the video is black, and the video has no sound from start to finish. But the clips on the timeline have picture, and the clip at {time} has sound. Don't use this file. Your originals are unchanged. Export again, and if it happens again, click “Copy problem details” and send it to us.", "导出出了问题：成片里查过的几个位置全是黑屏，成片从头到尾也没有声音；但时间线上的素材有画面，{time} 处也有声音。这个文件先别用，原片没有改动。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。"],
+    "export-blank-both-picture-at": ["The export went wrong: we checked {count} spots in the video ({times}) and every one is black, and the video has no sound from start to finish. But the clips on the timeline have picture and sound. Don't use this file. Your originals are unchanged. Export again, and if it happens again, click “Copy problem details” and send it to us.", "导出出了问题：成片里查了 {count} 个位置（{times}），全是黑屏，成片从头到尾也没有声音；但时间线上的素材有画面也有声音。这个文件先别用，原片没有改动。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。"],
+    /* 定稿 #394 7510396513 items 4-6 and their status lines (the lines 〔复制问题信息〕 copies). */
+    "export-picture-unchecked": ["The picture at {times} in the video couldn't be read, so we couldn't finish checking it for black screens. The export was made; please watch it yourself from start to finish before you share it.", "成片 {times} 处的画面没读出来，所以没能查完有没有黑屏。成片已经导出，请先自己从头看一遍，再决定要不要发。"],
+    "export-picture-unchecked-status": ["Part of the picture couldn't be read, so the check for black screens didn't finish. The export was made.", "有的地方画面没读出来，没能查完有没有黑屏。成片已经导出。"],
+    "export-originals-missing": ["Parts of the video are black or silent, but we couldn't find the originals to compare them with, so we can't tell whether that's how they should be. The export was made; please watch and listen to it yourself from start to finish before you share it.", "成片里有的地方是黑屏或没有声音，但对照用的原片找不到了，没法确认是不是本来就这样。成片已经导出，请先自己从头看一遍、听一遍，再决定要不要发。"],
+    "export-originals-missing-status": ["Parts of the video are black or silent, and the originals to compare them with couldn't be found. The export was made.", "成片里有黑屏或没声音的地方，对照用的原片找不到了。成片已经导出。"],
+    "export-check-incomplete": ["The export was made, but the check after exporting couldn't finish, so we can't confirm whether it has black or silent parts. Please watch and listen to it yourself from start to finish before you share it.", "成片已经导出，但导出后的检查没能做完，没法确认里面有没有黑屏或没声音的地方。请先自己从头看一遍、听一遍，再决定要不要发。"],
+    "export-check-incomplete-status": ["The check after exporting couldn't finish. The export was made.", "导出后的检查没能做完。成片已经导出。"],
     // after 〔复制问题信息〕: what was taken out and where to send it (JJ 定稿, #161; the brackets only since
     // test/problem-details.test.js shows it). {email} is PROBLEM_EMAIL, shown so it can be selected — never a second copy
     // button, which would overwrite what was just copied.
@@ -1577,7 +1592,7 @@
   Object.assign(FLV_REASONS, { FLV_PROBE_FAILED: "flvUnreadable", FLV_NOT_FLV: "flvUnreadable", FLV_NOT_FOUND: "flvUnreadable",
     FLV_IMPORT_BUSY: "flvBusy", FLV_IMPORT_EXPIRED: "flvExpired", FLV_DISK_FULL: "errDiskFull" });
   /** Codes with a sentence of their own besides the h264 and FLV families (the others are v2's last row). */
-  const ERROR_TEXT = { EXPORT_CANT_START_PICTURE: "own.export-picture-unreadable", EXPORT_PICTURE_UNREADABLE: "own.export-picture-unreadable", EXPORT_CUTOUT_FRAME_LOST: "own.export-cutout-lost", EXPORT_AUDIO_FAILED: "own.export-audio-failed", EXPORT_CLIP_UNCHECKED: "own.export-clip-unchecked", EXPORT_PAGE_CRASHED: "own.err-export-page-crashed", EXPORT_ELEVATED_MONTCLIP: "own.err-export-elevated-montclip", EXPORT_ELEVATED_CINDY: "own.err-export-elevated-cindy", EXPORT_ELEVATED_PROGRAM: "own.err-export-elevated-program", EXPORT_BLANK_PICTURE: "own.export-blank-picture", EXPORT_BLANK_SOUND: "own.export-blank-sound", EXPORT_BLANK_BOTH: "own.export-blank-both",
+  const ERROR_TEXT = { EXPORT_CANT_START_PICTURE: "own.export-picture-unreadable", EXPORT_PICTURE_UNREADABLE: "own.export-picture-unreadable", EXPORT_CUTOUT_FRAME_LOST: "own.export-cutout-lost", EXPORT_AUDIO_FAILED: "own.export-audio-failed", EXPORT_CLIP_UNCHECKED: "own.export-clip-unchecked", EXPORT_PICTURE_UNCHECKED: "own.export-picture-unchecked", EXPORT_ORIGINALS_MISSING: "own.export-originals-missing", EXPORT_CHECK_INCOMPLETE: "own.export-check-incomplete", EXPORT_PAGE_CRASHED: "own.err-export-page-crashed", EXPORT_ELEVATED_MONTCLIP: "own.err-export-elevated-montclip", EXPORT_ELEVATED_CINDY: "own.err-export-elevated-cindy", EXPORT_ELEVATED_PROGRAM: "own.err-export-elevated-program", EXPORT_BLANK_PICTURE: "own.export-blank-picture", EXPORT_BLANK_SOUND: "own.export-blank-sound", EXPORT_BLANK_BOTH: "own.export-blank-both",
     NETWORK_DISABLED: "own.err-offline", HEADLESS_DISABLED: "own.err-headless-disabled", EDITOR_NOT_READY: "own.err-editor-not-ready",
     EDITOR_DID_NOT_ACCEPT: "own.err-editor-no-accept", JOB_BUSY: "own.err-job-busy", EDITOR_STOPPED_ANSWERING: "own.err-editor-stopped", DISK_FULL: "errDiskFull", EXPORT_TIMELINE_CHANGED: "errExportChanged", frameTooSmall: "errFrameTooSmall",
     extGone: "errExtFailed", extNotFfmpeg: "errExtFailed", extNoX264: "errExtFailed", extSettingBad: "errExtFailed", extNotFullPath: "errExtFailed",
@@ -1596,7 +1611,7 @@
    *  with it although the sentence is its own (`copy`), and it is said as it is, not after 「导出失败：」/「没导出来：」. */
   /** Sentences that ask for 〔复制问题信息〕 and are still said after the prefix (「导出失败：」, JJ's AI cutout sentence #472). */
   const COPY_WITH_PREFIX = new Set(["EXPORT_CUTOUT_FRAME_LOST"]);
-  const COPY_CODES = new Set(["EXPORT_CUTOUT_FRAME_LOST", "EXPORT_BLANK_PICTURE", "EXPORT_BLANK_SOUND", "EXPORT_BLANK_BOTH"]);
+  const COPY_CODES = new Set(["EXPORT_CUTOUT_FRAME_LOST", "EXPORT_BLANK_PICTURE", "EXPORT_BLANK_SOUND", "EXPORT_BLANK_BOTH", "EXPORT_PICTURE_UNCHECKED", "EXPORT_ORIGINALS_MISSING", "EXPORT_CHECK_INCOMPLETE"]);
   /** A failure in plain words: {code, text, known, log}. `error` is an Error, a server answer ({code | errorCode, error,
    *  params, featurePack}) or a string. `known`: a sentence of its own (else v2's last row). `log` is the raw error, for
    *  the log and 〔复制问题信息〕 only — never shown. */
@@ -1610,10 +1625,17 @@
     if (/DISK_FULL$/.test(code) && p.size) { s = fill(t.errDiskFullSize, { size: String(p.size) }); key = "errDiskFullSize"; }
     // an export's own rows before the Settings sentences (h264Message): frameTooSmall says the smallest size it takes
     if (!s && Object.hasOwn(ERROR_TEXT, code) && (code !== "frameTooSmall" || p.n)) {
+      const hasPic = p.count != null && p.count !== "" && p.times != null && p.times !== "";
+      const hasTime = p.time != null && p.time !== "";
+      if (code === "EXPORT_BLANK_PICTURE") key = hasPic ? "own.export-blank-picture-at" : "own.export-blank-picture";
+      else if (code === "EXPORT_BLANK_SOUND") key = hasTime ? "own.export-blank-sound-at" : "own.export-blank-sound";
+      else if (code === "EXPORT_BLANK_BOTH") key = hasPic && hasTime ? "own.export-blank-both-at" : hasPic ? "own.export-blank-both-picture-at" : hasTime ? "own.export-blank-both-sound-at" : "own.export-blank-both";
+      else if (code === "EXPORT_PICTURE_UNCHECKED") key = p.times != null && p.times !== "" ? "own.export-picture-unchecked" : "own.export-picture-unchecked-status";
       // a sound on its own has no number: JJ's -track sentence, by its time on the timeline (#231)
-      key = ERROR_TEXT[code] + ((code === "EXPORT_AUDIO_FAILED" || code === "EXPORT_CLIP_UNCHECKED") && (p.n == null || p.n === "") ? "-track" : "")
-        + (/PICTURE/.test(code) && Number(p.N) > 1 ? "-many" : "");   // #472: several clips, one sentence
-      s = fill(t[key], { n: String(p.n), time: String(p.time), N: String(p.N), list: String(p.list) });
+      else key = ERROR_TEXT[code];
+      if (code !== "EXPORT_BLANK_PICTURE" && code !== "EXPORT_BLANK_SOUND" && code !== "EXPORT_BLANK_BOTH" && code !== "EXPORT_PICTURE_UNCHECKED")
+        key = ERROR_TEXT[code] + (((code === "EXPORT_AUDIO_FAILED" || code === "EXPORT_CLIP_UNCHECKED") && (p.n == null || p.n === "")) ? "-track" : "") + (/PICTURE/.test(code) && Number(p.N) > 1 ? "-many" : "");
+      s = fill(t[key], { n: String(p.n), time: String(p.time), N: String(p.N), list: String(p.list), count: String(p.count), times: String(p.times) });
     }
     if (!s && code) { s = h264Message(l, { code, params: e.params, featurePack: e.featurePack }); if (s) key = code; }
     if (!s && Object.hasOwn(FLV_REASONS, code)) { s = flvImportMessage(l, code); key = FLV_REASONS[code]; }
@@ -1624,7 +1646,8 @@
      failure is said in, how many of its first sentences say what happened (checked one by one, both languages); the
      screen keeps the whole sentence. A sentence not listed keeps everything but the part that asks for the button. */
   const WHAT_SENTENCES = {
-    "own.export-blank-picture": 1, "own.export-blank-sound": 1, "own.export-blank-both": 1,
+    "own.export-blank-picture": 1, "own.export-blank-picture-at": 1, "own.export-blank-sound": 1, "own.export-blank-sound-at": 1,
+    "own.export-blank-both": 1, "own.export-blank-both-at": 1, "own.export-blank-both-picture-at": 1, "own.export-blank-both-sound-at": 1,
     // #472: what happened and that nothing was exported are the first two sentences, the last says what to do
     "own.export-picture-unreadable": 2, "own.export-picture-unreadable-many": 2, "own.export-cutout-lost": 2,
     "own.err-offline": 1, "own.err-headless-disabled": 1, "own.err-editor-not-ready": 1, "own.err-editor-no-accept": 1,
@@ -1644,6 +1667,8 @@
     "own.err-export-elevated-montclip": 1, "own.err-export-elevated-cindy": 1, "own.err-export-elevated-program": 1,
     // #231 follow-up (JJ 定稿, #238): listed in WHAT_TEXT too, which says it
     "own.export-clip-unchecked": 1, "own.export-clip-unchecked-track": 1,
+    // #394 / #463 (JJ 定稿, 7510396513): listed in WHAT_TEXT too, which carries their status lines
+    "own.export-picture-unchecked": 1, "own.export-picture-unchecked-status": 1, "own.export-originals-missing": 1, "own.export-check-incomplete": 1,
     // #320: what happened and that no file was made, then what to do
     "own.err-export-memory-limit": 1,
   };
@@ -1658,6 +1683,11 @@
     // #231 follow-up, JJ 定稿 (2026-11-08, #238 issuecomment-6716851239 / 6718419080): the status line for both keys, word for word
     "own.export-clip-unchecked": { "zh-CN": "有一段在成片里没有声音，没能确认原片是不是也没有。成片已经导出。", en: "One part has no sound in the export, and we couldn't confirm whether the original has sound there. The export was made." },
     "own.export-clip-unchecked-track": { "zh-CN": "有一段在成片里没有声音，没能确认原片是不是也没有。成片已经导出。", en: "One part has no sound in the export, and we couldn't confirm whether the original has sound there. The export was made." },
+    // #394 / #463, JJ 定稿 (2026-12-08, #394 7510396513): items 4-6 status lines, word for word
+    "own.export-picture-unchecked": { "zh-CN": "有的地方画面没读出来，没能查完有没有黑屏。成片已经导出。", en: "Part of the picture couldn't be read, so the check for black screens didn't finish. The export was made." },
+    "own.export-picture-unchecked-status": { "zh-CN": "有的地方画面没读出来，没能查完有没有黑屏。成片已经导出。", en: "Part of the picture couldn't be read, so the check for black screens didn't finish. The export was made." },
+    "own.export-originals-missing": { "zh-CN": "成片里有黑屏或没声音的地方，对照用的原片找不到了。成片已经导出。", en: "Parts of the video are black or silent, and the originals to compare them with couldn't be found. The export was made." },
+    "own.export-check-incomplete": { "zh-CN": "导出后的检查没能做完。成片已经导出。", en: "The check after exporting couldn't finish. The export was made." },
   };
   const sentencesOf = (s) => String(s || "").split(/(?<=[。！？])|(?<=[.!?])\s+(?=\S)/).filter((x) => x.trim());
   /* Reassurance (「原片没有改动」, "the original is unchanged") is for the streamer, not for the developers the copy goes to
