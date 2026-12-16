@@ -250,7 +250,8 @@ class FakeVideoFrame {
 FakeVideoFrame.made = [];
 function loadHold(seek) {
   const runtime = { exportHeld: new Map(), exportFrames: new Map() };
-  const fns = new Function("runtime", "VideoFrame", "hardSeekVideo", `${HOLD}
+  const fns = new Function("runtime", "VideoFrame", "hardSeekVideo", `const frameTraceOn = () => false, frameTrace = () => {};   // the page's optional trace is off here
+    ${HOLD}
     return { holdElementFrame, dropHeldFrame };`)(runtime, FakeVideoFrame, seek);
   return { runtime, ...fns };
 }
@@ -303,6 +304,7 @@ test("seekVideosTo: an element whose callback says it is on the frame but holds 
     const hardSeekVideo = async (e, mt) => { e.holding = Math.round(mt * 30); };
     const EXPORT_JOB_PAGE = false, exportPlayerNeeded = () => true, clipEnd = (c) => c.start + c.duration, releaseClipEl = () => {};
     const presentedClose = (e, mt, eps) => e._fcPresentedTime != null && Math.abs(e._fcPresentedTime - mt) <= eps;
+    const frameTraceOn = () => false, frameTrace = () => {};
     ${HOLD}
     ${slice("async function seekVideosTo(", "function encodeWAV(")}
     return seekVideosTo;`)(el, clip, runtime, FakeVideoFrame);

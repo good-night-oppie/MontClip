@@ -192,7 +192,7 @@ test("the editor reads every player and the export's decoder on media time, and 
   const app = fs.readFileSync(path.join(__dirname, "..", "app/app.js"), "utf8");
   a.match(app, /el\._fcSrc = src;\n  setPlayerStart\(el, playerStart\(m, src\)\);/, "the timeline's players");
   a.match(app, /setPlayerStart\(el, playerStart\(m, want\)\);/, "the Source monitor");
-  a.match(app, /src\.frameAt\(mediaTimeAt\(c, t\) \+ playerStart\(m, m && m\.src\)\)/, "the MP4 decoder of the export");
+  a.match(app, /const asked = mediaTimeAt\(c, t\) \+ playerStart\(m, m && m\.src\);\s+const fr = await src\.frameAt\(asked\)/, "the MP4 decoder of the export");
   a.match(app, /\.then\(\(buf\) => \(off \? shiftAudioBuffer\(buf, off\) : buf\)\)/, "the decoded sound");
   a.match(app, /await mediaInfoSettled\(\);\n    const silent = \[\];\n    const wav = await renderAudioMix\(t0, t1, \{ silent \}\);/, "an export waits for the files' details");
   a.equal((app.match(/check: \{ \.\.\.exportCheckPlan\(t0, t1\), silent \}/g) || []).length, 3, "every export sends its self-check plan");

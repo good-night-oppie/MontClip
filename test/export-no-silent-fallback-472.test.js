@@ -88,7 +88,8 @@ test("damaged bytes still say their own sentence", async () => {
 
 test("the player's last try does not draw what is there during an export", () => {
   const body = slice("function hardSeekVideo(", "if (presentedClose(el, mt, 0.002) && el.readyState >= 2)");
-  a.match(body, /!runtime\.exportStrictSeek && el\.readyState >= 2/, "the 'draw something' try is off while exporting");
+  a.match(body, /!runtime\.exportStrictSeek && el\.readyState >= 2/, "the old 'draw something' try is off while exporting");
+  a.match(body, /runtime\.exportStats\.lastResort\+\+/, "a settled element whose frame callback stayed silent is taken, and counted (checked by its frame's time in holdElementFrame)");
   const begin = slice("function exportDecodeBegin()", "function exportDecodeEnd()");
   const end = slice("function exportDecodeEnd()", "/* ── #472");
   a.match(begin, /exportStrictSeek = true/);
@@ -109,12 +110,22 @@ test("AI background removal: no frame in time stops the export with JJ's sentenc
   a.ok(!/修好|Fix it for me/.test(zh.text + en.text), "no 〔帮我修好〕 for it: the repaired copy would still go through the player");
 });
 
-test("a lost frame of a clip with no cut-out has no sentence that sends her to 〔帮我修好〕", () => {
-  const c = clip("c1", "m1", 0);
-  const p = page({ clips: [c], media: {}, probe: async () => ({}) });
-  const e = p.exportFrameLost(c, 1, new Error("no frame"));
+// History: this case used to assert `known === false` for EXPORT_FRAME_NOT_PRESENTED, because that code had no sentence of its own then.
+// JJ's supplement v2 (3.2) gave it one, so the meaning changed: the code now has a sentence, and this locks it.
+test("a lost frame of a clip with no cut-out: JJ's sentence (supplement v2 3.2), word for word, with the copy button and no 〔帮我修好〕", () => {
+  const c = clip("c2", "m1", 70);
+  const p = page({ clips: [clip("c1", "m0", 0), c], media: {}, probe: async () => ({}) });
+  const e = p.exportFrameLost(c, 71, new Error("no frame"));
   a.equal(e.code, "EXPORT_FRAME_NOT_PRESENTED");
-  a.equal(say(e).known, false);
+  const zh = say(e), en = say(e, "en");
+  a.equal(zh.known, true);
+  a.equal(zh.copy, true, "it asks for 〔复制问题信息〕");
+  a.equal(zh.prefixed, true, "said after 「导出失败：」");
+  const time = AutoSlices.hms(70);
+  a.equal("导出失败：" + zh.text, `导出失败：第 2 段（时间线 ${time} 处）的画面没能按时读出来。为了不让成片里混进黑屏或卡顿的画面，这次没有导出。请再导出一次；还是这样的话，点〔复制问题信息〕发给我们。`);
+  a.equal("Export failed: " + en.text, `Export failed: the picture in clip 2 (at ${time} on the timeline) couldn't be read in time. To keep black or stuttering frames out of your video, nothing was exported. Export again, and if it happens again, click “Copy problem details” and send it to us.`);
+  a.ok(!/修好|Fix it for me|旋转|rotat/i.test(zh.text + en.text), "no 〔帮我修好〕 (a repaired copy goes the same way), no word about the turning");
+  a.ok(zh.what && en.what && !/复制问题信息|Copy problem details/.test(zh.what + en.what), "what happened, without what to do (the line 〔复制问题信息〕 copies)");
 });
 
 test("before anything is rendered: one MP4 and three MKV in one timeline → the three, listed at once, in one sentence", async () => {
@@ -186,4 +197,208 @@ test("the sentences are JJ's, word for word, and the prefixes are the two JJ nam
   }
   a.match(V.t("zh-CN", "own.export-picture-unreadable"), /〔帮我修好〕/);
   a.match(V.t("en", "own.export-picture-unreadable"), /“Fix it for me”/);
+});
+
+/* ── a turned clip (phone footage): the player's last try is back, but its frame is checked by its own time ── */
+const HOLD = slice("async function holdElementFrame(", "/** Decode the frame of video clip c");
+const SEEK_SRC = slice("function notePresented(", "function playAdvanceVideo(").replace("globalThis.MontClipMp4.SEEK_INSIDE_FRAME_S", "0.001");
+const WAIT = 40;   // the page waits EXPORT_FRAME_WAIT_MS (600) for each ask; the tests shrink it, the rule is the same
+const SEEK = SEEK_SRC.replace(/EXPORT_FRAME_WAIT_MS = \d+/, "EXPORT_FRAME_WAIT_MS = " + WAIT);
+function holder({ turned, frames, hasVideoFrame = true, fps = 30 }) {
+  const runtime = { exportHeld: new Map(), exportFrames: new Map() };
+  const seeks = [], queue = frames.slice();
+  const VideoFrame = hasVideoFrame ? function () { const ts = queue.length > 1 ? queue.shift() : queue[0]; return { timestamp: ts * 1e6, rotation: 90, flip: false, displayWidth: 1, displayHeight: 1, close() { } }; } : undefined;
+  const lost = (c, t, e) => Object.assign(new Error("EXPORT_FRAME_NOT_PRESENTED: " + (e && e.message)), { code: "EXPORT_FRAME_NOT_PRESENTED" });
+  const fn = new Function("runtime", "VideoFrame", "getMedia", "projectFps", "SEEK_INSIDE_FRAME_S", "hardSeekVideo", "exportFrameLost",
+    "const frameTraceOn = () => false, frameTrace = () => {}; " + HOLD + "; return holdElementFrame;")(runtime, VideoFrame, () => ({ fps }), () => 30, 0.001, async () => { seeks.push(1); }, lost);
+  const el = { _fcExportVerify: turned, _fcStart: 0, videoWidth: 2, videoHeight: 2 };
+  return { run: (mt) => fn({ id: "c1", mediaId: "m1" }, el, mt), seeks };
+}
+test("turned clip: the frame the rule picks is taken on the first look; a stale one is sought again, never drawn", async () => {
+  const mt = 10, fd = 1 / 30;
+  // exact time, and the millisecond-rounded kind (0.3 ms late or early)
+  for (const ts of [mt, mt + 0.0003, mt - 0.0003]) {
+    const h = holder({ turned: true, frames: [ts] });
+    await h.run(mt);
+    a.equal(h.seeks.length, 0, "no second look for " + ts);
+  }
+  // the frame before it (even when its millisecond-rounded time is a hair later than n frames back) is refused, then the right one comes
+  for (const stale of [mt - fd, mt - fd + 0.0003, mt - fd + 0.0009]) {
+    const h = holder({ turned: true, frames: [stale, mt] });
+    await h.run(mt);
+    a.equal(h.seeks.length, 1, "sought once for the stale frame at " + stale);
+  }
+  // a frame that never gets right: the export stops with a code, after two more looks (not drawn)
+  const h = holder({ turned: true, frames: [mt - fd] });
+  await a.rejects(h.run(mt), (e) => e.code === "EXPORT_FRAME_NOT_PRESENTED");
+  a.equal(h.seeks.length, 2);
+});
+test("turned clip at a lower frame rate than the timeline: the latest frame before mt is right, up to one source frame back", async () => {
+  const fd = 1 / 24, mt = 10 + 0.4 * fd;   // mt falls inside the frame that starts at 10 s of a 24 fps file
+  const h = holder({ turned: true, frames: [10], fps: 24 });
+  await h.run(mt);
+  a.equal(h.seeks.length, 0);
+  const early = holder({ turned: true, frames: [10 - fd], fps: 24 });
+  await a.rejects(early.run(mt), (e) => e.code === "EXPORT_FRAME_NOT_PRESENTED");
+});
+test("turned clip: nothing to check the picture with (no VideoFrame) stops the export; a plain clip keeps its behaviour", async () => {
+  await a.rejects(holder({ turned: true, frames: [1], hasVideoFrame: false }).run(1), (e) => e.code === "EXPORT_FRAME_NOT_PRESENTED");
+  await holder({ turned: false, frames: [1], hasVideoFrame: false }).run(1);   // returns quietly as before
+  // a plain clip's frame is not held to the turned clip's window (its frame callback is strict instead)
+  const h = holder({ turned: false, frames: [10 - 1 / 30] });
+  await h.run(10);
+  a.equal(h.seeks.length, 0);
+});
+/* History: this test used to say "a turned clip keeps the last try, every other clip stays strict". Deja (#472 arena) found that an
+   element that has settled and only stays silent looks the same as a stuck one, and that main's last try is exactly for it; so
+   every clip read through its element now takes it, but only once the element has settled and a whole wait passed with nothing
+   moving, only counted (exportStats.lastResort), and only if holdElementFrame then confirms the frame's own time. */
+const lastEl = (extra = {}) => {
+  const seeks = [], calls = [];
+  const el = { readyState: 4, seeking: false, paused: true, networkState: 1, buffered: { length: 0 }, quality: { totalVideoFrames: 0, droppedVideoFrames: 0 },
+    getVideoPlaybackQuality() { return this.quality; },
+    requestVideoFrameCallback(cb) { calls.push(cb); },   // a frame callback that never comes
+    addEventListener(n, f) { if (n === "seeked") setTimeout(f, 0); }, removeEventListener() { }, pause() { }, ...extra };
+  let t = 5.001;
+  Object.defineProperty(el, "currentTime", { get() { return t; }, set(v) { seeks.push(v); t = "currentTime" in extra ? extra.currentTime : v; } });
+  return { el, calls, seeks };
+};
+const lastRun = (el, stats) => new Function("runtime", "exportStopped", SEEK + "; return hardSeekVideo;")({ exportStrictSeek: true, exportStats: stats }, () => false)(el, 5);
+test("an element that has settled and stays silent for a whole wait: its frame is taken at once and counted, not asked for again and again", async () => {
+  const { el, calls } = lastEl();
+  const stats = { lastResort: 0 };
+  const t0 = Date.now();
+  await lastRun(el, stats);
+  a.equal(stats.lastResort, 1, "counted");
+  a.equal(calls.length, 1, "after one wait, no further ask");
+  a.ok(Date.now() - t0 < WAIT * 3, "one wait, not eight");
+});
+test("an element that is not settled is not taken: it is asked again, and with nothing moving the export stops", async () => {
+  for (const extra of [{ seeking: true }, { readyState: 1 }, { currentTime: 4.5 }]) {
+    const { el, calls } = lastEl(extra);
+    const stats = { lastResort: 0 };
+    const err = await lastRun(el, stats).then(() => null, (e) => e);
+    a.ok(err, "rejected for " + JSON.stringify(extra));
+    a.match(err.message, /^presented frame timeout: no frame after 8 asks/);
+    a.equal(stats.lastResort, 0, "never counted");
+    a.equal(calls.length, 8);
+  }
+});
+test("an element that works (frames counted) is not a silent one: no last resort while it moves", async () => {
+  const { el, calls } = lastEl();
+  const stats = { lastResort: 0 };
+  const tick = setInterval(() => { el.quality.totalVideoFrames++; }, WAIT / 4);
+  const poll = setInterval(() => { if (calls.length >= 3) { clearInterval(poll); clearInterval(tick); calls[2](0, { mediaTime: 5 }); } }, 2);
+  await lastRun(el, stats);
+  clearInterval(poll); clearInterval(tick);
+  a.equal(stats.lastResort, 0, "the third ask got its frame from the callback");
+});
+test("the count of last resorts is kept for the export and shown after it", () => {
+  const begin = slice("function exportDecodeBegin()", "function exportDecodeEnd()");
+  const end = slice("function exportDecodeEnd()", "/* ── #472");
+  a.match(begin, /exportStats = \{ lastResort: 0 \}/);
+  a.match(end, /__montclipExportStats/, "readable by whoever measures an export");
+  a.match(end, /console\.info\(/, "and written to the log when it was used");
+});
+
+/* ── an export asks again with a new seek instead of waiting (Deja, #472 arena: 216 of 791 waits sat 4 s doing nothing) ── */
+function askEl(extra = {}) {
+  const calls = [], seeks = [];
+  const el = { readyState: 4, seeking: false, paused: true, networkState: 1, buffered: { length: 0 }, quality: { totalVideoFrames: 0, droppedVideoFrames: 0 },
+    getVideoPlaybackQuality() { return this.quality; },
+    requestVideoFrameCallback(cb) { calls.push(cb); },
+    addEventListener(n, f) { if (n === "seeked") setTimeout(f, 0); }, removeEventListener() { }, pause() { }, ...extra };
+  let t = 5.001;
+  Object.defineProperty(el, "currentTime", { get() { return t; }, set(v) { seeks.push(v); t = v; } });   // each ask is a seek
+  return { el, calls, seeks };
+}
+const askRun = (el, stopped = () => false) => new Function("runtime", "exportStopped", SEEK + "; return hardSeekVideo;")({ exportStrictSeek: true }, stopped)(el, 5);
+test("a frame callback gone silent is asked for again with a new seek, not waited for", async () => {
+  const { el, calls, seeks } = askEl();
+  // the first ask stays silent (canplay came, no callback); the player is brought round by the second seek
+  const poll = setInterval(() => { if (calls.length >= 2) { clearInterval(poll); calls[1](0, { mediaTime: 5 }); } }, 2);
+  const t0 = Date.now();
+  await askRun(el);
+  clearInterval(poll);
+  const took = Date.now() - t0;
+  a.ok(seeks.length >= 2, "a second seek was made: " + seeks.length);
+  a.ok(took < WAIT * 3, "one wait and one re-seek, not a long wait: " + took + " ms for a wait of " + WAIT);
+});
+test("a slow frame while the element works is not given up on: asks in which it moved do not count against the export", async () => {
+  const { el, calls } = askEl();
+  const tick = setInterval(() => { el.quality.totalVideoFrames++; }, WAIT / 4);   // the decoder is working the whole time
+  const poll = setInterval(() => { if (calls.length >= 14) { clearInterval(poll); clearInterval(tick); calls[13](0, { mediaTime: 5 }); } }, 2);   // 14 asks, more than the no-progress count (8)
+  await askRun(el);   // would have failed after 8 asks if working asks counted
+  clearInterval(poll); clearInterval(tick);
+  a.ok(calls.length >= 14);
+});
+test("a frame that never comes and an element that moves not at all: it fails after the no-progress asks, with what the element showed", async () => {
+  const { el, calls } = askEl({ readyState: 1 });   // not settled (no data yet): nothing to take, asking again is all there is
+  const t0 = Date.now();
+  const err = await askRun(el).then(() => null, (e) => e);
+  a.ok(err, "rejected");
+  a.match(err.message, /^presented frame timeout: no frame after 8 asks, the last 8 with nothing moving/);
+  a.match(err.message, /readyState 1/);
+  a.match(err.message, /asked for 5\.000 s/);
+  a.equal(calls.length, 8, "eight asks, each with its own seek");
+  a.ok(Date.now() - t0 < WAIT * 8 * 5, "a few seconds at most, not for ever");
+});
+test("Cancel takes effect while a frame is awaited: the wait ends as a cancel, not as a lost frame, with no further ask", async () => {
+  const { el, calls } = askEl();
+  const tick = setInterval(() => { el.quality.totalVideoFrames++; }, WAIT / 4);
+  let stopped = false;
+  setTimeout(() => { stopped = true; }, WAIT * 1.5);
+  const giveUp = new Promise((res) => setTimeout(() => res(new Error("still waiting after the cancel")), WAIT * 40));   // a broken wait fails the test, it does not hang it
+  const t0 = Date.now();
+  const err = await Promise.race([askRun(el, () => stopped).then(() => null, (e) => e), giveUp]);
+  clearInterval(tick);
+  a.ok(err, "rejected");
+  a.equal(err.message, "cancelled", "exactly the message the export's cancel path knows");
+  a.equal(err.code, undefined, "no error code: it is not a failure");
+  a.ok(calls.length <= 2, "no more asks after the cancel: " + calls.length);
+  a.ok(Date.now() - t0 < WAIT * 20, "ended soon after the cancel");
+});
+test("a cancelled wait passes through exportFrameLost unchanged (never turned into the lost-frame sentence)", () => {
+  const lost = new Function("exportSegmentNumbers", "mediaClips", "evalProps", "MontClipAutoSlices", "EXPORT_LIST_MAX",
+    slice("function exportFrameLost(", "/** Before anything is rendered: every video clip") + "; return exportFrameLost;")();
+  const c = new Error("cancelled");
+  a.equal(lost({ id: "c1" }, 0, c), c);
+});
+test("outside an export the old ladder is unchanged (80, 250, 600 ms); an export asks every 600 ms, 8 asks without movement", () => {
+  a.match(SEEK_SRC, /\[80, 250, 600\]\[attempt\]/);
+  a.match(SEEK_SRC, /EXPORT_FRAME_WAIT_MS = 600/);
+  a.match(SEEK_SRC, /EXPORT_FRAME_NO_PROGRESS = 8/);
+  a.doesNotMatch(SEEK_SRC, /EXPORT_FRAME_IDLE_MS/, "the 4 s idle wait is gone");
+});
+test("every clip read through its element in an export is verified by its frame's time; an unreadable file still stops the export", async () => {
+  const p = page({ clips: [clip("c1", "m1", 0), clip("c2", "m2", 0)], media: { m1: { src: "/media/phone.mp4" }, m2: { src: "/media/a.mkv" } },
+    probe: async (src) => (src.endsWith("mp4") ? { why: "turned" } : { why: "not-mp4" }) });
+  a.equal(await p.exportDecodeFrame(clip("c1", "m1", 0), 1), false, "phone footage stays on its element");
+  await a.rejects(p.exportDecodeFrame(clip("c2", "m2", 0), 1), (e) => e.code === "EXPORT_PICTURE_UNREADABLE");
+  a.match(slice("async function seekVideosTo(", "\nfunction "), /_fcExportVerify = !!runtime\.exportStrictSeek/);
+});
+
+/* ── frame trace (locating the +1 offset): off by default, records only, and shows the same frame taken twice ── */
+test("the frame trace is off unless asked, and then shows a frame taken twice (dup) and the one skipped (skipped)", () => {
+  const code = slice("function frameTraceOn() {", "function beginExportWindow(");
+  const make = () => new Function("runtime", "location", "localStorage", code + "; return { frameTraceOn, frameTrace };");
+  const runtime = {};
+  delete globalThis.__montclipFrameTrace; delete globalThis.__montclipFrameLog;
+  const off = make()(runtime, { search: "" }, { getItem: () => null });
+  a.equal(off.frameTraceOn(), false);
+  off.frameTrace({ clip: "c", ts: 1, asked: 1 }, 1 / 30);
+  a.equal(globalThis.__montclipFrameLog, undefined, "nothing recorded while off");
+  const on = make()(runtime, { search: "?frameTrace=1" }, { getItem: () => null });
+  a.equal(on.frameTraceOn(), true);
+  const old = console.info; console.info = () => { };
+  try {
+    on.frameTrace({ path: "direct", clip: "c", ts: 1.0, asked: 1.0 }, 1 / 30);
+    on.frameTrace({ path: "direct", clip: "c", ts: 1 + 2 / 30, asked: 1 + 1 / 30 }, 1 / 30);   // frame N+1 skipped: N+2 taken
+    on.frameTrace({ path: "direct", clip: "c", ts: 1 + 2 / 30, asked: 1 + 2 / 30 }, 1 / 30);   // …and taken again
+  } finally { console.info = old; }
+  const log = globalThis.__montclipFrameLog;
+  a.equal(log.length, 3);
+  a.equal(log[1].skipped, 1); a.equal(log[1].offset, 1);
+  a.equal(log[2].dup, true);
+  delete globalThis.__montclipFrameLog;
 });
