@@ -6,6 +6,10 @@ For developers and agent integrations. This page used to be the second half of t
 - Agent and API manual: [CLAUDE.md](../CLAUDE.md)
 - 中文说明见 [README（中文）](i18n/README.zh-CN.md)；本页技术内容暂只有英文。
 
+## Mobile editing in Cindy
+
+The Cindy embedded worker can use [guarded mobile cut, undo and redo](decisions/2026-12-14-mobile-cut.md) for the active project. The plugin must opt in after integration testing. Desktop version restore is unchanged.
+
 ## Diagrams
 
 <picture>
