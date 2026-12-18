@@ -312,11 +312,14 @@ test("seekVideosTo: an element whose callback says it is on the frame but holds 
   assert.equal(runtime.exportFrames.get("v")?.timestamp, 1e6, "frame 30 is what gets drawn, not 31");
 });
 
-test("holdElementFrame: a turned picture (phone footage) is checked, but the element is drawn as before", async () => {
+test("holdElementFrame: a turned picture keeps its verified VideoFrame instead of drawing the live element (#472)", async () => {
   let seeks = 0;
   const { runtime, holdElementFrame } = loadHold(async (e, mt) => { seeks++; e.holding = Math.round(mt * 30); });
   const el = Object.assign(holdingVideo(31), { rotation: 90 });
   await holdElementFrame({ id: "v" }, el, 1);
   assert.equal(seeks, 1, "still sought back onto the frame");
-  assert.equal(runtime.exportFrames.has("v"), false, "the element draws itself, turned");
+  const held = runtime.exportFrames.get("v");
+  assert.ok(held && !held.closed, "the verified VideoFrame itself is held for drawing");
+  assert.equal(held.timestamp, 1e6);
+  assert.equal(held.rotation, 90);
 });
