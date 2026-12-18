@@ -189,6 +189,61 @@ function createHistory({ projects, autoMinutes = 10, keepAuto = 30 }) {
     return readJSON(docPath(pid, entry(pid, v).v));
   }
 
+  // A single reversible cut for the active project. Never infer it from a
+  // version name, the latest history entry, or the editor's undo stack.
+  let pending = null;
+  const digest = doc => crypto.createHash("sha256").update(JSON.stringify(doc)).digest("hex");
+  function mobileCut(a) {
+    const { project, action, expectedRevision, from, to } = a || {};
+    const reject = (code, status = 409) => { throw Object.assign(new Error(code), { code, status }); };
+    const cutting = action === "cut";
+    if (typeof project !== "string" || !project || !Number.isSafeInteger(expectedRevision) ||
+        expectedRevision < 0 || expectedRevision === Number.MAX_SAFE_INTEGER ||
+        !["cut", "undo", "redo"].includes(action)) reject("INVALID_MOBILE_CUT", 400);
+    const fields = cutting ? ["from", "to"] : ["cutId", "version"];
+    if (Object.keys(a).some(k => !["action", "project", "expectedRevision", ...fields].includes(k)))
+      reject("INVALID_MOBILE_CUT", 400);
+    if (projects.peekActive() !== project) reject("PROJECT_CHANGED");
+    const current = projects.readRoot();
+    if ((current.revision ?? 0) !== expectedRevision) reject("STALE_REVISION");
+    const source = digest(current);
+    function target() {
+      if (!pending || pending.source !== source ||
+          Object.keys(pending.next).some(k => a[k] !== pending.next[k])) reject("CUT_MISMATCH");
+      let doc;
+      try { doc = get(project, a.version); }
+      catch { reject("CUT_SNAPSHOT_CHANGED"); }
+      if (digest(doc) !== pending.target) reject("CUT_SNAPSHOT_CHANGED");
+      return doc;
+    }
+    let doc;
+    if (cutting) {
+      if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from)
+        reject("INVALID_MOBILE_CUT", 400);
+      const result = require("./patch-transaction").evaluatePatch(current, {
+        projectId: project, baseRevision: expectedRevision, ops: [{ op: "extract", from, to }],
+      }, { allowedOps: ["extract"] });
+      if (!result.ok) reject(result.code);
+      if (!result.changed) reject("EMPTY_CUT");
+      doc = result.document;
+    } else doc = target();
+    const revision = expectedRevision + 1;
+    doc.revision = revision;
+    delete doc.lastBatchId;
+    const next = { project, cutId: cutting ? crypto.randomUUID() : a.cutId,
+      action: action === "undo" ? "redo" : "undo", expectedRevision: revision };
+    const resultHash = digest(doc);
+    projects.saveOpen(doc, { projectId: project, expectedRevision, beforeWrite(latest) {
+      // After the writer lease and project/revision check, before any history write.
+      if (digest(latest) !== source) reject("STALE_REVISION");
+      if (!cutting) target();
+      next.version = save(project, { doc: latest, kind: cutting ? "agent" : "restore",
+        name: cutting ? "Before mobile cut" : "Before mobile " + action }).version.v;
+    } });
+    pending = { source: resultHash, target: source, next: { ...next } };
+    return { project, revision, next };
+  }
+
   /* Write a version back. What was there is saved first, so a restore can be undone by restoring that. */
   function restore(pid, v) {
     pid = resolve(pid);
@@ -337,7 +392,7 @@ function createHistory({ projects, autoMinutes = 10, keepAuto = 30 }) {
     }
   }
 
-  return { list, get, save, restore, diff, update, remove, maybeAuto, beforeAgent, backup, importBackup, recover, act };
+  return { list, get, save, restore, mobileCut, diff, update, remove, maybeAuto, beforeAgent, backup, importBackup, recover, act };
 }
 
 module.exports = { createHistory, diffDocs, KINDS };

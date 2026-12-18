@@ -1431,6 +1431,22 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
+  if (embed && p === "/api/mobile-cut" && req.method === "POST") {
+    if (!embed.worker(req)) { sendJSON(res, 403, { error: "worker required" }); return; }
+    let a, out;
+    try { a = JSON.parse((await readBody(req)).toString("utf8")); }
+    catch { sendJSON(res, 400, { error: "body must be JSON" }); return; }
+    try { out = history.mobileCut(a); }
+    catch (e) {
+      const code = e.status ? e.code : "MOBILE_SAVE_FAILED";
+      sendJSON(res, e.status || 500, { error: code, code });
+      return;
+    }
+    broadcast("versions", JSON.stringify({ project: out.project, action: "save" }));
+    onFsChange();
+    sendJSON(res, 200, out);
+    return;
+  }
   if (p === "/api/versions" && req.method === "POST") {
     let a;
     try { a = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
