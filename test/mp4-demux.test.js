@@ -116,9 +116,28 @@ test("64-bit chunk offsets", () => {
   assert.deepEqual(mv.samples.map((s) => s.offset), [big, big + 10]);
 });
 
-test("a rotated track is refused, so the exporter keeps the <video> element", () => {
-  const rot90 = [0, 0x10000, 0, 0xffff0000, 0, 0, 0, 0, 0x40000000].map(be32);
-  assert.equal(M.parseMovie(movie({ stts: [[1, 33]], stsc: [[1, 1]], chunks: [0], sizes: [1], matrix: rot90 })), null);
+test("orthogonal rotated and mirrored tkhd matrices decode directly; non-orthogonal ones stay on <video>", () => {
+  const P = 0x10000, N = 0xffff0000, W = 0x40000000;
+  const cases = [
+    [[P, 0, 0, 0, P, 0, 0, 0, W],   0,   false, 640, 360],
+    [[0, N, 0, P, 0, 0, 0, 0, W],   270, false, 360, 640],
+    [[N, 0, 0, 0, N, 0, 0, 0, W],   180, false, 640, 360],
+    [[0, P, 0, N, 0, 0, 0, 0, W],   90,  false, 360, 640],
+    [[N, 0, 0, 0, P, 0, 0, 0, W],   0,   true,  640, 360],
+    [[P, 0, 0, 0, N, 0, 0, 0, W],   180, true,  640, 360],
+    [[0, P, 0, P, 0, 0, 0, 0, W],   90,  true,  360, 640],
+    [[0, N, 0, N, 0, 0, 0, 0, W],   270, true,  360, 640],
+  ];
+  for (const [m, rot, flip, dw, dh] of cases) {
+    const moov = movie({ stts: [[1, 33]], stsc: [[1, 1]], chunks: [0], sizes: [1], matrix: m.map(be32) });
+    assert.equal(M.turned(moov), false);
+    const mv = M.parseMovie(moov);
+    assert.deepEqual([mv.rotation, mv.flip, mv.displayWidth, mv.displayHeight], [rot, flip, dw, dh]);
+  }
+  const skew = [0x0b505, 0x0b505, 0, 0xffff4afb, 0x0b505, 0, 0, 0, W].map(be32);
+  const skewed = movie({ stts: [[1, 33]], stsc: [[1, 1]], chunks: [0], sizes: [1], matrix: skew });
+  assert.equal(M.turned(skewed), true);
+  assert.equal(M.parseMovie(skewed), null);
 });
 
 test("pasp: anamorphic pixels widen the display size, square pixels leave it alone", () => {
@@ -217,4 +236,23 @@ test("the encoder list is read from ffmpeg's own output", () => {
   assert.equal(have.has("aac"), true, "audio encoders count too");
   assert.equal(have.has("V....D"), false, "the flag column is not a name");
   assert.equal(have.has("h264_qsv"), false, "a missing encoder is missing, not guessed");
+});
+
+test("sampleTimes reads presentation order for VFR tracks even when tkhd is non-orthogonal", () => {
+  const nonOrtho = [0x0b504, 0x0b504, 0, 0xffff4afc, 0x0b504, 0, 0, 0, 0x40000000].map(be32);   // 45° matrix
+  const moov = movie({
+    stts: [[30, 33], [1, 10], [1, 100], [1, 33]],   // 30×33ms + 10ms = 1.000s, then VFR long frame [1.000, 1.100), then 1.100s
+    stss: [1],
+    stsc: [[1, 33]],
+    chunks: [100],
+    sizes: new Array(33).fill(10),
+    matrix: nonOrtho,
+  });
+  assert.equal(M.parseMovie(moov), null, "non-orthogonal matrix stays off direct VideoDecoder");
+  const tbl = M.sampleTimes(moov);
+  assert.ok(tbl && tbl.samples.length === 33);
+  const picked = tbl.samples[M.pickFrame(tbl.samples, tbl.order, 1.067)];
+  assert.equal(picked.pts, 1.000, "mt = 1.067 s inside [1.000, 1.100) picks the VFR long frame at 1.000 s");
+  const nextPicked = tbl.samples[M.pickFrame(tbl.samples, tbl.order, 1.100)];
+  assert.equal(nextPicked.pts, 1.100, "mt = 1.100 s advances to 1.100 s");
 });
