@@ -336,7 +336,7 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
 
 
   /** Official atomic save channel for ./project.json: checks writer lease, projectId, baseRevision / expectedRevision, and writes via non-fixed tmp. */
-  function saveOpen(doc, { projectId = null, expectedRevision = null, baseRevision = null, force = false, language = null, batchId = null } = {}) {
+  function saveOpen(doc, { projectId = null, expectedRevision = null, baseRevision = null, force = false, language = null, batchId = null, beforeWrite = null } = {}) {
     if (!doc || typeof doc !== "object") throw Object.assign(new Error("project must be an object"), { status: 400 });
     const checkAgainst = (cur, openId) => {
       const curRev = cur.revision || 0;
@@ -370,9 +370,10 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
         batchId,
         guard() {
           let latest = {};
-          try { latest = readJSON(projectFile); } catch {}
+          try { latest = readJSON(projectFile); } catch (e) { if (beforeWrite) throw e; }
           savedOpenId = peekActive();
           checkAgainst(latest, savedOpenId);
+          if (beforeWrite) beforeWrite(latest);
         },
       });
     } catch (e) {
