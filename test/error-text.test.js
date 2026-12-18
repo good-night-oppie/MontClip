@@ -272,7 +272,11 @@ test('the page: nothing raw on screen; the copy button with its small print; the
   const done = fnBody(app, 'function autoDoneHtml(');
   a.match(done, /data-as-act="retry-one"/); a.match(done, /data-as-act="copy-problem"/); a.match(done, /copyProblemNote/);
   a.ok(!/\.error\)|\.log\b|\.line\b/.test(done));
-  a.match(fnBody(app, 'function sayExportFailure('), /toastProblem\(sayError\(e, "export"\), uiText\("own\.export-failed-prefix"\)\)/);
+  // #472: the prefix is picked first (「没法开始导出：」 before anything is rendered, else 「导出失败：」), then said through toastProblem
+  const sayFail = fnBody(app, 'function sayExportFailure(');
+  a.match(sayFail, /uiText\("own\.export-failed-prefix"\)/);
+  a.match(sayFail, /const r = sayError\(e, "export"\);/);
+  a.match(sayFail, /toastProblem\(r, prefix\);/);
   a.ok(!/alert\(uiText\("own\.export-failed-prefix"\)/.test(app), 'no alert of an export failure');
   a.match(app, /toastAction\(uiText\("exportSaveFolderFailed"\), uiText\("btnOtherFolder"\)/, '#116: 〔换个文件夹〕 opens the save window again');
   const server = read('server/server.js');
