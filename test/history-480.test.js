@@ -322,14 +322,26 @@ async function embeddedWorker(t, dir) {
 test("restart on the same data rejects the old receipt despite matching project and revision", async t => {
   const dir = makeDataDir(t);
   let undo, before, history;
-  await t.test("first process commits and stops", async child => {
-    const { post, cut, versions, read } = await embeddedWorker(child, dir);
-    undo = (await (await post(cut)).json()).next;
-    before = await read();
-    history = await versions();
-    assert.equal(before.revision, undo.expectedRevision);
+  await t.test("first process commits and stops", async () => {
+    const stop = [];
+    const { post, cut, versions, read } = await embeddedWorker({ after: fn => stop.push(fn) }, dir);
+    try {
+      undo = (await (await post(cut)).json()).next;
+      before = await read();
+      history = await versions();
+      assert.equal(before.revision, undo.expectedRevision);
+    } finally { stop.forEach(fn => fn()); }
   });
-  const { post, versions, read, cut } = await embeddedWorker(t, dir);
+  // The first server is signalled, not awaited. Retry until it has released the data folder.
+  let second;
+  for (let i = 0; !second; i++) {
+    try { second = await embeddedWorker(t, dir); }
+    catch (e) {
+      if (i >= 40 || !/already editing/.test(e.message)) throw e;
+      await new Promise(r => setTimeout(r, 250));
+    }
+  }
+  const { post, versions, read, cut } = second;
   assert.equal(undo.project, cut.project);
   assert.deepEqual(await read(), before);
   const stale = await post(undo);
