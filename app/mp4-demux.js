@@ -101,8 +101,28 @@
     return null;
   }
 
-  /** Is the first video track turned or mirrored (phone footage)? parseMovie leaves those to the player (#472: the export
-   *  tells them from a file it simply cannot read). */
+  const ONE = 0x10000;
+  /** Orthogonal display matrix of a tkhd box (ISO/IEC 14496-12 §8.3.2.2) → WebCodecs { rotation, flip },
+   *  matching the orientation an HTMLVideoElement presents; null for non-orthogonal / perspective matrices. */
+  function trackTransform(b, tkhd) {
+    if (!tkhd) return { rotation: 0, flip: false };
+    const m = tkhd.body + (b[tkhd.body] === 1 ? 52 : 40);
+    if (m + 36 > tkhd.end) return null;
+    if (i32(b, m + 8) !== 0 || i32(b, m + 20) !== 0) return null;
+    const a = i32(b, m), b1 = i32(b, m + 4), c = i32(b, m + 12), d = i32(b, m + 16);
+    if (a ===  ONE && b1 ===    0 && c ===    0 && d ===  ONE) return { rotation: 0,   flip: false };
+    if (a ===    0 && b1 === -ONE && c ===  ONE && d ===    0) return { rotation: 270, flip: false };
+    if (a === -ONE && b1 ===    0 && c ===    0 && d === -ONE) return { rotation: 180, flip: false };
+    if (a ===    0 && b1 ===  ONE && c === -ONE && d ===    0) return { rotation: 90,  flip: false };
+    if (a === -ONE && b1 ===    0 && c ===    0 && d ===  ONE) return { rotation: 0,   flip: true  };
+    if (a ===  ONE && b1 ===    0 && c ===    0 && d === -ONE) return { rotation: 180, flip: true  };
+    if (a ===    0 && b1 ===  ONE && c ===  ONE && d ===    0) return { rotation: 90,  flip: true  };
+    if (a ===    0 && b1 === -ONE && c === -ONE && d ===    0) return { rotation: 270, flip: true  };
+    return null;
+  }
+
+  /** Does the first video track carry a non-orthogonal display matrix that VideoFrame({rotation, flip}) cannot express?
+   *  Orthogonal 0/90/180/270 + mirror phone footage is decoded directly; only exotic matrices stay on the player (#472). */
   function turned(moov) {
     const b = moov, root = { body: 0, end: b.length, type: "root" };
     const moovBox = child(b, root, "moov") || (fourcc(b, 4) === "moov" ? boxes(b)[0] : null);
@@ -112,13 +132,13 @@
       if (!hdlr || fourcc(b, hdlr.body + 8) !== "vide") continue;
       const tkhd = child(b, trak, "tkhd");
       if (!tkhd) return false;
-      const m = tkhd.body + (b[tkhd.body] === 1 ? 52 : 40);
-      return u32(b, m) !== 0x10000 || u32(b, m + 4) !== 0 || u32(b, m + 12) !== 0 || u32(b, m + 16) !== 0x10000;
+      return trackTransform(b, tkhd) === null;
     }
     return false;
   }
-  /** The first video track of a moov box: { codec, description, width, height,
-   *  displayWidth, displayHeight (pasp applied), timescale, samples: [{ offset, size, key, pts, dur }] in decode order }.
+  /** The first video track of a moov box: { codec, description, width, height, aspectWidth,
+   *  displayWidth, displayHeight (pasp + rotation applied), rotation, flip, timescale,
+   *  samples: [{ offset, size, key, pts, dur }] in decode order }.
    *  pts and dur are seconds on the presentation clock (edit list applied). */
   function parseMovie(moov) {
     const b = moov, root = { body: 0, end: b.length, type: "root" };
@@ -132,13 +152,8 @@
       if (!hdlr || fourcc(b, hdlr.body + 8) !== "vide") continue;
       const mdhd = path(b, trak, "mdia", "mdhd"), stbl = path(b, trak, "mdia", "minf", "stbl");
       if (!mdhd || !stbl) continue;
-      // A rotated or mirrored track (phone footage) is turned by the player, not
-      // by the decoder: leave those to the <video> element.
-      const tkhd = child(b, trak, "tkhd");
-      if (tkhd) {
-        const m = tkhd.body + (b[tkhd.body] === 1 ? 52 : 40);
-        if (u32(b, m) !== 0x10000 || u32(b, m + 4) !== 0 || u32(b, m + 12) !== 0 || u32(b, m + 16) !== 0x10000) return null;
-      }
+      const tr = trackTransform(b, child(b, trak, "tkhd"));
+      if (!tr) return null;   // non-orthogonal matrix: leave to the <video> element
       const v1 = b[mdhd.body] === 1;
       const timescale = v1 ? u32(b, mdhd.body + 20) : u32(b, mdhd.body + 12);
       const stsd = child(b, stbl, "stsd");
@@ -158,11 +173,36 @@
       const samples = sampleTable(b, stbl, timescale);
       if (!samples) continue;
       applyEdits(b, trak, samples, timescale, movieScale);
-      // pasp: non-square pixels (anamorphic). Display width = coded width × h / v.
+      // pasp: non-square pixels (anamorphic). Unrotated display width = coded width × h / v; 90°/270° swaps display axes.
       const pasp = boxes(b, entryBox.body + 78, entryBox.end).find((x) => x.type === "pasp");
       const hs = pasp ? u32(b, pasp.body) : 0, vs = pasp ? u32(b, pasp.body + 4) : 0;
-      const displayWidth = hs && vs && hs !== vs ? Math.round(width * hs / vs) : width;
-      return { codec, description, width, height, displayWidth, displayHeight: height, timescale, samples };
+      const aspectWidth = hs && vs && hs !== vs ? Math.round(width * hs / vs) : width;
+      const side = tr.rotation === 90 || tr.rotation === 270;
+      const displayWidth = side ? height : aspectWidth;
+      const displayHeight = side ? aspectWidth : height;
+      return { codec, description, width, height, aspectWidth, displayWidth, displayHeight, rotation: tr.rotation, flip: tr.flip, timescale, samples };
+    }
+    return null;
+  }
+
+  /** Presentation sample table { samples, order } of the first video track in a moov box, regardless of tkhd matrix or codec. */
+  function sampleTimes(moov) {
+    const b = moov, root = { body: 0, end: b.length, type: "root" };
+    const moovBox = child(b, root, "moov") || (fourcc(b, 4) === "moov" ? boxes(b)[0] : null);
+    if (!moovBox || child(b, moovBox, "mvex")) return null;
+    const mvhd = child(b, moovBox, "mvhd");
+    const movieScale = mvhd ? (b[mvhd.body] === 1 ? u32(b, mvhd.body + 20) : u32(b, mvhd.body + 12)) : 1000;
+    for (const trak of boxes(b, moovBox.body, moovBox.end).filter((x) => x.type === "trak")) {
+      const hdlr = path(b, trak, "mdia", "hdlr");
+      if (!hdlr || fourcc(b, hdlr.body + 8) !== "vide") continue;
+      const mdhd = path(b, trak, "mdia", "mdhd"), stbl = path(b, trak, "mdia", "minf", "stbl");
+      if (!mdhd || !stbl) continue;
+      const timescale = b[mdhd.body] === 1 ? u32(b, mdhd.body + 20) : u32(b, mdhd.body + 12);
+      if (!timescale) continue;
+      const samples = sampleTable(b, stbl, timescale);
+      if (!samples || !samples.length) continue;
+      applyEdits(b, trak, samples, timescale, movieScale);
+      return { samples, order: presentationOrder(samples) };
     }
     return null;
   }
@@ -275,5 +315,5 @@
     return 0;
   }
 
-  return { boxes, findMoov, parseMovie, turned, codecString, pickFrame, frameAt: pickFrame, SEEK_INSIDE_FRAME_S, presentationOrder, syncBefore };
+  return { boxes, findMoov, parseMovie, sampleTimes, turned, trackTransform, codecString, pickFrame, frameAt: pickFrame, SEEK_INSIDE_FRAME_S, presentationOrder, syncBefore };
 });
