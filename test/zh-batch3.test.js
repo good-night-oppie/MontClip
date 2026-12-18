@@ -128,7 +128,8 @@ test('static labels carry data-i18n markers and dynamic strings go through uiTex
  // both export paths say 导出失败：, then the failure in plain words (Deja, 2026-11-04: MontClipView.errorText), never the raw message;
  // so does realtime recording's AI background-removal refusal (#154; Deja, 2026-11-07: no export failure pops up)
  a.equal((app.match(/ sayExportFailure\(e\);/g)||[]).length,3,'both export paths and the realtime refusal say 导出失败：');
- a.match(app,/toastProblem\(sayError\(e, "export"\), uiText\("own\.export-failed-prefix"\)\)/);
+ a.match(app,/uiText\("own\.export-cant-start-prefix"\) : uiText\("own\.export-failed-prefix"\);\r?\n  const r = sayError\(e, "export"\);/); // #472: the prefix is picked first
+ a.match(app,/toastProblem\(r, prefix\);/);
  a.ok(/function refreshLocalizedViews\(\)/.test(app)&&/refreshLocalizedViews\(\)/.test(app.slice(app.indexOf('function updateMontClipView'))),'a language switch re-renders the dynamic texts');
 });
 
