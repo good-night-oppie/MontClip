@@ -251,13 +251,16 @@ test("a black / silent export: the queue row says the sentence with 〔复制问
   const app = fs.readFileSync(path.join(__dirname, "..", "app/app.js"), "utf8");
   const src = app.slice(app.indexOf("function renderQueue() {"), app.indexOf("function renderQueueProgress() {"));
   a.ok(src.length > 100, "renderQueue found");
+  // renderQueue asks this of every failed row (#472: the 〔帮我修好〕 button). Take the app's own one-line definition.
+  const repairCode = (app.match(/^const isPictureRepairCode = .*;$/m) || [])[0];
+  a.ok(repairCode, "isPictureRepairCode found");
   for (const language of ["zh-CN", "en"]) for (const k of Object.keys(BLANK)) {
     const els = {};
     const $ = (id) => (els[id] = els[id] || { textContent: "", innerHTML: "", disabled: false });
     const uiText = (key, vars) => V.t(language, key, vars);
     const q = { id: "q1", status: "failed", code: CODES[k], error: "blank.mp4: the exported file is black", label: "Web", name: "blank", spec: { container: "mp4" }, range: null };
     const run = new Function("$", "uiText", "MontClipView", "mcView", "Delivery", "deliveryFrame", "projectFps", "escapeHtml", "fmt", "exportQueue", "queueRunning",
-      src + "\nrenderQueue();");
+      repairCode + "\n" + src + "\nrenderQueue();");
     run($, uiText, V, { get: () => ({ language }) }, { CONTAINERS: { mp4: { ext: ".mp4" } }, describe: () => "1280×720" }, () => ({ outW: 1280, outH: 720 }), () => 30,
       (x) => String(x), (x) => String(x), [q], false);
     const html = els.exportQueueList.innerHTML;
