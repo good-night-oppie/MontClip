@@ -2721,6 +2721,14 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   name?, note?, final?}` → `{version}` · `delete {version}` → `{deleted}`. `GET /api/versions/file?project=&version=`
   is that version's document; `GET /api/projects/backup?id=` a project with all its versions (import it with
   `POST /api/projects {action:"import", project:<the backup>}`). SSE event `versions` (`{project, action}`). See "Versions".
+- `POST /api/mobile-cut` (Cindy embedded worker only, #480) takes
+  `{action:"cut", project, expectedRevision, from, to}` for the active project. Times are seconds,
+  using the existing `extract` operation. Success returns `{project, revision, next}`.
+  Keep `next` in the originating task. On explicit undo or redo, post that exact object
+  (action, project, cutId, version, expectedRevision) to the same route and replace it with the
+  returned one. Only the latest cut in this running engine is reversible. On conflict (409),
+  lost response or restart, discard the receipt and reload. Never substitute desktop undo
+  or ordinary version restore. See the #480 ADR for writer and integration limits.
 - `GET  /api/library?dir=sfx|elements|svg|fonts|presets|templates` — list library assets
 - `GET  /api/presets` · `GET /api/templates` — the saved presets / templates, validated (bad files skipped);
   `POST /api/presets {preset}` · `POST /api/templates {template}` — validate one and save it as
