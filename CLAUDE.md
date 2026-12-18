@@ -2721,6 +2721,14 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   name?, note?, final?}` → `{version}` · `delete {version}` → `{deleted}`. `GET /api/versions/file?project=&version=`
   is that version's document; `GET /api/projects/backup?id=` a project with all its versions (import it with
   `POST /api/projects {action:"import", project:<the backup>}`). SSE event `versions` (`{project, action}`). See "Versions".
+- `POST /api/mobile-cut` (Cindy embedded worker only, #480) takes
+  `{action:"cut", project, expectedRevision, from, to}` for the active project. Times are seconds,
+  using the existing `extract` operation. Success returns `{project, revision, next}`.
+  Keep `next` in the originating task. On explicit undo or redo, post that exact object
+  (action, project, cutId, version, expectedRevision) to the same route and replace it with the
+  returned one. Only the latest cut in this running engine is reversible. On conflict (409),
+  lost response or restart, discard the receipt and reload. Never substitute desktop undo
+  or ordinary version restore. See the #480 ADR for writer and integration limits.
 - `GET  /api/library?dir=sfx|elements|svg|fonts|presets|templates` — list library assets
 - `GET  /api/presets` · `GET /api/templates` — the saved presets / templates, validated (bad files skipped);
   `POST /api/presets {preset}` · `POST /api/templates {template}` — validate one and save it as
@@ -3147,14 +3155,13 @@ Export is the Export button → dialog, or `montclip_export` from an agent (belo
    ffmpeg, or WebCodecs is unavailable. Plays the timeline once and records it;
    keep the tab focused.
 
-Fast and WebCodecs export decode MP4 / MOV clips with WebCodecs
-(`mp4-demux.js` + `VideoDecoder`), frame-exact. Both read a frame by one rule
-(`MontClipMp4.pickFrame`: the latest frame at or before the wanted moment + 1 ms). Rotated phone footage and AI
-background removal (`bgRemove`) clips use the `<video>` element; any other file that can't be read this way (MKV, WebM,
+Fast and WebCodecs export decode MP4 / MOV clips (including orthogonal rotated / mirrored phone footage via `tkhd` display matrices) with WebCodecs
+(`mp4-demux.js` + `VideoDecoder`), frame-exact. Both direct decode and `<video>` seek read a frame by one rule
+(`MontClipMp4.pickFrame`: the latest frame at or before the wanted moment + 1 ms). AI
+background removal (`bgRemove`) clips (and any non-orthogonal `tkhd` track) use the `<video>` element, pausing on each target frame and holding the timestamp-verified `VideoFrame` (or a frozen `<canvas>` copy for `bgRemove` mask + draw) instead of drawing the live element; any other file that can't be read frame by frame (MKV, WebM,
 fragmented MP4, a codec the decoder lacks) stops the export before anything is rendered (`EXPORT_CANT_START_PICTURE`,
 all such clips in one sentence), and a decode error or a frame that doesn't arrive in time stops it with a code
-(`EXPORT_PICTURE_UNREADABLE`, `EXPORT_CUTOUT_FRAME_LOST`) — there is no quiet fallback (#472). 〔帮我修好〕 saves a copy
-that reads.
+(`EXPORT_PICTURE_UNREADABLE`, `EXPORT_CUTOUT_FRAME_LOST`, `EXPORT_FRAME_NOT_PRESENTED`) — there is no quiet fallback (#472). `EXPORT_CANT_START_PICTURE` and `EXPORT_PICTURE_UNREADABLE` stay pinned with a 〔帮我修好〕 button that batch-saves readable copies.
 
 The exported span is chosen in the Export dialog (**Range**: Entire
 timeline / IN–OUT). IN–OUT is the default when `inPoint` / `outPoint` are
