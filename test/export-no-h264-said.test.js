@@ -22,7 +22,7 @@ function world(language) {
   };
   vm.createContext(context);
   vm.runInContext([line('const uiText = '), fn('function escapeHtml('), line('const autoSay = '), fn('function sayError('), fn('function toastProblem('),
-    fn('function renderQueue('), line('const autoDoneItems = '), fn('function autoDoneHtml('), line('const exportRefusalCode = ')].join('\n')
+    line('const isPictureRepairCode = '), fn('function renderQueue('), line('const autoDoneItems = '), fn('function autoDoneHtml('), line('const exportRefusalCode = ')].join('\n')
     + '\nthis.uiText = uiText; this.sayError = sayError; this.toastProblem = toastProblem; this.renderQueue = renderQueue; this.autoDoneHtml = autoDoneHtml; this.exportRefusalCode = exportRefusalCode;', context);
   return { context, said, els };
 }

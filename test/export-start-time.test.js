@@ -54,11 +54,13 @@ test.after(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); })
 async function exportThrough(t, media) {
   const data = makeDataDir(t, seedProject({ media: [], clips: [] }));
   fs.mkdirSync(path.join(data, "media"), { recursive: true });
-  fs.copyFileSync(path.join(dir, "obs-3600.mkv"), path.join(data, "media", "obs-3600.mkv"));
+  // The export reads frames from MP4 + H.264 only (an MKV is stopped before it starts, #472), so the export itself runs on
+  // an MP4 that starts at 3600 s too (test/fixtures/h264-synthetic: same picture, same beeps, same 3600 s start).
+  fs.copyFileSync(path.join(__dirname, "fixtures", "h264-synthetic", "obs-3600.mp4"), path.join(data, "media", "obs-3600.mp4"));
   const { base } = await startServer(t, data, { MONTCLIP_NO_FS_WATCH: "1" });
   const doc = await (await fetch(base + "/api/project")).json();
   Object.assign(doc, { name: "start", width: 320, height: 180, fps: FPS, revision: (doc.revision || 0) + 1,
-    media: [{ id: "m", name: "obs-3600.mkv", kind: "video", src: "/media/obs-3600.mkv", width: 320, height: 180, ...media }],
+    media: [{ id: "m", name: "obs-3600.mp4", kind: "video", src: "/media/obs-3600.mp4", width: 320, height: 180, ...media }],
     clips: [{ id: "v", kind: "video", mediaId: "m", track: "V1", start: 0, in: 0, duration: SECONDS, props: { volume: 0 } },
       { id: "a", kind: "audio", mediaId: "m", track: "A1", start: 0, in: 0, duration: SECONDS }] });
   a.equal((await fetch(base + "/api/project", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(doc) })).status, 200);
@@ -190,7 +192,7 @@ test("the editor reads every player and the export's decoder on media time, and 
   const app = fs.readFileSync(path.join(__dirname, "..", "app/app.js"), "utf8");
   a.match(app, /el\._fcSrc = src;\n  setPlayerStart\(el, playerStart\(m, src\)\);/, "the timeline's players");
   a.match(app, /setPlayerStart\(el, playerStart\(m, want\)\);/, "the Source monitor");
-  a.match(app, /src\.frameAt\(mediaTimeAt\(c, t\) \+ playerStart\(m, m && m\.src\)\)/, "the MP4 decoder of the export");
+  a.match(app, /const asked = mediaTimeAt\(c, t\) \+ playerStart\(m, m && m\.src\);\s+const fr = await src\.frameAt\(asked\)/, "the MP4 decoder of the export");
   a.match(app, /\.then\(\(buf\) => \(off \? shiftAudioBuffer\(buf, off\) : buf\)\)/, "the decoded sound");
   a.match(app, /await mediaInfoSettled\(\);\n    const silent = \[\];\n    const wav = await renderAudioMix\(t0, t1, \{ silent \}\);/, "an export waits for the files' details");
   a.equal((app.match(/check: \{ \.\.\.exportCheckPlan\(t0, t1\), silent \}/g) || []).length, 3, "every export sends its self-check plan");
@@ -249,13 +251,16 @@ test("a black / silent export: the queue row says the sentence with 〔复制问
   const app = fs.readFileSync(path.join(__dirname, "..", "app/app.js"), "utf8");
   const src = app.slice(app.indexOf("function renderQueue() {"), app.indexOf("function renderQueueProgress() {"));
   a.ok(src.length > 100, "renderQueue found");
+  // renderQueue asks this of every failed row (#472: the 〔帮我修好〕 button). Take the app's own one-line definition.
+  const repairCode = (app.match(/^const isPictureRepairCode = .*;$/m) || [])[0];
+  a.ok(repairCode, "isPictureRepairCode found");
   for (const language of ["zh-CN", "en"]) for (const k of Object.keys(BLANK)) {
     const els = {};
     const $ = (id) => (els[id] = els[id] || { textContent: "", innerHTML: "", disabled: false });
     const uiText = (key, vars) => V.t(language, key, vars);
     const q = { id: "q1", status: "failed", code: CODES[k], error: "blank.mp4: the exported file is black", label: "Web", name: "blank", spec: { container: "mp4" }, range: null };
     const run = new Function("$", "uiText", "MontClipView", "mcView", "Delivery", "deliveryFrame", "projectFps", "escapeHtml", "fmt", "exportQueue", "queueRunning",
-      src + "\nrenderQueue();");
+      repairCode + "\n" + src + "\nrenderQueue();");
     run($, uiText, V, { get: () => ({ language }) }, { CONTAINERS: { mp4: { ext: ".mp4" } }, describe: () => "1280×720" }, () => ({ outW: 1280, outH: 720 }), () => 30,
       (x) => String(x), (x) => String(x), [q], false);
     const html = els.exportQueueList.innerHTML;
@@ -268,7 +273,7 @@ test("a black / silent export: the queue row says the sentence with 〔复制问
   }
   // the clicks: the row's button copies through #129's redaction; the agent's job is failed, never done
   a.match(app, /if \(c\) \{ copyProblem\(sayError\(q, "export-queue"\)\); return; \}/);
-  a.match(app, /if \(r\.known && !r\.copy\) toast\(prefix \+ r\.text\);\n  else toastAction\(\(r\.copy \? "" : prefix\) \+ r\.text, uiText\("btnCopyProblem"\), \(\) => copyProblem\(r\), uiText\("copyProblemNote"\)\);/);
+  a.match(app, /if \(r\.known && !r\.copy\) toast\(prefix \+ r\.text\);\n  else toastAction\(\(r\.copy && !r\.prefixed \? "" : prefix\) \+ r\.text, uiText\("btnCopyProblem"\), \(\) => copyProblem\(r\), uiText\("copyProblemNote"\)\);/);
   a.match(app, /toastAction\(blank\.copy \? blank\.text : msg, uiText\("btnCopyProblem"\)/, "the queue's summary when none made it");
   a.match(app, /\.\.\.\(o \? \{ code: o\.code \}/, "an output's own code reaches the queue");
   a.match(app, /if \(!end\.src\) throw exportEndError\(end, "encode failed"\);/, "the export stops before any save window opens");

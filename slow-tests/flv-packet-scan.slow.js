@@ -204,7 +204,8 @@ test("⑥ export: a decoder error on damaged bytes stops the export with a plain
   const app = fs.readFileSync(path.join(__dirname, "..", "app/app.js"), "utf8");
   const at = app.indexOf("async function exportDecodeFrame("), body = app.slice(at, app.indexOf("\nasync function seekVideosTo(", at));
   assert.match(body, /e\.name === "EncodingError"[\s\S]*?throw Object\.assign\(new Error\(MontClipView\.t\(mcView\.get\(\)\.language, "exportSourceDamaged"/);
-  assert.ok(body.indexOf('"EncodingError"') < body.indexOf("falls back to its element"), "checked before the fallback");
+  assert.ok(body.indexOf('"EncodingError"') < body.indexOf("export decode failed:"), "checked first, then every other decode error stops the export too (#472: no fallback to the element)");
+  assert.doesNotMatch(body, /using the video element/);
   const V2 = require("../ui-preferences");
   assert.match(V2.t("zh-CN", "exportSourceDamaged", { name: "早早晴.flv", at: "00:12:03" }), /^这次没导出来：「早早晴\.flv」在 00:12:03 附近有一段画面坏了/);
 });

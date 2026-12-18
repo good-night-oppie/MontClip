@@ -7,6 +7,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const { ROOT } = require("./helpers");
 
+globalThis.MontClipMp4 = require("../app/mp4-demux");   // app.js reads the seek offset from it (#472)
 const SRC = fs.readFileSync(path.join(ROOT, "app/app.js"), "utf8");
 
 function slice(startMarker, endMarker) {
@@ -126,7 +127,8 @@ test("playAdvanceVideo: hard-seeks when presented picture overshoots target", as
    frame) or presents it late must not fail the export. */
 const HARD = slice("function sameSourceFrame(", "/** Play forward until");
 function loadHard() {
-  return new Function(`${WAIT_HELPERS}
+  return new Function(`const runtime = {};
+    ${WAIT_HELPERS}
     function assignVideoTime(el, mt) { el.currentTime = mt; }
     ${HARD}
     return { hardSeekVideo, sameSourceFrame };`)();
@@ -248,7 +250,8 @@ class FakeVideoFrame {
 FakeVideoFrame.made = [];
 function loadHold(seek) {
   const runtime = { exportHeld: new Map(), exportFrames: new Map() };
-  const fns = new Function("runtime", "VideoFrame", "hardSeekVideo", `${HOLD}
+  const fns = new Function("runtime", "VideoFrame", "hardSeekVideo", `const frameTraceOn = () => false, frameTrace = () => {};   // the page's optional trace is off here
+    ${HOLD}
     return { holdElementFrame, dropHeldFrame };`)(runtime, FakeVideoFrame, seek);
   return { runtime, ...fns };
 }
@@ -301,6 +304,7 @@ test("seekVideosTo: an element whose callback says it is on the frame but holds 
     const hardSeekVideo = async (e, mt) => { e.holding = Math.round(mt * 30); };
     const EXPORT_JOB_PAGE = false, exportPlayerNeeded = () => true, clipEnd = (c) => c.start + c.duration, releaseClipEl = () => {};
     const presentedClose = (e, mt, eps) => e._fcPresentedTime != null && Math.abs(e._fcPresentedTime - mt) <= eps;
+    const frameTraceOn = () => false, frameTrace = () => {};
     ${HOLD}
     ${slice("async function seekVideosTo(", "function encodeWAV(")}
     return seekVideosTo;`)(el, clip, runtime, FakeVideoFrame);
@@ -308,11 +312,14 @@ test("seekVideosTo: an element whose callback says it is on the frame but holds 
   assert.equal(runtime.exportFrames.get("v")?.timestamp, 1e6, "frame 30 is what gets drawn, not 31");
 });
 
-test("holdElementFrame: a turned picture (phone footage) is checked, but the element is drawn as before", async () => {
+test("holdElementFrame: a turned picture keeps its verified VideoFrame instead of drawing the live element (#472)", async () => {
   let seeks = 0;
   const { runtime, holdElementFrame } = loadHold(async (e, mt) => { seeks++; e.holding = Math.round(mt * 30); });
   const el = Object.assign(holdingVideo(31), { rotation: 90 });
   await holdElementFrame({ id: "v" }, el, 1);
   assert.equal(seeks, 1, "still sought back onto the frame");
-  assert.equal(runtime.exportFrames.has("v"), false, "the element draws itself, turned");
+  const held = runtime.exportFrames.get("v");
+  assert.ok(held && !held.closed, "the verified VideoFrame itself is held for drawing");
+  assert.equal(held.timestamp, 1e6);
+  assert.equal(held.rotation, 90);
 });

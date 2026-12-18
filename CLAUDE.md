@@ -3155,9 +3155,13 @@ Export is the Export button → dialog, or `montclip_export` from an agent (belo
    ffmpeg, or WebCodecs is unavailable. Plays the timeline once and records it;
    keep the tab focused.
 
-Fast and WebCodecs export decode MP4 / MOV clips with WebCodecs
-(`mp4-demux.js` + `VideoDecoder`), frame-exact. Fragmented, rotated or
-undecodable files and `bgRemove` clips fall back to the `<video>` element.
+Fast and WebCodecs export decode MP4 / MOV clips (including orthogonal rotated / mirrored phone footage via `tkhd` display matrices) with WebCodecs
+(`mp4-demux.js` + `VideoDecoder`), frame-exact. Both direct decode and `<video>` seek read a frame by one rule
+(`MontClipMp4.pickFrame`: the latest frame at or before the wanted moment + 1 ms). AI
+background removal (`bgRemove`) clips (and any non-orthogonal `tkhd` track) use the `<video>` element, pausing on each target frame and holding the timestamp-verified `VideoFrame` (or a frozen `<canvas>` copy for `bgRemove` mask + draw) instead of drawing the live element; any other file that can't be read frame by frame (MKV, WebM,
+fragmented MP4, a codec the decoder lacks) stops the export before anything is rendered (`EXPORT_CANT_START_PICTURE`,
+all such clips in one sentence), and a decode error or a frame that doesn't arrive in time stops it with a code
+(`EXPORT_PICTURE_UNREADABLE`, `EXPORT_CUTOUT_FRAME_LOST`, `EXPORT_FRAME_NOT_PRESENTED`) — there is no quiet fallback (#472). `EXPORT_CANT_START_PICTURE` and `EXPORT_PICTURE_UNREADABLE` stay pinned with a 〔帮我修好〕 button that batch-saves readable copies.
 
 The exported span is chosen in the Export dialog (**Range**: Entire
 timeline / IN–OUT). IN–OUT is the default when `inPoint` / `outPoint` are

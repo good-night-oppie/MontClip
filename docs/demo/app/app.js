@@ -111,6 +111,7 @@ function toastProblemSent() {
   line.append(before, mail, after);
   els.toast.textContent = "";
   els.toast.append(line);
+  els.toast.classList.remove("held", "pinned");
   els.toast.classList.add("show", "has-action");
   clearTimeout(toastTimer);
   if (!toastHold) toastHold = holdToast(els.toast, () => { if (els.toast.classList.contains("has-action")) els.toast.classList.remove("show", "has-action"); });
@@ -121,7 +122,7 @@ function toastProblemSent() {
  *  is, without the prefix. */
 function toastProblem(r, prefix = "") {
   if (r.known && !r.copy) toast(prefix + r.text);
-  else toastAction((r.copy ? "" : prefix) + r.text, uiText("btnCopyProblem"), () => copyProblem(r), uiText("copyProblemNote"));
+  else toastAction((r.copy && !r.prefixed ? "" : prefix) + r.text, uiText("btnCopyProblem"), () => copyProblem(r), uiText("copyProblemNote"));
 }
 /** Simple mode: no tooltip offers a shortcut it holds back (Deja, #55); advanced mode shows the full text again. The
  *  full tooltip is kept beside the shown one, and a tooltip rewritten since (a new language) is taken as the full one. */
@@ -1532,8 +1533,9 @@ function holdToast(el, hide) {
   };
   return { start: () => { stop(); since = Date.now(); timer = setTimeout(tick, 250); }, stop };
 }
-/** The held toasts (〔撤销〕 ones, and toastHeld) go when their time is up; a plain toast shown since keeps its own timer. */
+/** The held toasts (〔撤销〕 ones, and toastHeld) go when their time is up; a plain or pinned toast shown since stays. */
 function hideHeldToast() {
+  if (els.toast.classList.contains("pinned")) return;
   if (els.toast.classList.contains("has-action") || els.toast.classList.contains("held")) els.toast.classList.remove("show", "has-action", "held");
 }
 /** A line she must read to the end, with no button (VV, #221, 2026-11-07): it stays UNDO_TOAST_MS like a 〔撤销〕 toast,
@@ -1541,7 +1543,7 @@ function hideHeldToast() {
 function toastHeld(msg) {
   if (!els.toast) return;
   els.toast.textContent = msg;
-  els.toast.classList.remove("has-action");
+  els.toast.classList.remove("has-action", "pinned");
   els.toast.classList.add("show", "held");
   clearTimeout(toastTimer);
   if (!toastHold) toastHold = holdToast(els.toast, hideHeldToast);
@@ -1550,7 +1552,7 @@ function toastHeld(msg) {
 function toast(msg) {
   if (EXPORT_WORKER) { bgWorker?.hooks.toast(msg); return; }   // nobody looks at an export page: the editor says it
   if (!els.toast) return;
-  els.toast.classList.remove("held");
+  els.toast.classList.remove("held", "has-action", "pinned");
   els.toast.textContent = msg;
   els.toast.classList.add("show");
   if (toastHold) toastHold.stop();
@@ -4170,6 +4172,15 @@ async function repairMediaFile(m) {
   renderBin();
   if (j && j.status === "cancelled") return;
   toast(uiText(j && j.error && j.error.code === "REPAIR_ENCODER_MISSING" ? "own.repair-encoder-missing" : "own.repair-failed", { name: m.name }));
+}
+async function repairMediaBatch(mediaIds) {
+  const seen = new Set();
+  for (const id of Array.isArray(mediaIds) ? mediaIds : []) {
+    if (typeof id !== "string" || !id || seen.has(id)) continue;
+    seen.add(id);
+    const m = getMedia(id);
+    if (m) await repairMediaFile(m);
+  }
 }
 async function cancelRepair(mediaId) {
   const st = repairing.get(mediaId);
@@ -13117,6 +13128,7 @@ function toastAction(msg, label, onClick, note = "") {
   btn.addEventListener("click", () => { els.toast.classList.remove("show", "has-action"); onClick(); }, { once: true });
   els.toast.append(span, " ", btn);
   if (note) { const small = document.createElement("small"); small.className = "toast-note"; small.textContent = note; els.toast.append(small); }
+  els.toast.classList.remove("held", "pinned");
   els.toast.classList.add("show", "has-action");
   clearTimeout(toastTimer);
   if (!toastHold) toastHold = holdToast(els.toast, hideHeldToast);
@@ -13135,10 +13147,35 @@ function toastActions(msg, actions) {
     btn.addEventListener("click", () => { els.toast.classList.remove("show", "has-action"); onClick(); }, { once: true });
     els.toast.append(" ", btn);
   }
+  els.toast.classList.remove("held", "pinned");
   els.toast.classList.add("show", "has-action");
   clearTimeout(toastTimer);
   if (!toastHold) toastHold = holdToast(els.toast, hideHeldToast);
   toastHold.start();
+}
+function closeToast() {
+  if (toastHold) toastHold.stop();
+  clearTimeout(toastTimer);
+  if (els.toast) els.toast.classList.remove("show", "has-action", "held", "pinned");
+}
+/** A toast that stays on screen until its action button or × is clicked (no 3.2 s or 8 s auto-hide; #472). */
+function toastPinned(msg, label, onClick, tip = "") {
+  if (EXPORT_WORKER) { bgWorker?.hooks.toast(msg); return; }
+  if (!els.toast) return;
+  if (toastHold) toastHold.stop();
+  clearTimeout(toastTimer);
+  els.toast.textContent = "";
+  const span = document.createElement("span"), btn = document.createElement("button"), x = document.createElement("button");
+  span.textContent = msg;
+  btn.type = "button"; btn.className = "btn tiny toast-action"; btn.dataset.toastRepair = ""; btn.textContent = label;
+  if (tip) btn.title = tip;
+  btn.addEventListener("click", () => { closeToast(); onClick(); }, { once: true });
+  x.type = "button"; x.className = "btn tiny toast-close"; x.dataset.toastClose = ""; x.textContent = "×";
+  x.setAttribute("aria-label", MontClipView.text[mcView.get().language].close);
+  x.addEventListener("click", closeToast, { once: true });
+  els.toast.append(span, " ", btn, " ", x);
+  els.toast.classList.remove("held");
+  els.toast.classList.add("show", "has-action", "pinned");
 }
 
 /* step 4: export — the ticked parts put on the timeline (one undo step), then one file each through the export queue */
@@ -15155,8 +15192,8 @@ function noteExportBgRemove(range = exportRange(), realtime = false) {
   if (c && (!bgSeg.seg || realtime)) throw bgRemoveExportError(c.id, realtime);
 }
 /** The first clip in the range whose picture uses AI background removal (also by a keyframe), or undefined. */
-function exportBgRemoveClip(range = exportRange()) {
-  return mediaClips().find((c) => {
+function exportBgRemoveClip(range = exportRange(), only = null) {
+  return (only ? [only] : mediaClips()).find((c) => {
     if (!clipRenders(c) || (c.kind !== "video" && c.kind !== "image")) return false;
     const start = Math.max(c.start, range.start), end = Math.min(clipEnd(c), range.end);
     if (start >= end) return false;
@@ -15178,7 +15215,7 @@ async function requestMask(clipId, el, force = false) {
   bgSeg.pending++;
   const task = bgSeg.queue.then(async () => {
     if (force) bgSeg.masks.delete(clipId); // a stale preview mask cannot certify this frame
-    if (!el || (el.videoWidth || el.naturalWidth || 0) === 0) {
+    if (!el || (el.videoWidth || el.naturalWidth || el.width || 0) === 0) {
       if (force) throw bgRemoveExportError(clipId);
       return;
     }
@@ -17025,7 +17062,8 @@ function drawClipPicture(c, W, H, t, layered) {
       ctx2d.roundRect(-dw / 2, -dh / 2, dw, dh, Math.min(+p.cornerRadius, dw / 2, dh / 2));
       ctx2d.clip();
     }
-    if (p.bgRemove && c.kind === "video") requestMask(c.id, src); // refresh person mask
+    if (c.kind === "video" && runtime.frameTraceDrawn === null) traceDrawnSource(c, src, sw, sh);   // #472 level 3: what is drawn
+    if (p.bgRemove && c.kind === "video" && !state.rendering) requestMask(c.id, src); // refresh person mask (exports await it in prepareFrameAssets)
     if (p.bgRemove && c.kind === "image" && !bgSeg.masks.get(c.id)) requestMask(c.id, src);
     ctx2d.filter = buildFilter(p);
     const grade = activeGrade(c, p, t), matte = gradeMatte(c);
@@ -20955,6 +20993,96 @@ function syncExportRangeUi() {
 /* ── Fast export ── */
 let renderCancelled = false;
 let exportAbort = null;
+/** The export was cancelled (the button, the job's cancel, or the abort signal). A frame wait looks at this so Cancel works
+ *  while it waits, however slow the machine is (#472). */
+function exportStopped() { return renderCancelled || !!(exportAbort && exportAbort.signal.aborted); }
+/** Frame trace (#472 locating the +1 offset): OFF unless the page is opened with ?frameTrace=1 or localStorage["montclip.frameTrace"]
+ *  is "1" (or globalThis.__montclipFrameTrace is set before the export). It only RECORDS what each export frame took; nothing the
+ *  export does depends on it. One record per frame taken: {path: "direct"|"element", clip, t (timeline), asked (media time asked
+ *  for), ts (the frame's own time), offset (ts - asked, in frames of the file), dup (same ts as this clip's previous frame),
+ *  skipped (frames between the previous ts and this one, 0 = none), + the path's own fields}. Read globalThis.__montclipFrameLog;
+ *  each record is also written as one console.info line starting "[frameTrace] ". */
+function frameTraceOn() {
+  if (globalThis.__montclipFrameTrace) return true;
+  try { return new URLSearchParams(location.search).get("frameTrace") === "1" || localStorage.getItem("montclip.frameTrace") === "1"; } catch { return false; }
+}
+function frameTrace(rec, frameDur) {
+  if (!frameTraceOn()) return;
+  const last = (runtime.frameTraceLast || (runtime.frameTraceLast = new Map()));
+  const prev = last.get(rec.clip);
+  rec.dup = prev != null && Math.abs(prev - rec.ts) < 1e-6;
+  rec.skipped = prev != null && frameDur > 0 ? Math.round((rec.ts - prev) / frameDur) - 1 : null;
+  rec.offset = frameDur > 0 ? +((rec.ts - rec.asked) / frameDur).toFixed(3) : null;
+  last.set(rec.clip, rec.ts);
+  const log = (globalThis.__montclipFrameLog || (globalThis.__montclipFrameLog = []));
+  log.push(rec);
+  console.info("[frameTrace] " + JSON.stringify(rec));
+}
+/** Submit trace (#472, read-only, same switch as frameTrace; level 2 = ?frameTrace=2, localStorage "2" or __montclipFrameTrace = 2).
+ *  frameTrace above records what a clip's element/decoder GAVE; this records what an export frame is made of when it LEAVES for the
+ *  encoder: one {path:"submit"} record per export frame f (in order): f, t, len and jpeg (first 8 bytes of the SHA-256 of the exact
+ *  JPEG bytes handed to the uploader), sameAsPrev (those bytes equal frame f-1's: the same picture submitted twice), and for every
+ *  clip whose picture is drawn from its <video> element (not held as a VideoFrame): drawn = {clip, ts (the element's own frame time
+ *  right after drawFrame, via a VideoFrame that is closed at once), ct (currentTime), paused}. Level 2 also keeps the bytes in
+ *  globalThis.__montclipFrameJpegs[f] so a test can read what each submitted picture shows. Nothing is written to disk or sent
+ *  anywhere, no time stamp or picture is changed. The JPEG path has no time stamp of its own: the encoder's time is f / fps. */
+function frameTraceLevel() {
+  const g = globalThis.__montclipFrameTrace;
+  if (g) return g === 3 || g === "3" ? 3 : g === 2 || g === "2" ? 2 : 1;
+  try {
+    const q = new URLSearchParams(location.search).get("frameTrace"), l = localStorage.getItem("montclip.frameTrace");
+    return q === "3" || l === "3" ? 3 : q === "2" || l === "2" ? 2 : q === "1" || l === "1" ? 1 : 0;
+  } catch { return 0; }
+}
+function observeDrawnElements(t) {
+  const out = [];
+  if (typeof VideoFrame !== "function" || !runtime.clipEls) return out;
+  for (const c of mediaClips()) {
+    const el = runtime.clipEls.get(c.id);
+    if (!el || !el._fcExportVerify || !activeAt(c, t) || (runtime.exportHeld && runtime.exportHeld.has(c.id))) continue;
+    let ts = null;
+    try { const fr = new VideoFrame(el); ts = fr.timestamp / 1e6 - (el._fcStart || 0); fr.close(); } catch { }
+    out.push({ clip: c.id, ts, ct: el.currentTime, paused: !!el.paused });
+  }
+  return out;
+}
+/** Level 3 (?frameTrace=3): what the compositor actually DREW from a video clip's source. Called from drawClip right where the source is
+ *  chosen, in the same synchronous run as the draw that follows, only while an export frame is armed (runtime.frameTraceDrawn === null).
+ *  It draws the same source (the held VideoFrame, or the <video> element itself with its rotation) into a 128-wide gray thumbnail with
+ *  the same drawImage call, and notes the element's own frame time through a VideoFrame closed at once. The thumbnail is kept by export
+ *  frame in globalThis.__montclipFrameThumbs[f]. Read-only: the thumbnail is a copy, nothing drawn or timed by the export changes. */
+function traceDrawnSource(c, src, sw, sh) {
+  const armed = runtime.frameTraceDrawn === null;
+  if (!armed || !src || !sw || !sh || typeof OffscreenCanvas !== "function") return;
+  const w = 128, h = Math.max(1, Math.round(w * sh / sw));
+  let gray = null, ts = null;
+  try {
+    const cv = new OffscreenCanvas(w, h), x = cv.getContext("2d", { willReadFrequently: true });
+    x.drawImage(src, 0, 0, w, h);
+    const px = x.getImageData(0, 0, w, h).data;
+    gray = new Uint8Array(w * h);
+    for (let i = 0; i < gray.length; i++) gray[i] = (px[i * 4] * 77 + px[i * 4 + 1] * 150 + px[i * 4 + 2] * 29) >> 8;
+  } catch { }
+  const isEl = typeof HTMLVideoElement === "function" && src instanceof HTMLVideoElement;
+  if (isEl && typeof VideoFrame === "function") {
+    try { const fr = new VideoFrame(src); ts = fr.timestamp / 1e6 - (src._fcStart || 0); fr.close(); } catch { }
+  } else if (src && typeof src.timestamp === "number") ts = src.timestamp / 1e6 - (runtime.clipEls && runtime.clipEls.get(c.id) && runtime.clipEls.get(c.id)._fcStart || 0);
+  runtime.frameTraceDrawn = { clip: c.id, kind: isEl ? "element" : "frame", ts, ct: isEl ? src.currentTime : null, w, h, gray };
+}
+async function frameTraceSubmit(rec, buf, level) {
+  const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  rec.path = "submit"; rec.len = u8.byteLength;
+  try {
+    const d = new Uint8Array(await crypto.subtle.digest("SHA-256", u8));
+    rec.jpeg = Array.from(d.subarray(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch { rec.jpeg = null; }
+  const st = runtime.frameTraceSubmit || (runtime.frameTraceSubmit = { prev: null });
+  rec.sameAsPrev = st.prev != null && rec.jpeg != null && st.prev === rec.jpeg;
+  st.prev = rec.jpeg;
+  if (level >= 2) (globalThis.__montclipFrameJpegs || (globalThis.__montclipFrameJpegs = {}))[rec.f] = u8;
+  (globalThis.__montclipFrameLog || (globalThis.__montclipFrameLog = [])).push(rec);
+  console.info("[frameTrace] " + JSON.stringify(rec));
+}
 function beginExportWindow(fps) {
   exportWindow = exportRange(fps);
   return exportWindow;
@@ -21276,27 +21404,54 @@ function notePresented(el, mediaTime) {
 function presentedClose(el, mt, eps) {
   return el._fcPresentedTime != null && Math.abs(el._fcPresentedTime - mt) <= eps;
 }
-function waitForPresentedFrame(el, timeoutMs = 80) {
+/** An export asks again instead of waiting (#472). A frame that has not come within EXPORT_FRAME_WAIT_MS is asked for again with a
+ *  new seek: a player whose frame callback has gone silent (canplay came, nothing more) gets going again by a seek, not by waiting
+ *  longer (arena, load 12: 216 of 791 waits sat 4 s doing nothing, a 12 s clip took 20+ minutes). The export stops only after
+ *  EXPORT_FRAME_NO_PROGRESS asks in a row in which the element did not move at all; an ask in which it did (its clock, ready
+ *  state, seeking flag or decoder counters changed while waiting) is not counted, up to EXPORT_FRAME_MAX_ASKS in all. */
+const EXPORT_FRAME_WAIT_MS = 600;
+const EXPORT_FRAME_NO_PROGRESS = 8;
+const EXPORT_FRAME_MAX_ASKS = 60;
+/** What the element shows of being alive: its clock, ready state, seeking flag and the decoder's frame counters. */
+function elementPulse(el) {
+  let q = null;
+  try { q = typeof el.getVideoPlaybackQuality === "function" ? el.getVideoPlaybackQuality() : null; } catch { }
+  return [el.currentTime, el.readyState, el.seeking ? 1 : 0, el.networkState, q ? q.totalVideoFrames : "", q ? q.droppedVideoFrames : "", el.webkitDecodedFrameCount || ""].join("|");
+}
+function waitForPresentedFrame(el, timeoutMs = 80, strict = false) {
   return new Promise((res, rej) => {
     if (typeof el.requestVideoFrameCallback !== "function") {
       notePresented(el, el.currentTime);
       res();
       return;
     }
-    let done = false;
+    let done = false, watch = null, tm = null;
+    if (strict && exportStopped()) { rej(new Error("cancelled")); return; }
+    const pulse0 = strict ? elementPulse(el) : "";
     const finishOk = (meta) => {
       const mediaTime = meta?.mediaTime;
       if (!Number.isFinite(mediaTime)) return;
       if (done) return;
       done = true;
       clearTimeout(tm);
+      if (watch) clearInterval(watch);
       notePresented(el, mediaTime);
       res();
     };
-    const tm = setTimeout(() => {
+    if (strict) {
+      // Cancel ends the wait at once (not as a failure), however long the machine takes
+      watch = setInterval(() => {
+        if (done || !exportStopped()) return;
+        done = true; clearTimeout(tm); clearInterval(watch);
+        rej(new Error("cancelled"));
+      }, 100);
+    }
+    tm = setTimeout(() => {
       if (done) return;
       done = true;
-      rej(new Error("presented frame timeout"));
+      if (watch) clearInterval(watch);
+      if (strict && exportStopped()) { rej(new Error("cancelled")); return; }   // a Cancel that came between two polls
+      rej(Object.assign(new Error("presented frame timeout"), { moved: strict && elementPulse(el) !== pulse0 }));
     }, timeoutMs);
     el.requestVideoFrameCallback((_n, meta) => finishOk(meta));
   });
@@ -21319,28 +21474,47 @@ function sameSourceFrame(el, mt, shown) {
 /* Where a hard seek aims: 1 ms past the frame time, not onto it. WebM / MKV keep times in whole milliseconds, so at
    30 fps every third frame starts 0.33 ms after n / fps (frame 29 at 0.967 s, not 0.96667 s); a seek to exactly
    n / fps shows the frame before it, and the export captured that stale frame (#224). 1 ms is less than a frame
-   at any rate the editor plays. */
-const SEEK_INSIDE_FRAME_S = 0.001;
-function hardSeekVideo(el, mt, attempt = 0, shown = el._fcPresentedTime) {
+   at any rate the editor plays. The number is defined once, in app/mp4-demux.js, where the direct decode picks its frame
+   with it as well (#472): both export paths read the same moment of a frame. */
+const SEEK_INSIDE_FRAME_S = globalThis.MontClipMp4.SEEK_INSIDE_FRAME_S;
+function hardSeekVideo(el, mt, attempt = 0, shown = el._fcPresentedTime, still = 0) {
   const hasRvfc = typeof el.requestVideoFrameCallback === "function";
-  const maxAttempts = 3;
+  const strict = !!runtime.exportStrictSeek;
+  const maxAttempts = strict ? EXPORT_FRAME_MAX_ASKS : 3;
   return new Promise((res, rej) => {
-    // a busy frame (grades, masks, blur) can present late: each retry waits longer
-    const after = () => waitForPresentedFrame(el, [80, 250, 600][attempt] || 600)
-      .then(res)
+    // a busy frame (grades, masks, blur) can present late: each retry waits longer. In an export (#472) every ask waits the same
+    // EXPORT_FRAME_WAIT_MS and a missing frame is asked for again with a new seek, not waited for.
+    const after = () => waitForPresentedFrame(el, strict ? EXPORT_FRAME_WAIT_MS : [80, 250, 600][attempt] || 600, strict)
+      .then(() => { el._fcAsk = { attempt, how: "callback" }; res(); })
       .catch((err) => {
+        if (err && err.message === "cancelled") { rej(err); return; }   // no retry, no last try after a Cancel
         // Slow motion lands several output frames on one source frame: seeking within the
         // frame already on screen presents nothing new, so no frame callback ever comes.
         // The seek finished on mt and the frame shown just before is within one source frame
         // of it (≥ 20 fps footage): that frame is the right picture.
-        if (sameSourceFrame(el, mt, shown)) { notePresented(el, shown); res(); return; }
-        if (attempt + 1 < maxAttempts) { hardSeekVideo(el, mt, attempt + 1, shown).then(res, rej); return; }
+        if (sameSourceFrame(el, mt, shown)) { el._fcAsk = { attempt, how: "sameSourceFrame", shown }; notePresented(el, shown); res(); return; }
+        // In an export (#472, Deja) an element that has SETTLED on mt (seek finished, data loaded, clock on mt) and in which nothing
+        // moved for a whole wait only has a silent frame callback: asking again changes nothing, and waiting longer cost a 12 s clip
+        // 20+ minutes. Its frame is taken, counted (exportStats.lastResort: if this is often, it is not an exception), and
+        // holdElementFrame then confirms the frame by its own timestamp or the export stops. A moving or unsettled element is asked again.
+        if (strict && !(err && err.moved) && el.readyState >= 2 && !el.seeking && Math.abs(el.currentTime - mt) < 0.002) {
+          if (runtime.exportStats) runtime.exportStats.lastResort++;
+          el._fcAsk = { attempt, how: "lastResort" };
+          notePresented(el, mt); res(); return;
+        }
+        // an export stops after EXPORT_FRAME_NO_PROGRESS asks in a row in which the element did not move at all (or MAX_ASKS in all)
+        const stillNow = strict ? (err && err.moved ? 0 : still + 1) : 0;
+        if (attempt + 1 < maxAttempts && (!strict || stillNow < EXPORT_FRAME_NO_PROGRESS)) { hardSeekVideo(el, mt, attempt + 1, shown, stillNow).then(res, rej); return; }
+        if (strict) err = Object.assign(new Error("presented frame timeout: no frame after " + (attempt + 1) + " asks, the last " + stillNow + " with nothing moving on the element (asked for " + mt.toFixed(3)
+          + " s; currentTime " + el.currentTime + ", readyState " + el.readyState + ", seeking " + !!el.seeking + ", paused " + !!el.paused + ")"), { code: err && err.code });
         // Last try: the seek finished on mt with the frame's data loaded, so the element holds
-        // that frame even though no callback reported it. Better than failing the whole export.
-        if (el.readyState >= 2 && !el.seeking && Math.abs(el.currentTime - mt) < 0.002) { notePresented(el, mt); res(); return; }
+        // that frame even though no callback reported it. Better than failing the whole export, except in an export
+        // (#472): there a frame nothing reported is not drawn, the export stops (no "draw what is there").
+        if (!runtime.exportStrictSeek && el.readyState >= 2 && !el.seeking && Math.abs(el.currentTime - mt) < 0.002) { notePresented(el, mt); res(); return; }
         rej(err);
       });
     if (presentedClose(el, mt, 0.002) && el.readyState >= 2) {
+      el._fcAsk = { attempt, how: "alreadyPresented", shown: el._fcPresentedTime };
       res();
       return;
     }
@@ -21472,39 +21646,67 @@ function prefetchExportVideos(t) {
    stay on the <video> path. */
 const Mp4 = self.MontClipMp4;
 class ExportFrameSource {
-  static async open(src) {
-    if (typeof VideoDecoder !== "function" || !Mp4) return null;
+  /** The source, or null (why: see probe). */
+  static async open(src) { return (await ExportFrameSource.probe(src)).source || null; }
+  /** {source} when the file can be read frame by frame here, else {why}: "turned" (phone footage: the player turns the
+   *  picture, so it stays on its element), or one of the reasons the file can't be read this way at all (#472). The
+   *  export stops on those, it never goes on with another way of reading (no silent fallback). */
+  static async readMoov(src) {
+    const probe = await fetch(src, { headers: { Range: "bytes=0-0" } });
+    if (probe.status !== 206) { try { await probe.body?.cancel(); } catch { } return null; }
+    const size = Number((probe.headers.get("content-range") || "").split("/")[1]);
+    await probe.arrayBuffer();
+    if (!(size > 0)) return null;
+    const read = async (a, b) => {
+      const r = await fetch(src, { headers: { Range: `bytes=${a}-${b - 1}` } });
+      if (r.status !== 206) throw new Error("range request refused");
+      return new Uint8Array(await r.arrayBuffer());
+    };
+    return { read, size, moov: await Mp4.findMoov(read, size) };
+  }
+  /** Presentation sample table { samples, order } from moov without decoding pixels, or null for non-MP4 files. */
+  static async sampleTable(src) {
+    if (!Mp4 || typeof Mp4.sampleTimes !== "function" || typeof fetch !== "function") return null;
+    try { const r = await ExportFrameSource.readMoov(src); return (r && r.moov && Mp4.sampleTimes(r.moov)) || null; } catch { return null; }
+  }
+  static async probe(src) {
+    if (typeof VideoDecoder !== "function" || !Mp4) return { why: "no-decoder" };
     try {
-      const probe = await fetch(src, { headers: { Range: "bytes=0-0" } });
-      if (probe.status !== 206) { try { await probe.body?.cancel(); } catch { } return null; }
-      const size = Number((probe.headers.get("content-range") || "").split("/")[1]);
-      await probe.arrayBuffer();
-      if (!(size > 0)) return null;
-      const read = async (a, b) => {
-        const r = await fetch(src, { headers: { Range: `bytes=${a}-${b - 1}` } });
-        if (r.status !== 206) throw new Error("range request refused");
-        return new Uint8Array(await r.arrayBuffer());
-      };
-      const moov = await Mp4.findMoov(read, size);
+      const r = await ExportFrameSource.readMoov(src);
+      if (!r) return { why: "no-range" };
+      const { read, size, moov } = r;
       const mv = moov && Mp4.parseMovie(moov);
-      if (!mv || !mv.samples.length) return null;
+      if (!mv || !mv.samples.length) return { why: moov && Mp4.turned(moov) ? "turned" : "not-mp4" };
       const cfg = { codec: mv.codec, codedWidth: mv.width, codedHeight: mv.height };
       if (mv.description) cfg.description = mv.description;
-      if (mv.displayWidth !== mv.width) Object.assign(cfg, { displayAspectWidth: mv.displayWidth, displayAspectHeight: mv.displayHeight });
-      const ok = await VideoDecoder.isConfigSupported(cfg).catch(() => null);
-      return ok && ok.supported ? new ExportFrameSource(read, size, mv, cfg) : null;
-    } catch { return null; }
+      const aw = mv.aspectWidth || mv.width;
+      if (aw !== mv.width) Object.assign(cfg, { displayAspectWidth: aw, displayAspectHeight: mv.height });
+      if (mv.rotation) cfg.rotation = mv.rotation;
+      if (mv.flip) cfg.flip = true;
+      let ok = await VideoDecoder.isConfigSupported(cfg).catch(() => null);
+      if ((!ok || !ok.supported) && (cfg.rotation || cfg.flip)) {
+        delete cfg.rotation; delete cfg.flip;
+        ok = await VideoDecoder.isConfigSupported(cfg).catch(() => null);
+      }
+      return ok && ok.supported ? { source: new ExportFrameSource(read, size, mv, cfg) } : { why: "codec" };
+    } catch { return { why: "read-failed" }; }
   }
   constructor(read, size, mv, cfg) {
-    Object.assign(this, { read, size, cfg, samples: mv.samples, order: Mp4.presentationOrder(mv.samples) });
+    Object.assign(this, { read, size, cfg, rotation: mv.rotation || 0, flip: !!mv.flip, samples: mv.samples, order: Mp4.presentationOrder(mv.samples) });
     this.dec = null; this.pos = 0; this.out = []; this.cur = null; this.win = null; this.err = null; this.wake = null;
   }
   restart(from) {
     this.dropQueue();
     if (this.dec && this.dec.state !== "closed") this.dec.close();
     this.err = null;
+    const rot = this.rotation, flip = this.flip;
     this.dec = new VideoDecoder({
-      output: (f) => { this.out.push(f); this.poke(); },
+      output: (f) => {
+        if ((rot && f.rotation !== rot) || (flip !== !!f.flip)) {
+          try { const wf = new VideoFrame(f, { rotation: rot, flip }); f.close(); f = wf; } catch { }
+        }
+        this.out.push(f); this.poke();
+      },
       error: (e) => { this.err = e; this.poke(); },
     });
     this.dec.ondequeue = () => this.poke();
@@ -21527,18 +21729,20 @@ class ExportFrameSource {
   /** The frame a player shows at media time t (a VideoFrame owned by this
    *  source: valid until the next call or close()). */
   async frameAt(t) {
-    const k = Mp4.frameAt(this.samples, this.order, t), ts = Math.round(this.samples[k].pts * 1e6);
-    if (this.cur && this.cur.timestamp === ts) return this.cur;
+    const k = Mp4.pickFrame(this.samples, this.order, t), ts = Math.round(this.samples[k].pts * 1e6);
+    this.last = { want: ts, how: "decoded", restarted: false };   // for the frame trace only
+    if (this.cur && this.cur.timestamp === ts) { this.last.how = "cached"; return this.cur; }
     const sync = Mp4.syncBefore(this.samples, k);
     const passed = this.out.length > 0 && this.out[0].timestamp > ts;
     if (!this.dec || this.dec.state === "closed" || (this.cur && this.cur.timestamp > ts)
-      || (k < this.pos && passed) || sync > this.pos) this.restart(sync);
+      || (k < this.pos && passed) || sync > this.pos) { this.last.restarted = true; this.restart(sync); }
     const n = this.samples.length;
     for (;;) {
       while (this.out.length && this.out[0].timestamp < ts) this.out.shift().close();
       if (this.out.length) {   // the target, or (a frame the decoder dropped) the next one
         if (this.cur) this.cur.close();
         this.cur = this.out.shift();
+        if (this.cur.timestamp !== ts) this.last.how = "next-frame-taken";   // the decoder did not give the wanted frame: the next one
         return this.cur;
       }
       if (this.err) throw this.err;
@@ -21554,7 +21758,7 @@ class ExportFrameSource {
       if (!fed && this.pos >= n && this.dec.decodeQueueSize === 0) {
         await this.dec.flush().catch((e) => { this.err = this.err || e; });
         this.pos = n + 1;   // after a flush the decoder needs a sync sample again
-        if (!this.out.length) { if (this.err) throw this.err; return this.cur; }
+        if (!this.out.length) { if (this.err) throw this.err; this.last.how = "end-kept-cur"; return this.cur; }
         continue;
       }
       await new Promise((res) => { this.wake = res; setTimeout(res, 50); });
@@ -21570,37 +21774,167 @@ class ExportFrameSource {
 /** Export-time decode state: clip id → source (or null: use the element). */
 function exportDecodeBegin() {
   runtime.exportDecode = runtime.noExportDecode ? null : { sources: new Map(), opening: new Map() };
+  runtime.exportSampleTables = new Map();   // src → Promise<{ samples, order } | null> from moov for VFR <video> verification
   runtime.exportFrames = new Map();
   runtime.exportHeld = new Map();   // clip id → the frame taken from its element (holdElementFrame)
+  if (runtime.clipEls) for (const el of runtime.clipEls.values()) el._fcLastVerified = null;
+  runtime.exportStrictSeek = true;  // #472: no frame, no file — see hardSeekVideo
+  runtime.frameTraceLast = null;
+  runtime.frameTraceSubmit = null;
+  runtime.exportStats = { lastResort: 0 };   // how often an element's silent frame callback was taken as it is (hardSeekVideo): shown after the export
 }
 function exportDecodeEnd() {
   const d = runtime.exportDecode;
   if (d) for (const s of d.sources.values()) s?.close();
   if (runtime.exportHeld) for (const f of runtime.exportHeld.values()) f.close();
   runtime.exportDecode = null;
+  runtime.exportSampleTables = null;
   runtime.exportFrames = null;
   runtime.exportHeld = null;
+  runtime.exportStrictSeek = false;
+  const st = runtime.exportStats;
+  runtime.exportStats = null;
+  if (st) {
+    globalThis.__montclipExportStats = { ...st };   // whoever measures an export reads it here
+    if (st.lastResort > 0) console.info("export: " + st.lastResort + " frame(s) taken from a settled player whose frame callback stayed silent (lastResort)");
+  }
+}
+/* ── #472: an export never goes on with a picture it could not read ──
+   JJ's sentences (ui-preferences.js export-picture-unreadable*, export-cutout-lost). Said before anything is rendered
+   when the file can be seen to be unreadable (EXPORT_CANT_START_PICTURE), or at the frame where it went wrong. */
+const EXPORT_LIST_MAX = 5;
+function exportPictureUnreadable(list, early) {
+  const segs = exportSegmentNumbers(mediaClips(), 0, Infinity), seen = new Set(), items = [];
+  for (const c of list) {
+    const s = segs.get(c.id), k = s && s.n != null ? "n" + s.n : c.id;
+    if (seen.has(k)) continue;
+    seen.add(k); items.push({ n: s && s.n != null ? s.n : null, t: s ? s.t : c.start });
+  }
+  items.sort((x, y) => x.t - y.t);
+  const mediaIds = [];
+  for (const c of [...list].sort((a, b) => ((a && a.start) || 0) - ((b && b.start) || 0))) {
+    if (c && typeof c.mediaId === "string" && c.mediaId && !mediaIds.includes(c.mediaId)) mediaIds.push(c.mediaId);
+  }
+  const en = mcView.get().language === "en", sep = en ? ", " : "、";
+  const params = { n: String(items[0].n ?? ""), time: MontClipAutoSlices.hms(items[0].t), mediaIds };
+  if (items.length > 1) {
+    params.N = String(items.length);
+    params.list = items.slice(0, EXPORT_LIST_MAX).map((x) => x.n).join(sep) + (items.length > EXPORT_LIST_MAX ? (en ? ", and more" : "…等") : "");
+  }
+  return Object.assign(new Error((early ? "EXPORT_CANT_START_PICTURE" : "EXPORT_PICTURE_UNREADABLE") + ": " + items.length + " clip(s) whose picture can't be read frame by frame"),
+    { code: early ? "EXPORT_CANT_START_PICTURE" : "EXPORT_PICTURE_UNREADABLE", params });
+}
+/** A picture an export took from the player that did not arrive in time: the cut-out's own sentence for an AI background
+ *  removal clip, else JJ's EXPORT_FRAME_NOT_PRESENTED sentence (#472 supplement v2: the player path is only left for phone
+ *  footage; it names the clip and does not send her to 〔帮我修好〕, which only remuxes such a file). Never "draw what is there". */
+function exportFrameLost(c, t, cause) {
+  if (cause && (typeof cause.code === "string" || cause.message === "cancelled")) return cause;   // a cancel is not a lost frame
+  const segs = exportSegmentNumbers(mediaClips(), 0, Infinity), s = segs.get(c.id);
+  const params = { n: String(s && s.n != null ? s.n : ""), time: MontClipAutoSlices.hms(s ? s.t : c.start) };
+  if (evalProps(c, t).bgRemove) {
+    return Object.assign(new Error("EXPORT_CUTOUT_FRAME_LOST: a frame of an AI background removal clip was not presented in time"),
+      { code: "EXPORT_CUTOUT_FRAME_LOST", params });
+  }
+  return Object.assign(new Error("EXPORT_FRAME_NOT_PRESENTED: " + ((cause && cause.message) || "no frame in time")), { code: "EXPORT_FRAME_NOT_PRESENTED", params });
+}
+/** Before anything is rendered: every video clip in the range whose file can't be read frame by frame, all at once (one
+ *  sentence, however many). AI background removal clips and non-orthogonal tkhd tracks read the player: not listed. */
+async function exportPictureCheck(t0, t1) {
+  if (runtime.noExportDecode) return;
+  const verdicts = new Map(), bad = [];
+  for (const c of mediaClips()) {
+    if (c.kind !== "video" || !clipRenders(c)) continue;
+    if (Math.max(c.start, t0) >= Math.min(clipEnd(c), t1)) continue;
+    if (exportBgRemoveClip({ start: t0, end: t1 }, c)) continue;
+    const m = getMedia(c.mediaId);
+    if (!m || !m.src) continue;
+    if (!verdicts.has(m.src)) verdicts.set(m.src, ExportFrameSource.probe(m.src).then((r) => { if (r.source) r.source.close(); return r.source ? null : r.why; }));
+    const why = await verdicts.get(m.src);
+    if (why && why !== "turned") bad.push(c);
+  }
+  if (bad.length) throw exportPictureUnreadable(bad, true);
 }
 /** Take the frame a video element holds and draw that one (#224). Its frame callback said mt was presented, but a
  *  pause just after can still hand over the next frame, and the export drew that one a frame early. The frame's own
  *  timestamp says which it is: one that starts after mt is sought back (twice at most), and the frame taken here is
  *  the one drawn, so nothing the element does before the draw can change it. */
-async function holdElementFrame(c, el, mt) {
+async function holdElementFrame(c, el, mt, forCutout = false) {
   const held = runtime.exportHeld;
+  const turned = !!el._fcExportVerify;   // every clip read through its element in an export: its frame is checked by its own time
+  // an element's frame is vouched for by its timestamp alone, so with no way to read it the export stops (#472)
+  if (turned && typeof VideoFrame !== "function") throw exportFrameLost(c, mt, new Error("no VideoFrame to check the picture with"));
   if (!held || typeof VideoFrame !== "function") return;
+  // For MP4/MOV clips on the <video> path (e.g. bgRemove or non-orthogonal tkhd), consult the moov presentation sample
+  // table with the single pickFrame rule so VFR long frames (e.g. [1.000, 1.100) at mt = 1.067 s) are never mistaken for
+  // stale by a fixed 1/fps window; for non-MP4 containers without moov, allow a bounded settled-reseek VFR hold on the
+  // frame already entered, while still catching an element frozen on an earlier frame.
+  const m = turned ? getMedia(c.mediaId) : null;
+  const frameDur = !turned ? 0 : m && m.fps > 0 ? 1 / m.fps : (el._fcFrameDur > 0 ? el._fcFrameDur : 1 / (projectFps() || 30));
+  const start = el._fcStart || 0;
+  const tblCache = runtime.exportSampleTables;
+  if (turned && m && m.src && tblCache && !tblCache.has(m.src)
+    && typeof ExportFrameSource !== "undefined" && typeof ExportFrameSource.sampleTable === "function") {
+    tblCache.set(m.src, ExportFrameSource.sampleTable(m.src));
+  }
+  const tbl = turned && m && m.src && tblCache && tblCache.has(m.src) ? await tblCache.get(m.src) : null;
+  let expectedTs = null;
+  if (tbl && tbl.samples && tbl.samples.length && tbl.order && tbl.order.length) {
+    const at = mt + start + SEEK_INSIDE_FRAME_S + 1e-6;
+    let lo = 0, hi = tbl.order.length - 1, best = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (tbl.samples[tbl.order[mid]].pts <= at) { best = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    expectedTs = tbl.samples[tbl.order[best]].pts - start;
+  }
+  let prevTs = null;
   for (let attempt = 0; ; attempt++) {
+    if (turned && el.paused === false) { try { el.pause(); } catch { } }
     let frame;
-    try { frame = new VideoFrame(el); } catch { dropHeldFrame(c); return; }   // nothing to take: draw the element
-    if (frame.timestamp / 1e6 - (el._fcStart || 0) <= mt + 0.002 || attempt >= 2) {
-      // a turned or mirrored picture (phone footage) is turned by the element: it is checked, but the element is drawn
-      if (frame.rotation || frame.flip || frame.displayWidth !== el.videoWidth || frame.displayHeight !== el.videoHeight) {
-        frame.close(); dropHeldFrame(c); return;
-      }
+    try { frame = new VideoFrame(el); } catch (e) {
+      if (turned) throw exportFrameLost(c, mt, e);
+      dropHeldFrame(c); return;   // nothing to take: draw the element
+    }
+    const ts = frame.timestamp / 1e6 - start;
+    let stale = !turned ? false : expectedTs !== null
+      ? ts < expectedTs - 0.002
+      : ts <= mt + SEEK_INSIDE_FRAME_S - frameDur;   // an earlier frame than the one the rule picks
+    const late = expectedTs !== null ? ts > Math.max(mt, expectedTs) + 0.002 : ts > mt + 0.002;
+    if (stale && expectedTs === null && attempt >= 1 && !late
+      && prevTs !== null && Math.abs(ts - prevTs) < 1e-4
+      && !el.seeking && el.readyState >= 2 && typeof el.currentTime === "number"
+      && Math.abs(el.currentTime - (mt + SEEK_INSIDE_FRAME_S)) < 0.005
+      && el._fcLastVerified && Math.abs(el._fcLastVerified.ts - ts) < 1e-4
+      && el._fcLastVerified.mt >= ts - 0.002 && el._fcLastVerified.mt < mt
+      && mt - ts <= 0.25) {
+      stale = false;
+    }
+    if ((stale || (turned && late)) && attempt >= 2) {
+      frame.close();
+      throw exportFrameLost(c, mt, new Error("the element shows " + (stale ? "an earlier" : "a later") + " frame than " + mt.toFixed(3) + " s"));
+    }
+    if (!stale && (!late || attempt >= 2)) {
+      if (turned) el._fcLastVerified = { mt, ts };
+      // Never close the verified VideoFrame and fall back to drawing the live <video> element (#472): the frame whose
+      // timestamp was verified here is the exact pixel buffer drawn (and fed to AI background removal via a frozen canvas).
+      if (frameTraceOn()) frameTrace({ path: "element", clip: c.id, asked: mt, ts, holdAttempt: attempt, lateAccepted: late, ask: el._fcAsk || null,
+        presented: el._fcPresentedTime, currentTime: el.currentTime, playing: !el.paused, dropped: null }, frameDur || (m && m.fps > 0 ? 1 / m.fps : el._fcFrameDur) || 0);
       held.get(c.id)?.close();
+      if (forCutout && typeof document !== "undefined") {
+        const w = frame.displayWidth || el.videoWidth, h = frame.displayHeight || el.videoHeight;
+        const cv = document.createElement("canvas");
+        cv.width = w; cv.height = h; cv.displayWidth = w; cv.displayHeight = h; cv.timestamp = frame.timestamp;
+        cv.getContext("2d").drawImage(frame, 0, 0, w, h);
+        frame.close();
+        held.delete(c.id);
+        runtime.exportFrames.set(c.id, cv);
+        return;
+      }
       held.set(c.id, frame);
       runtime.exportFrames.set(c.id, frame);
       return;
     }
+    prevTs = ts;
     frame.close();
     el._fcPresentedTime = null;   // not the frame its callback reported
     await hardSeekVideo(el, mt);
@@ -21608,8 +21942,8 @@ async function holdElementFrame(c, el, mt) {
 }
 function dropHeldFrame(c) {
   const f = runtime.exportHeld?.get(c.id);
-  if (!f) return;
-  f.close(); runtime.exportHeld.delete(c.id); runtime.exportFrames.delete(c.id);
+  if (f) { f.close(); runtime.exportHeld.delete(c.id); }
+  runtime.exportFrames?.delete(c.id);
 }
 /** Decode the frame of video clip c for timeline time t; false when the clip
  *  stays on the <video> path. Frames go to runtime.exportFrames for drawing. */
@@ -21620,15 +21954,22 @@ async function exportDecodeFrame(c, t) {
   if (src === undefined) {
     const m = getMedia(c.mediaId);
     if (!m || !m.src) { d.sources.set(c.id, null); return false; }
-    if (!d.opening.has(c.id)) d.opening.set(c.id, ExportFrameSource.open(m.src));
-    src = await d.opening.get(c.id);
+    if (!d.opening.has(c.id)) d.opening.set(c.id, ExportFrameSource.probe(m.src));
+    const r = await d.opening.get(c.id);
+    // a file that can't be read this way stops the export (#472); only phone footage stays on its element
+    if (!r.source && r.why !== "turned") throw exportPictureUnreadable([c], false);
+    src = r.source || null;
     d.sources.set(c.id, src);
   }
   if (!src) return false;
   try {
     // the demuxer's times are the file's own (after its edit list), like a player's: shift by where media time 0 is
     const m = getMedia(c.mediaId);
-    runtime.exportFrames.set(c.id, await src.frameAt(mediaTimeAt(c, t) + playerStart(m, m && m.src)));
+    const asked = mediaTimeAt(c, t) + playerStart(m, m && m.src);
+    const fr = await src.frameAt(asked);
+    runtime.exportFrames.set(c.id, fr);
+    if (frameTraceOn() && fr) frameTrace({ path: "direct", clip: c.id, t, asked, ts: fr.timestamp / 1e6, want: src.last && src.last.want / 1e6, how: src.last && src.last.how,
+      restarted: !!(src.last && src.last.restarted) }, m && m.fps > 0 ? 1 / m.fps : 1 / (projectFps() || 30));
     return true;
   } catch (e) {
     // damaged bytes in the source (the decoder's EncodingError; Rea's rule ⑥): the export stops and says where — the
@@ -21638,10 +21979,10 @@ async function exportDecodeFrame(c, t) {
       throw Object.assign(new Error(MontClipView.t(mcView.get().language, "exportSourceDamaged", { name: (m && m.name) || c.name || "", at: fmt(t) })),
         { code: "EXPORT_SOURCE_DAMAGED" });
     }
-    // any other decode error: this clip falls back to its element for the rest of the export
-    console.warn("[MontClip] export decode failed, using the video element:", e && e.message);
+    // any other decode error: the export stops too (#472), it no longer goes on with the element behind her back
+    console.warn("[MontClip] export decode failed:", e && e.message);
     src.close(); d.sources.set(c.id, null); runtime.exportFrames.delete(c.id);
-    return false;
+    throw exportPictureUnreadable([c], false);
   }
 }
 async function seekVideosTo(t, { queueBusy } = {}) {
@@ -21679,6 +22020,7 @@ async function seekVideosTo(t, { queueBusy } = {}) {
     if (decoded.has(c.id)) continue;
     if (!exportPlayerNeeded(c, t) && !runtime.clipEls.has(c.id)) continue;   // not yet: no player until it is near (#320)
     const el = getClipEl(c); if (!el) continue;
+    const strict = (el._fcExportVerify = !!runtime.exportStrictSeek);
     if (!activeAt(c, t)) {
       dropHeldFrame(c);
       if (!el.paused) el.pause();
@@ -21697,14 +22039,16 @@ async function seekVideosTo(t, { queueBusy } = {}) {
     const mediaFrame = sp / fps;
     const eps = 0.5 * mediaFrame;
     const slop = Math.min(eps, 0.002);
-    if (evalProps(c, t).bgRemove) dropHeldFrame(c);   // the cut-out reads the element itself
-    else holds.push([c, el, mt]);
+    const clipKeepPlaying = keepPlaying && !strict;
+    holds.push([c, el, mt, !!evalProps(c, t).bgRemove]);
     // Skip only when the *presented* picture is already the target. currentTime
     // within ½ frame is not enough — Fast export used to snapshot the previous
     // decoded frame twice while the clock had already ticked.
     if (el.readyState >= 2 && presentedClose(el, mt, slop)) {
-      if (keepPlaying && !el.paused) {
+      if (clipKeepPlaying && !el.paused) {
         try { el.playbackRate = sp; } catch { }
+      } else if (strict && el.paused === false) {
+        try { el.pause(); } catch { }
       }
       continue;
     }
@@ -21715,21 +22059,23 @@ async function seekVideosTo(t, { queueBusy } = {}) {
       restoreGain.push(c);
     }
 
-    const delta = mt - el.currentTime;
+    const shown = strict && el._fcPresentedTime != null ? el._fcPresentedTime : el.currentTime;
+    const delta = mt - shown;
     const alreadyPlaying = !el.paused;
-    const maxPlay = alreadyPlaying || keepPlaying
+    const maxPlay = alreadyPlaying || clipKeepPlaying
       ? Math.min(3, Math.max(2, mediaFrame * 60))
       : Math.min(1, Math.max(0.5, mediaFrame * 16));
-    const canPlayFwd = delta > eps && delta <= maxPlay
-      && (alreadyPlaying || (el.readyState >= 2 && videoRangeBuffered(el, el.currentTime, mt)));
+    const canPlayFwd = delta > eps && delta <= maxPlay && (!strict || el.currentTime <= mt + SEEK_INSIDE_FRAME_S)
+      && (alreadyPlaying || (el.readyState >= 2 && videoRangeBuffered(el, Math.min(shown, el.currentTime), mt)));
+    const lost = (e) => { throw exportFrameLost(c, t, e); };
     if (canPlayFwd) {
-      waits.push(playAdvanceVideo(el, mt, eps, sp, { keepPlaying }));
+      waits.push(playAdvanceVideo(el, mt, eps, sp, { keepPlaying: clipKeepPlaying }).catch(lost));
     } else {
-      waits.push(hardSeekVideo(el, mt));
+      waits.push(hardSeekVideo(el, mt).catch(lost));
     }
   }
   await Promise.all(waits);
-  await Promise.all(holds.map(([c, el, mt]) => holdElementFrame(c, el, mt)));
+  await Promise.all(holds.map(([c, el, mt, cut]) => holdElementFrame(c, el, mt, cut).catch((e) => { throw exportFrameLost(c, t, e); })));
   for (const c of restoreGain) {
     const chain = runtime.clipGain.get(c.id);
     if (chain?.vol) driveClipChain(chain, c, evalProps(c, t), t);
@@ -22100,13 +22446,23 @@ async function prepareFrameAssets(t) {
     if (!activeAt(c, t) || !clipRenders(c)) continue;
     if (c.kind === "svg") await prepareSvgFrame(c, t);
     if ((c.kind === "video" || c.kind === "image") && evalProps(c, t).bgRemove) {
-      const el = c.kind === "video" ? getClipEl(c) : runtime.mediaAux.get(c.mediaId)?.img;
+      const el = c.kind === "video" ? ((runtime.exportFrames && runtime.exportFrames.get(c.id)) || getClipEl(c)) : runtime.mediaAux.get(c.mediaId)?.img;
       await requestMask(c.id, el, true);
     }
   }
 }
+const isPictureRepairCode = (code) => code === "EXPORT_CANT_START_PICTURE" || code === "EXPORT_PICTURE_UNREADABLE";
+function toastPictureRepair(msg, mediaIds) {
+  toastPinned(msg, uiText("own.repair-button"), () => repairMediaBatch(mediaIds), uiText("own.repair-button-tip"));
+}
 /** A failed export, said in plain words (导出失败：…), with 〔复制问题信息〕 when it has no sentence of its own. */
-function sayExportFailure(e) { toastProblem(sayError(e, "export"), uiText("own.export-failed-prefix")); }
+function sayExportFailure(e) {
+  // found out before anything was rendered: 「没法开始导出：」, else 「导出失败：」 (JJ, #472)
+  const prefix = e && e.code === "EXPORT_CANT_START_PICTURE" ? uiText("own.export-cant-start-prefix") : uiText("own.export-failed-prefix");
+  const r = sayError(e, "export");
+  if (e && isPictureRepairCode(e.code)) { toastPictureRepair(prefix + r.text, e.params && e.params.mediaIds); return; }
+  toastProblem(r, prefix);
+}
 /** opts.job: an agent's export job id — progress and the result go back to
  *  the server instead of an alert / download (nobody may be watching).
  *  opts.profile: encoding profile id for this run.
@@ -22155,6 +22511,7 @@ async function fastExport(opts = {}) {
     const refused = await exportH264Refusal(deliveries ? deliveries.some((d) => deliveryIsH264(d.delivery)) : profileIsH264(profileId));
     if (refused) throw Object.assign(new Error(refused), { code: "EXPORT_NO_H264" });
     noteExportBgRemove({ start: t0, end: t1 });
+    await exportPictureCheck(t0, t1);   // #472: every clip whose picture can't be read, said at once, before anything is rendered
     els.exportTitle.textContent = uiText("own.mixing-audio");
     if (opts.onPhase) opts.onPhase("mixing");
     await mediaInfoSettled();
@@ -22204,6 +22561,7 @@ async function fastExport(opts = {}) {
     });
     const workers = createJpegWorkers(Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)));
     let pixelChain = Promise.resolve();
+    let traceTail = Promise.resolve();   // submit trace records, in order, off the export's own chain (frameTraceSubmit)
     let pixelsInflight = 0;
     const waitPixels = (max) => new Promise((res, rej) => {
       const tick = () => {
@@ -22229,7 +22587,15 @@ async function fastExport(opts = {}) {
       state.time = t;
       await seekVideosTo(t, { queueBusy });
       await prepareFrameAssets(t);
+      const traceLevel = frameTraceLevel();
+      if (traceLevel >= 3) runtime.frameTraceDrawn = null;   // armed: the next video source drawn is observed (traceDrawnSource)
       drawFrame(t);
+      const drawn = traceLevel ? observeDrawnElements(t) : null;
+      let drawnSrc = null;
+      if (traceLevel >= 3) {
+        const d = runtime.frameTraceDrawn; runtime.frameTraceDrawn = undefined;
+        if (d) { (globalThis.__montclipFrameThumbs || (globalThis.__montclipFrameThumbs = {}))[f] = { w: d.w, h: d.h, gray: d.gray }; drawnSrc = { clip: d.clip, kind: d.kind, ts: d.ts, ct: d.ct, w: d.w, h: d.h }; }
+      }
       const snap = rgba ? { kind: "raw", px: snapshotExportRgba() } : snapshotExportFrame();
       pixelsInflight++;
       let jpegP;
@@ -22255,6 +22621,7 @@ async function fastExport(opts = {}) {
         const buf = await jpegP;
         if (!buf || !(buf.byteLength || buf.size || buf.length)) throw new Error("frame encode failed");
         up.push(buf instanceof ArrayBuffer ? new Uint8Array(buf) : buf);
+        if (traceLevel) traceTail = traceTail.then(() => frameTraceSubmit({ f, t, drawn, drawnSrc }, buf, traceLevel)).catch(() => { });
       }).catch((err) => { setError(err); throw err; }).finally(() => { pixelsInflight--; });
       const pct = ((f + 1) / frames) * 100;
       els.exportProgress.style.width = pct.toFixed(1) + "%";
@@ -22263,6 +22630,7 @@ async function fastExport(opts = {}) {
       if (job) reportExportJob(job, { progress: 0.97 * (f + 1) / frames, at: +t.toFixed(2) });
     }
     await pixelChain;
+    await traceTail;
     if (uploadError) throw uploadError;
     els.exportTitle.textContent = uiText("own.encoding");
     if (opts.onPhase) opts.onPhase("encoding");
@@ -22421,6 +22789,7 @@ function renderQueue() {
     const why = q.status === "failed" ? MontClipView.batchReason(mcView.get().language, q) : null;
     // a file that came out black or silent (export-check.js): JJ's sentence as it is, and the 〔复制问题信息〕 it asks for
     const blank = q.status === "failed" && MontClipView.errorText(mcView.get().language, q).copy;
+    const repairable = q.status === "failed" && isPictureRepairCode(q.code);
     const status = q.status === "running" ? exportWaitText(q, q.progress)
       : q.status === "done" ? (q.saved ? "" : uiText("qDone", { file: q.file || q.name + ext }))
         : blank ? why
@@ -22443,6 +22812,7 @@ function renderQueue() {
       q.status === "done" && q.src ? (q.saved ? `<span class="dlv-q-saved">${escapeHtml(uiText("own.q-saved"))}</span>` : `<button type="button" class="btn tiny" data-q-save="${escapeHtml(q.id)}"${q.saving ? ` disabled title="${escapeHtml(uiText("own.save-busy"))}"` : ""}>${escapeHtml(uiText("own.q-save"))}</button>`) : "",
       q.bg && q.status === "running" ? `<button type="button" class="btn tiny" data-q-bgcancel="${escapeHtml(q.id)}">${escapeHtml(uiText("term.cancel"))}</button>` : "",
       !q.bg && (q.status === "failed" || q.status === "cancelled") ? `<button type="button" class="btn tiny" data-q-retry="${escapeHtml(q.id)}">${escapeHtml(uiText("btnRetryThis"))}</button>` : "",
+      repairable ? `<button type="button" class="btn tiny" data-q-repair="${escapeHtml(q.id)}" title="${escapeHtml(uiText("own.repair-button-tip"))}">${escapeHtml(uiText("own.repair-button"))}</button>` : "",
       blank ? `<button type="button" class="btn tiny" data-q-copy="${escapeHtml(q.id)}" title="${escapeHtml(uiText("copyProblemNote"))}">${escapeHtml(uiText("btnCopyProblem"))}</button>` : "",
       q.status !== "running" ? `<button type="button" class="btn tiny" data-q-remove="${escapeHtml(q.id)}" title="Remove from the queue">✕</button>` : "",
     ].join("")}</div></li>`;
@@ -22515,7 +22885,9 @@ async function runQueue(opts) {
   const msg = MontClipView.exportResult(lang, { done, failed, warned, why: firstFailed ? MontClipView.batchReason(lang, firstFailed) : "" });
   // none made it: v2's sentence with the copy button for the first one; a black / silent file: its own sentence
   const blank = firstFailed && sayError(firstFailed, "export-queue");
-  if (failed && !done) toastAction(blank.copy ? blank.text : msg, uiText("btnCopyProblem"), () => copyProblem(blank), uiText("copyProblemNote"));
+  const repairIds = [...new Set(exportQueue.filter((q) => q.status === "failed" && isPictureRepairCode(q.code)).flatMap((q) => (q.params && q.params.mediaIds) || []))];
+  if (failed && isPictureRepairCode(firstFailed && firstFailed.code)) toastPictureRepair(msg, repairIds);
+  else if (failed && !done) toastAction(blank.copy ? blank.text : msg, uiText("btnCopyProblem"), () => copyProblem(blank), uiText("copyProblemNote"));
   else if (done || failed) toast(msg);
 }
 function stopQueue() {
@@ -23270,6 +23642,7 @@ async function webCodecsExport() {
   let up = null;
   try {
     noteExportBgRemove({ start: t0, end: t1 });
+    await exportPictureCheck(t0, t1);   // #472
     els.exportTitle.textContent = uiText("own.mixing-audio");
     await mediaInfoSettled();
     const silent = [];
@@ -23617,9 +23990,10 @@ $("btnQueueClear")?.addEventListener("click", () => {
 });
 $("exportQueueList")?.addEventListener("click", (e) => {
   if (e.target.dataset.qBgcancel) { bgExport?.cancel(); return; }
-  const r = e.target.dataset.qRetry, x = e.target.dataset.qRemove, s = e.target.dataset.qSave, c = e.target.dataset.qCopy, f = e.target.dataset.qFix;
-  const q = exportQueue.find((v) => v.id === (r || x || s || c || f));
+  const r = e.target.dataset.qRetry, x = e.target.dataset.qRemove, s = e.target.dataset.qSave, c = e.target.dataset.qCopy, f = e.target.dataset.qFix, rep = e.target.dataset.qRepair;
+  const q = exportQueue.find((v) => v.id === (r || x || s || c || f || rep));
   if (!q) return;
+  if (rep) { closeToast(); repairMediaBatch(q.params && q.params.mediaIds); return; }
   if (c) { copyProblem(sayError(q, "export-queue")); return; }
   // 〔改成两边都有〕 under a one-sided warning: the same fix as the open-project question (one undo step)
   if (f) {
