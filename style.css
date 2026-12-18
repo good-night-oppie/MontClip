@@ -5251,6 +5251,7 @@ dialog.as-learn .as-warn { color: #f4a261; margin: 0 0 8px; }
 /* a held line with no button (toastHeld): the pointer on it keeps it (VV, #221) */
 #toast.held { pointer-events: auto; }
 #toast.has-action { pointer-events: auto; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+#toast .toast-close { padding-inline: 7px; line-height: 1; }
 #toast .toast-note { flex-basis: 100%; font-size: 11px; opacity: .75; }
 /* #161: the mailbox after 〔复制问题信息〕 — selectable as a whole, copied by hand (no second copy button) */
 #toast .toast-email { user-select: all; -webkit-user-select: all; cursor: text; font-weight: 600; }
