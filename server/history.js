@@ -126,7 +126,7 @@ function diffDocs(a, b) {
 }
 const mediaLine = (added, removed) => `media ${added.length ? "+" + added.length : ""}${added.length && removed.length ? " " : ""}${removed.length ? "−" + removed.length : ""}`;
 
-function createHistory({ projects, autoMinutes = 10, keepAuto = 30 }) {
+function createHistory({ projects, autoMinutes = 10, keepAuto = 30, hasUnsavedDraft = null }) {
   const dir = (pid) => path.join(projects.DIR, pid, "history");
   const docPath = (pid, v) => path.join(dir(pid), `v${pad(v)}.json`);
   const metaPath = (pid, v) => path.join(dir(pid), `v${pad(v)}.meta.json`);
@@ -193,9 +193,18 @@ function createHistory({ projects, autoMinutes = 10, keepAuto = 30 }) {
   // version name, the latest history entry, or the editor's undo stack.
   let pending = null;
   const digest = doc => crypto.createHash("sha256").update(JSON.stringify(doc)).digest("hex");
+  const isProjectDoc = (d) => !!(d && typeof d === "object" && !Array.isArray(d) && Array.isArray(d.clips) && Array.isArray(d.media));
+  const DESKTOP_UNSAVED_MESSAGES = {
+    "zh-CN": "电脑上还有没保存的改动，这次剪切没有写入。请先在电脑上保存，再在手机刷新后重试。",
+    en: "There are unsaved changes on the computer, so this cut was not saved. Save on the computer first, then refresh on your phone and try again.",
+  };
   function mobileCut(a) {
     const { project, action, expectedRevision, from, to } = a || {};
-    const reject = (code, status = 409) => { throw Object.assign(new Error(code), { code, status }); };
+    const reject = (code, status = 409, extra = null) => { throw Object.assign(new Error(code), { code, status }, extra || {}); };
+    const rejectUnsavedDesktop = () => reject("DESKTOP_UNSAVED_CHANGES", 409, {
+      userMessage: DESKTOP_UNSAVED_MESSAGES["zh-CN"],
+      messages: { ...DESKTOP_UNSAVED_MESSAGES },
+    });
     const cutting = action === "cut";
     if (typeof project !== "string" || !project || !Number.isSafeInteger(expectedRevision) ||
         expectedRevision < 0 || expectedRevision === Number.MAX_SAFE_INTEGER ||
@@ -204,6 +213,7 @@ function createHistory({ projects, autoMinutes = 10, keepAuto = 30 }) {
     if (Object.keys(a).some(k => !["action", "project", "expectedRevision", ...fields].includes(k)))
       reject("INVALID_MOBILE_CUT", 400);
     if (projects.peekActive() !== project) reject("PROJECT_CHANGED");
+    if (typeof hasUnsavedDraft === "function" && hasUnsavedDraft(project)) rejectUnsavedDesktop();
     const current = projects.readRoot();
     if ((current.revision ?? 0) !== expectedRevision) reject("STALE_REVISION");
     const source = digest(current);
@@ -235,6 +245,7 @@ function createHistory({ projects, autoMinutes = 10, keepAuto = 30 }) {
     const resultHash = digest(doc);
     projects.saveOpen(doc, { projectId: project, expectedRevision, beforeWrite(latest) {
       // After the writer lease and project/revision check, before any history write.
+      if (typeof hasUnsavedDraft === "function" && hasUnsavedDraft(project)) rejectUnsavedDesktop();
       if (digest(latest) !== source) reject("STALE_REVISION");
       if (!cutting) target();
       next.version = save(project, { doc: latest, kind: cutting ? "agent" : "restore",
@@ -242,6 +253,31 @@ function createHistory({ projects, autoMinutes = 10, keepAuto = 30 }) {
     } });
     pending = { source: resultHash, target: source, next: { ...next } };
     return { project, revision, next };
+  }
+
+  /* Save both sides of an unsaved-draft conflict (local desktop draft L and external/mobile version X)
+     as recoverable history versions before the editor replaces unsaved content or clears redo. */
+  function saveConflict(pid, { localDoc, externalDoc = null, localName, externalName } = {}) {
+    pid = resolve(pid);
+    if (!isProjectDoc(localDoc)) throw Object.assign(new Error("localDoc must be a project object"), { status: 400 });
+    const ext = externalDoc != null ? externalDoc : projects.readDoc(pid);
+    if (!isProjectDoc(ext)) throw Object.assign(new Error("externalDoc must be a project object"), { status: 400 });
+    const findRecent = (targetDoc) => {
+      const targetHash = digest(targetDoc);
+      for (const e of entries(pid).slice(0, 8)) {
+        try { if (digest(readJSON(docPath(pid, e.v))) === targetHash) return e; } catch { }
+      }
+      return null;
+    };
+    const localVersion = findRecent(localDoc) || save(pid, {
+      doc: localDoc, kind: "restore",
+      name: String(localName || "").trim().slice(0, MAX_NAME) || "电脑未保存草稿（冲突备份）",
+    }).version;
+    const externalVersion = findRecent(ext) || save(pid, {
+      doc: ext, kind: "agent",
+      name: String(externalName || "").trim().slice(0, MAX_NAME) || "别处修改版本（冲突备份）",
+    }).version;
+    return { project: pid, localVersion, externalVersion };
   }
 
   /* Write a version back. What was there is saved first, so a restore can be undone by restoring that. */
@@ -392,7 +428,7 @@ function createHistory({ projects, autoMinutes = 10, keepAuto = 30 }) {
     }
   }
 
-  return { list, get, save, restore, mobileCut, diff, update, remove, maybeAuto, beforeAgent, backup, importBackup, recover, act };
+  return { list, get, save, saveConflict, restore, mobileCut, diff, update, remove, maybeAuto, beforeAgent, backup, importBackup, recover, act };
 }
 
 module.exports = { createHistory, diffDocs, KINDS };

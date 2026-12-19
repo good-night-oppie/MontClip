@@ -89,17 +89,27 @@ function synced(clips) {
   const runtime = { undo: [], redo: [], projectId: "p1", saveTimer: null, syncSeq: 0, pendingSync: false, audioBufs: new Map() };
   const state = { gesture: false, exporting: false, binTab: "project", compCtx: null };
   const toasts = [];
+  const conflictBackups = [];
   let disk = null;
   const env = {
-    project, runtime, state, toast: (m) => toasts.push(m), uiText: (k) => UI.t("zh-CN", k), pruneSelection() {}, scheduleSave() {}, renderInspector() {},
+    project, runtime, state, toast: (m) => toasts.push(m), toastHeld: (m) => toasts.push(m), toastActions: (m) => toasts.push(m),
+    uiText: (k) => UI.t("zh-CN", k), pruneSelection() {}, scheduleSave() {}, renderInspector() {},
     SeqLib: { others: () => [], activeId: () => "main", find: () => null }, seqRoot: () => project,
+    projectJSON: () => ({ ...project }), eventLog: () => ({ toJSON: () => undefined }),
+    reportEditorDraft() {}, hasUncoveredDraftDiff: () => false,
     reloadMediaSource() {}, renderBin() {}, scheduleOfflineCheck() {},
     fetchSaved: () => Promise.resolve(), fetchLibrary: () => Promise.resolve(), renderLibrary() {}, renderTemplatesTab() {},
     loadLibraryFonts() {}, fetchEncodeProfiles() {}, onProjectSwitched() {}, setTime() {}, syncCompCrumb() {},
     projectsOpen: () => false, pjLoad() {}, probeMissingMeta: async () => {}, renderProjectGrid() {},
     pj: { verOf: null, verDiff: new Map() }, pjDropDiffs() {},
     applyProject: (d) => Object.assign(project, { clips: d.clips, markers: d.markers || [], comps: d.comps || [], media: d.media || [], revision: d.revision }),
-    fetch: async () => ({ ok: true, headers: { get: () => "p1" }, json: async () => JSON.parse(JSON.stringify(disk)) }),
+    fetch: async (url, init) => {
+      if (url === "/api/versions/conflict") {
+        conflictBackups.push(JSON.parse(init.body));
+        return { ok: true, json: async () => ({ ok: true }) };
+      }
+      return { ok: true, headers: { get: () => "p1" }, json: async () => JSON.parse(JSON.stringify(disk)) };
+    },
     clearTimeout() {},
   };
   const names = Object.keys(env);
@@ -110,7 +120,7 @@ function synced(clips) {
     disk = JSON.parse(JSON.stringify({ ...project, revision: project.revision + 1 }));
     change(disk);
   };
-  return { ...fns, project, runtime, toasts, write };
+  return { ...fns, project, runtime, toasts, conflictBackups, write };
 }
 
 test("syncFromServer: an agent's edit becomes an undo step of its own; undo and redo walk through it in order", async () => {
@@ -140,7 +150,8 @@ test("syncFromServer: a write that leaves the timeline alone adds no step; a col
   w.write((d) => { d.clips[0].props = { text: "agent" }; });
   await w.syncFromServer();
   assert.equal(text(w, "a"), "agent", "the outside write wins");
-  assert.match(w.toasts.at(-1), /Ctrl\+Z puts your version back/);
+  assert.equal(w.conflictBackups.length, 1, "both versions were backed up via /api/versions/conflict");
+  assert.equal(w.toasts.at(-1), UI.t("zh-CN", "own.conflict-accept-with-undo"));
   w.undo();
   assert.equal(text(w, "a"), "unsaved", "Ctrl+Z puts the user's version back");
 });
