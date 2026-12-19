@@ -5366,6 +5366,8 @@ dialog.runtime-batch-approval .tr-row { display: flex; flex-wrap: wrap; gap: 8px
   /* each step on one line here: the capability's sentence under it is the step's tooltip instead */
   .app.agent-open .cindy-plan-what { display: none; }
   .app.agent-open .cindy-thread { min-height: 4.5em; }
+  /* #270 (PG 7861635773): the assistant lies over the editor here, so there is no seam to drag: no edge, not in the Tab order */
+  body[data-mc-mode] .app.agent-open .upper > .h-split { display: none; }
 }
 
 /* The FFmpeg card (ffmpeg-card.js): floats under the top bar so the editor's layout never moves */

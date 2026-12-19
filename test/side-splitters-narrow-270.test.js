@@ -135,7 +135,21 @@ test("a width stored by a wide window is not overwritten by a narrow window's cl
 test("1101 px with large stored widths: the time code and 「检查这 10 秒」 do not overlap (PG 7861621820)", { skip, timeout: 120000 }, async (t) => {
   await open(t, 1101, 800, async (h) => {
     const a = await h.layout();
-    const hit = await h.evaluate(`(() => { const tc = document.querySelector("#monitorPanel .tc-playhead"), bs = [...document.querySelectorAll("#monitorPanel .transport button")].filter((b) => /10/.test(b.textContent)); const t = tc.getBoundingClientRect(); return bs.map((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && t.width > 0 && r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top; }); })()`);
-    assert.ok(!hit.some(Boolean), `default widths: no overlap (${JSON.stringify(hit)})`);
+    const hit = await h.evaluate(`(() => { const tc = document.querySelector("#monitorPanel .tc-playhead"), bs = [...document.querySelectorAll("#monitorPanel .transport button")].filter((b) => /10/.test(b.textContent)); const t = tc.getBoundingClientRect(); const vis = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility === "visible" && s.display !== "none"; }; return { tcVisible: vis(tc), n: bs.length, buttonsVisible: bs.map(vis), overlap: bs.map((b) => { const r = b.getBoundingClientRect(); return r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top; }) }; })()`);
+    assert.equal(a.monitor.w, 297, "the preview is the squeezed 297 px PG measured (bin 636, properties 340)");
+    assert.ok(hit.tcVisible && hit.n === 1 && hit.buttonsVisible.every(Boolean), `the time code and the 10 s button were found and are visible (${JSON.stringify(hit)})`);
+    assert.ok(!hit.overlap.some(Boolean), `no overlap (${JSON.stringify(hit.overlap)})`);
   }, `localStorage.setItem("montclip-bin-w","636");localStorage.setItem("montclip-inspector-w","340");`);
+});
+
+test("≤760 px with the assistant open it lies over the editor: no edge to see or Tab to, and the full-screen width is never stored (PG 7861635773)", { skip, timeout: 120000 }, async (t) => {
+  await open(t, 700, 800, async (h) => {
+    await h.evaluate(`document.getElementById("app").classList.add("agent-open")`);
+    await new Promise((r) => setTimeout(r, 400));
+    const r = await h.evaluate(`(() => { const e = document.getElementById("splitMonitorInspector"), s = getComputedStyle(e), b = e.getBoundingClientRect(); e.focus(); return { visibility: s.visibility, display: s.display, w: b.width, focused: document.activeElement === e, inert: e.hasAttribute("data-inert"), agent: localStorage.getItem("montclip-agent-pane-w") }; })()`);
+    const hidden = r.display === "none" || r.visibility === "hidden" || r.w === 0;
+    assert.ok(hidden, `the edge is out of sight (${JSON.stringify(r)})`);
+    assert.ok(!r.focused, "and out of the Tab order: it cannot take focus");
+    assert.equal(r.agent, null, "no assistant width stored");
+  });
 });
