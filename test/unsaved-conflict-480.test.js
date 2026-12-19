@@ -934,18 +934,24 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
     return runtime.draftSeq;
   })()`);
 
-  // Release delayed A/X save_conflict (succeeds with 200!)
-  const saveAResult = await evalJs(`(async () => { window.__conflictRelease(); return await window.__pSave409; })()`);
+  // Release delayed A/X save_conflict (succeeds with 200!); defer any stray fs.watch SSE change while inspecting
+  const { saveAResult, stateAfterStale409 } = await evalJs(`(async () => {
+    state.gesture = true;
+    window.__conflictRelease();
+    const saveAResult = await window.__pSave409;
+    return {
+      saveAResult,
+      stateAfterStale409: {
+        hasA: project.clips.some((c) => c.id === "c_race409_A"),
+        hasB: project.clips.some((c) => c.id === "c_race409_B"),
+        hasTimer: !!runtime.saveTimer,
+        unsavedDraft: runtime.unsavedDraft,
+        undoLen: runtime.undo.length,
+        falseCleanForB: window.__draftReports.some((r) => r.dirty === false && r.draftSeq >= ${seqB1}),
+      },
+    };
+  })()`);
   assert.equal(saveAResult, false, "stale A/X conflict response must return false when draftSeq advanced to B");
-
-  const stateAfterStale409 = await evalJs(`({
-    hasA: project.clips.some((c) => c.id === "c_race409_A"),
-    hasB: project.clips.some((c) => c.id === "c_race409_B"),
-    hasTimer: !!runtime.saveTimer,
-    unsavedDraft: runtime.unsavedDraft,
-    undoLen: runtime.undo.length,
-    falseCleanForB: window.__draftReports.some((r) => r.dirty === false && r.draftSeq >= ${seqB1}),
-  })`);
   assert.equal(stateAfterStale409.hasA, true);
   assert.equal(stateAfterStale409.hasB, true, "new edit B must NOT be wiped by stale A/X save_conflict");
   assert.equal(stateAfterStale409.hasTimer, true, "B saveTimer must NOT be cleared");
@@ -954,7 +960,7 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
   assert.equal(stateAfterStale409.falseCleanForB, false, "must NOT report dirty=false for B's draftSeq");
 
   // Continue saving B -> hits PUT 409 (flushSave returns false) -> backs up B and X -> click "恢复电脑这一版" -> save -> reload
-  const flushB1 = await evalJs(`flushSave()`);
+  const flushB1 = await evalJs(`(() => { state.gesture = false; runtime.pendingSync = false; return flushSave(); })()`);
   assert.equal(flushB1, false);
   await evalJs(`(() => {
     const btn = [...els.toast.querySelectorAll("button.toast-action")].find((b) => b.textContent === ${JSON.stringify(BTN_RESTORE_ZH)});
@@ -967,15 +973,19 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
   await waitUntil(`typeof state !== "undefined" && state.connected && typeof runtime !== "undefined" && !!runtime.uiChannelToken`);
   await evalJs(`mcView.set({ language: "zh-CN" }); true`);
 
-  // Verify BOTH B and X are actually recoverable from Version history after reload!
+  // Verify A, B (A+B), and X are ALL actually recoverable from Version history after reload!
   const vers1 = (await s.getJson(`/api/versions?project=${encodeURIComponent(pid)}`)).body.versions;
-  let vB1 = null, vX1 = null;
+  let vA1 = null, vB1 = null, vX1 = null;
   for (const v of vers1) {
     const doc = (await s.getJson(`/api/versions/file?project=${encodeURIComponent(pid)}&version=${v.v}`)).body;
-    if (!vB1 && doc.clips.some((c) => c.id === "c_race409_B")) vB1 = v.v;
-    if (!vX1 && doc.revision === x1Rev && !doc.clips.some((c) => c.id === "c_race409_B")) vX1 = v.v;
+    const hasA = doc.clips.some((c) => c.id === "c_race409_A");
+    const hasB = doc.clips.some((c) => c.id === "c_race409_B");
+    if (!vA1 && hasA && !hasB) vA1 = v.v;
+    if (!vB1 && hasA && hasB) vB1 = v.v;
+    if (!vX1 && doc.revision === x1Rev && !hasA && !hasB) vX1 = v.v;
   }
-  assert.ok(vB1, "PUT 409 race: edit B must be recoverable in Version history after reload");
+  assert.ok(vA1, "PUT 409 race: edit A must be recoverable in Version history after reload");
+  assert.ok(vB1, "PUT 409 race: edit B (A+B) must be recoverable in Version history after reload");
   assert.ok(vX1, "PUT 409 race: mobile cut X must be recoverable in Version history after reload");
   assert.equal((await s.postJson("/api/versions", { action: "restore", project: pid, version: vX1 })).status, 200);
   assert.equal((await s.getProject()).doc.clips.some((c) => c.id === "c_race409_B"), false);
@@ -1009,7 +1019,7 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
     runtime.saveTimer = setTimeout(() => {}, 60000);
     return runtime.draftSeq;
   })()`);
-  await evalJs(`(() => { window.__conflictRelease(); return true; })()`);
+  await evalJs(`(() => { state.gesture = true; window.__conflictRelease(); return true; })()`);
   await new Promise((r) => setTimeout(r, 150));
 
   const stateAfterStaleSync = await evalJs(`({
@@ -1026,7 +1036,7 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
   assert.equal(stateAfterStaleSync.falseCleanForB, false);
 
   // Let B flush -> hits PUT 409 (returns false) -> backs up B & X -> reload -> both B and X recoverable!
-  assert.equal(await evalJs(`flushSave()`), false);
+  assert.equal(await evalJs(`(() => { state.gesture = false; runtime.pendingSync = false; return flushSave(); })()`), false);
   await evalJs(`location.reload(); true`);
   await new Promise((r) => setTimeout(r, 400));
   await waitUntil(`typeof state !== "undefined" && state.connected && typeof runtime !== "undefined" && !!runtime.uiChannelToken`);
@@ -1055,6 +1065,7 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
     await evalJs(`(() => {
       window.__draftReports.length = 0;
       window.__delayNextConflict = true;
+      window.__conflictStarted = false;
       if (${JSON.stringify(mode)} === "put409") state.gesture = true;
       project.name = ${JSON.stringify(nameA)};
       runtime.unsavedDraft = true;
@@ -1076,23 +1087,28 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
       runtime.saveTimer = setTimeout(() => {}, 60000);
       return runtime.draftSeq;
     })()`);
-    await evalJs(`(() => { window.__conflictRelease(); return true; })()`);
-    if (mode === "put409") assert.equal(await evalJs(`window.__pNoUndo`), false);
-    else await new Promise((r) => setTimeout(r, 150));
-
-    const stN = await evalJs(`({
-      name: project.name,
-      hasTimer: !!runtime.saveTimer,
-      unsavedDraft: runtime.unsavedDraft,
-      falseClean: window.__draftReports.some((r) => r.dirty === false && r.draftSeq >= ${seqBN}),
-    })`);
+    const { noUndoResult, stN } = await evalJs(`(async () => {
+      state.gesture = true;
+      window.__conflictRelease();
+      const noUndoResult = await window.__pNoUndo;
+      return {
+        noUndoResult,
+        stN: {
+          name: project.name,
+          hasTimer: !!runtime.saveTimer,
+          unsavedDraft: runtime.unsavedDraft,
+          falseClean: window.__draftReports.some((r) => r.dirty === false && r.draftSeq >= ${seqBN}),
+        },
+      };
+    })()`);
+    if (mode === "put409") assert.equal(noUndoResult, false);
     assert.equal(stN.name, nameB, `no-undo ${mode}: B must NOT be overwritten by stale A/X backup`);
     assert.equal(stN.hasTimer, true);
     assert.equal(stN.unsavedDraft, true);
     assert.equal(stN.falseClean, false);
 
     // Let B flush -> hits PUT 409 (returns false) -> backs up B & X -> verify no fake restore button -> reload -> both B and X recoverable
-    assert.equal(await evalJs(`flushSave()`), false);
+    assert.equal(await evalJs(`(() => { state.gesture = false; runtime.pendingSync = false; return flushSave(); })()`), false);
     const toastN = await evalJs(`({
       text: els.toast.querySelector("span")?.textContent || "",
       buttons: [...els.toast.querySelectorAll("button.toast-action")].map((b) => b.textContent),
