@@ -2185,22 +2185,44 @@ async function saveNow() {
     const res = await fetch("/api/project", { method: "PUT", headers, body });
     if (res.status === 409) {
       // an external tool saved a newer revision while this change was pending
-      const loaded = await syncFromServer(true);
-      toast("Project was updated externally — your last change may need redoing.");
+      const loaded = await syncFromServer(true, { conflict: true, localDraftDoc, draftSeq: seq, projectId: saveProjectId, projectGen: saveProjectGen });
       runtime.saveFailed = loaded !== true;
-      return loaded === true;   // the newer document on disk is now what this tab shows
+      // The pending edit did not land: return false so flushSave() callers (project switch, save/restore version) stay put.
+      return false;
     }
     runtime.saveFailed = !res.ok;
-    if (res.ok) { eventLog().settle(project.revision); persistUndoSoon(); }
-    return res.ok;
-  } catch { runtime.saveFailed = true; return false; }
+    if (res.ok) {
+      if ((runtime.projectGen || 0) === saveProjectGen && (!saveProjectId || runtime.projectId === saveProjectId)) {
+        project.revision = nextRev;
+        runtime.confirmedRevision = nextRev;
+        if ((runtime.draftSeq || 0) === seq) runtime.unsavedDraft = false;
+        eventLog().settle(project.revision); persistUndoSoon();
+      }
+    }
+    ok = res.ok;
+    return ok;
+  } catch {
+    runtime.saveFailed = true;
+    return false;
+  } finally {
+    runtime.saveInFlight = false;
+    if (runtime.saveQueued && !runtime.saveTimer) {
+      runtime.saveQueued = false;
+      runtime.saving = saveNow();
+    } else if (runtime.pendingSync && !runtime.saveTimer) {
+      syncFromServer();
+    }
+  }
 }
 /** Write a pending edit now (and wait for one in flight), e.g. before switching projects.
  *  False when that save did not land. */
 async function flushSave() {
   try { await runtime.saving; } catch { }
   // a pending edit, or one whose last save did not land: send it (again) now
-  if (runtime.saveTimer || runtime.saveFailed) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; runtime.saving = saveNow(); }
+  if (runtime.saveTimer || runtime.saveQueued || runtime.saveFailed) {
+    clearTimeout(runtime.saveTimer); runtime.saveTimer = null; runtime.saveQueued = false;
+    runtime.saving = saveNow();
+  }
   try { return (await runtime.saving) !== false; } catch { return false; }
 }
 /** Desktop close transaction: freeze input and accept only an unchanged, durable
@@ -2241,7 +2263,7 @@ async function flushSaveForClose(attempt = 1) {
 }
 async function flushSaveBeforeSwitch() {
   if (await flushSave()) return true;
-  toast("Your last change couldn't be saved, so the project stays open. Try again in a moment.");
+  if (!conflictNoticeActive()) toast("Your last change couldn't be saved, so the project stays open. Try again in a moment.");
   return false;
 }
 /** One clip as saved: only the fields the editor knows (unknown runtime fields stay out). */
@@ -2353,7 +2375,10 @@ function listenSSE() {
   es.addEventListener("asr", (e) => onAsrEvent(e.data));
   es.addEventListener("ui-command", (e) => onUiCommand(e.data));
   es.addEventListener("ui-channel", (e) => {
-    try { runtime.uiChannelToken = JSON.parse(e.data).uiChannelToken || null; } catch { }
+    try {
+      runtime.uiChannelToken = JSON.parse(e.data).uiChannelToken || null;
+      if (runtime.unsavedDraft) reportEditorDraft(true, runtime.draftSeq);
+    } catch { }
   });
   es.addEventListener("approval-required", (e) => {
     try { showRuntimeApprovalCard(JSON.parse(e.data)); } catch { }
@@ -2411,8 +2436,41 @@ function listenSSE() {
    they compare equal and are skipped without any timing heuristics. Deferred
    during gestures/exports and re-run when they end (runtime.pendingSync). */
 /** True when the server's document was loaded (a later caller may rely on it). */
+/** True when localDraft differs from externalDoc in any field (e.g. exportFrame, name, notes,
+ *  canvas/delivery settings, or non-active sequences) that a single-sequence outsideEditStep cannot
+ *  restore completely (QQ #484 item 6, PG #484 exportFrame counterexample). Uses an allowlist of
+ *  fields actually restored by outsideEditStep so new/unlisted fields fail safe to Version history. */
+function hasUncoveredDraftDiff(localDoc, externalDoc) {
+  if (!localDoc || !externalDoc) return false;
+  const COVERED_OR_META = new Set([
+    // Restored by undoSnapshot + outsideEditStep + restoreSnapshot:
+    "clips", "markers", "comps", "media", "tracks", "buses", "master",
+    "inPoint", "outPoint", "captionOmissions", "lockedTracks", "hiddenTracks",
+    "disabledTracks", "untargetedTracks", "danmaku", "background",
+    // Non-content / structural metadata (other sequences checked below):
+    "revision", "lastBatchId", "agentLog", "panSchema", "sequence", "sequences",
+  ]);
+  const norm = (k, v) => (k === "folders" && (!Array.isArray(v) || !v.length) ? [] : (v ?? null));
+  const keys = new Set([...Object.keys(localDoc), ...Object.keys(externalDoc)]);
+  for (const k of keys) {
+    if (COVERED_OR_META.has(k)) continue;
+    if (stableJson(norm(k, localDoc[k])) !== stableJson(norm(k, externalDoc[k]))) return true;
+  }
+  const activeSeqMeta = (doc) => {
+    const id = typeof SeqLib !== "undefined" && SeqLib.activeId ? SeqLib.activeId(doc) : (doc.sequence ?? null);
+    const entry = typeof SeqLib !== "undefined" && SeqLib.find && id ? SeqLib.find(doc, id) : null;
+    return [id ?? null, entry ? (entry.name ?? null) : null];
+  };
+  if (stableJson(activeSeqMeta(localDoc)) !== stableJson(activeSeqMeta(externalDoc))) return true;
+  const otherSeqs = (doc) => {
+    const others = typeof SeqLib !== "undefined" && SeqLib.others ? SeqLib.others(doc) : [];
+    return others.map((s) => [s.id, s]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  };
+  return stableJson(otherSeqs(localDoc)) !== stableJson(otherSeqs(externalDoc));
+}
 async function syncFromServer(force) {
-  if (state.gesture || state.exporting) { runtime.pendingSync = true; return false; }
+  const opts = arguments[1] || {};
+  if (state.gesture || state.exporting || (!force && runtime.saveInFlight)) { runtime.pendingSync = true; return false; }
   runtime.pendingSync = false;
   if (state.binTab === "templates") fetchSaved("templates").then(() => { if (state.binTab === "templates") renderTemplatesTab(); });
   else if (state.binTab !== "project" && state.binTab !== "shapes") fetchLibrary(state.binTab).then(renderLibrary);
@@ -2428,12 +2486,50 @@ async function syncFromServer(force) {
     if (!data || !Array.isArray(data.clips)) return;
     // another project was opened (the dashboard, another tab, an agent)
     const pid = res.headers.get("X-FableCut-Project");
-    const switched = !!(pid && runtime.projectId && pid !== runtime.projectId);
-    if (pid) runtime.projectId = pid;
-    if ((switched || !runtime.eventLog) && typeof MontClipEvents !== "undefined") runtime.eventLog = MontClipEvents.createLog(data.agentLog);
+    const prevPid = runtime.projectId;
+    const switched = !!(pid && prevPid && pid !== prevPid);
     if (switched) {
+      if (prevPid !== "?" && (runtime.unsavedDraft || runtime.saveTimer || runtime.saveFailed)) {
+        const oldDraftSeq = runtime.draftSeq || 0;
+        const oldGen = runtime.projectGen || 0;
+        const oldDraft = {
+          ...projectJSON(),
+          revision: Number.isSafeInteger(runtime.confirmedRevision) ? runtime.confirmedRevision : (project.revision || 0),
+          agentLog: eventLog().toJSON(),
+        };
+        let oldBackedUp = false;
+        try {
+          const bRes = await fetch("/api/versions/conflict", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              project: prevPid,
+              localDoc: oldDraft,
+              localName: uiText("own.conflict-local-version-name"),
+              externalName: uiText("own.conflict-external-version-name"),
+            }),
+          });
+          oldBackedUp = bRes.ok;
+        } catch { oldBackedUp = false; }
+        if (seq !== runtime.syncSeq || (runtime.projectGen || 0) !== oldGen || (runtime.draftSeq || 0) !== oldDraftSeq) return false;
+        if (!oldBackedUp) {
+          runtime.unsavedDraft = true;
+          runtime.saveFailed = true;
+          if (typeof reportEditorDraft === "function") reportEditorDraft(true, oldDraftSeq, prevPid);
+          toastHeld(uiText("own.conflict-backup-failed"), { conflictFail: true });
+          return false;
+        }
+        if (typeof reportEditorDraft === "function") reportEditorDraft(false, oldDraftSeq, prevPid);
+      } else if (prevPid && prevPid !== "?") {
+        if (typeof reportEditorDraft === "function") reportEditorDraft(false, runtime.draftSeq || 0, prevPid);
+      }
+      if (pid) runtime.projectId = pid;
+      if (typeof MontClipEvents !== "undefined") runtime.eventLog = MontClipEvents.createLog(data.agentLog);
+      runtime.unsavedDraft = false;
+      runtime.saveQueued = false;
       onProjectSwitched();
       applyProject(data);
+      runtime.confirmedRevision = data.revision || 0;
       { // decoded audio is by file: keep what this project uses, free the rest
         const srcs = new Set(project.media.map((m) => m.src));
         for (const key of [...runtime.audioBufs.keys()]) if (!srcs.has(key.split("#")[0])) runtime.audioBufs.delete(key);
@@ -2446,6 +2542,8 @@ async function syncFromServer(force) {
       await probeMissingMeta();
       return true;
     }
+    if (pid) runtime.projectId = pid;
+    if (!runtime.eventLog && typeof MontClipEvents !== "undefined") runtime.eventLog = MontClipEvents.createLog(data.agentLog);
     // our own save, or an answer older than this page's document (a GET sent before our save and
     // answered after it): disk revisions only go up, so an older one is stale, not an outside edit
     if (!force && (data.revision || 0) <= (project.revision || 0)) return;
