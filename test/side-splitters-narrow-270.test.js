@@ -153,3 +153,31 @@ test("≤760 px with the assistant open it lies over the editor: no edge to see 
     assert.equal(r.agent, null, "no assistant width stored");
   });
 });
+
+// PG 7861908573: 558 × 600 against 558 × 601. At ≤600 px high the page's padding is 3 instead of 6, so the row is 6 px
+// wider (266 for the panel, not 260): the CSS cap and the edge's own largest value must agree, or the edge stops moving
+// while the pointer still does. At 601 the panel has no room to change (260 = least = largest): no edge is drawn.
+test("558 × 600: the panel can be 266 wide, and 4 px back moves it 4 at once; 558 × 601: 260, and the edge is not offered (#270)", { skip, timeout: 180000 }, async (t) => {
+  await open(t, 558, 600, async (h) => {
+    const a = await h.layout();
+    assert.ok(a.right.shown, "600: the edge is shown");
+    const [x, y] = h.mid(a.right);
+    await h.drag(x, y, x - 400, y);
+    const b = await h.layout();
+    console.log("558x600: start " + a.inspector.w + ", widest " + b.inspector.w + ", stored " + b.store.inspector + ", preview " + b.monitor.w);
+    assert.equal(b.inspector.w, 266, "600: widest 266");
+    assert.equal(Number(b.store.inspector), 266, "600: what is stored is what is shown");
+    assert.ok(b.monitor.w >= 280, "600: the preview keeps 280 (" + b.monitor.w + ")");
+    const [x2, y2] = h.mid(b.right);
+    await h.drag(x2, y2, x2 + 4, y2);
+    assert.equal((await h.layout()).inspector.w, 262, "600: 4 px back, 4 narrower at once (no dead zone)");
+  });
+  await open(t, 558, 601, async (h) => {
+    const a = await h.layout();
+    const vis = await h.evaluate(`getComputedStyle(document.querySelector("#splitMonitorInspector")).visibility`);
+    console.log("558x601: inspector " + a.inspector.w + ", preview " + a.monitor.w + ", edge visibility " + vis);
+    assert.equal(a.inspector.w, 260, "601: 260");
+    assert.ok(a.monitor.w >= 280, "601: the preview keeps 280");
+    assert.equal(vis, "hidden", "601: nothing to drag, so no edge is offered");
+  });
+});
