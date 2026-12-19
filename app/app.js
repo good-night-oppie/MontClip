@@ -1040,7 +1040,7 @@ const runtime = {
   seqUndo: new Map(),   // sequence id -> {undo, redo, time, sel}: each sequence keeps its own undo history this session
   seqOpen: null,        // the open sequence's id, to notice another one being opened
   audio: null,          // {ctx, master (sum), masterOut (fader), trackBus, recDest, meter?, meterReady?}
-  saveTimer: null, pendingSync: false, unsavedDraft: false, draftSeq: 0,
+  saveTimer: null, pendingSync: false, unsavedDraft: false, draftSeq: 0, confirmedRevision: null, saveInFlight: false, saveQueued: false,
   sfxPreview: null,     // <audio> element for library sound previews
   importUrlAbort: null, // AbortController for an in-flight /api/import-url
   importFolderId: null, // Project-bin folder to place the next import into
@@ -1534,12 +1534,19 @@ function holdToast(el, hide) {
 }
 /** The held toasts (〔撤销〕 ones, and toastHeld) go when their time is up; a plain toast shown since keeps its own timer. */
 function hideHeldToast() {
-  if (els.toast.classList.contains("has-action") || els.toast.classList.contains("held")) els.toast.classList.remove("show", "has-action", "held");
+  if (els.toast.classList.contains("has-action") || els.toast.classList.contains("held")) {
+    delete els.toast.dataset.conflict;
+    delete els.toast.dataset.conflictFail;
+    els.toast.classList.remove("show", "has-action", "held");
+  }
 }
 /** A line she must read to the end, with no button (VV, #221, 2026-11-07): it stays UNDO_TOAST_MS like a 〔撤销〕 toast,
  *  and the time stops while the pointer is on it. */
-function toastHeld(msg) {
+function toastHeld(msg, opts = {}) {
   if (!els.toast) return;
+  delete els.toast.dataset.conflict;
+  if (opts.conflictFail) els.toast.dataset.conflictFail = "1";
+  else delete els.toast.dataset.conflictFail;
   els.toast.textContent = msg;
   els.toast.classList.remove("has-action");
   els.toast.classList.add("show", "held");
@@ -1551,6 +1558,7 @@ function toast(msg) {
   if (EXPORT_WORKER) { bgWorker?.hooks.toast(msg); return; }   // nobody looks at an export page: the editor says it
   if (!els.toast) return;
   delete els.toast.dataset.conflict;
+  delete els.toast.dataset.conflictFail;
   els.toast.classList.remove("held", "has-action");
   els.toast.textContent = msg;
   els.toast.classList.add("show");
@@ -1558,6 +1566,7 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => els.toast.classList.remove("show"), 3200);
 }
+const conflictNoticeActive = () => !!(els.toast && els.toast.classList.contains("show") && (els.toast.dataset.conflict === "1" || els.toast.dataset.conflictFail === "1"));
 
 /* True when keyboard events should go to a text-entry control (not range/checkbox). */
 function isTypingTarget(el) {
@@ -1578,6 +1587,7 @@ async function connectServer() {
     if (!res.ok) throw 0;
     const data = await res.json();
     applyProject(data);
+    runtime.confirmedRevision = data.revision || 0;
     state.connected = true;
     els.projectName.textContent = projectStatusText();
     runtime.projectId = res.headers.get("X-FableCut-Project");
@@ -2170,14 +2180,14 @@ function centreMonoStems(ids, side = "left") {
   }
   scheduleSave();
 }
-function reportEditorDraft(dirty, seq = runtime.draftSeq) {
+function reportEditorDraft(dirty, seq = runtime.draftSeq, projectId = null) {
   if (!state.connected || EXPORT_WORKER || !runtime.uiChannelToken) return;
-  const pid = runtime.projectId && runtime.projectId !== "?" ? runtime.projectId : null;
+  const pid = projectId || (runtime.projectId && runtime.projectId !== "?" ? runtime.projectId : null);
   if (dirty && !pid) return;
   fetch("/api/editor-draft", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-MontClip-Ui-Channel": runtime.uiChannelToken },
-    body: JSON.stringify({ project: pid, dirty: !!dirty, baseRevision: project.revision || 0, draftSeq: seq }),
+    body: JSON.stringify({ project: pid, dirty: !!dirty, baseRevision: Number.isSafeInteger(runtime.confirmedRevision) ? runtime.confirmedRevision : (project.revision || 0), draftSeq: seq }),
   }).catch(() => { });
 }
 function scheduleSave() {
@@ -2187,43 +2197,78 @@ function scheduleSave() {
   runtime.draftSeq = (runtime.draftSeq || 0) + 1;
   reportEditorDraft(true, runtime.draftSeq);
   clearTimeout(runtime.saveTimer);
-  runtime.saveTimer = setTimeout(() => { runtime.saveTimer = null; runtime.saving = saveNow(); }, 400);
+  runtime.saveTimer = setTimeout(() => {
+    runtime.saveTimer = null;
+    if (runtime.saveInFlight) { runtime.saveQueued = true; return; }
+    runtime.saving = saveNow();
+  }, 400);
 }
 async function saveNow() {
   if (EXPORT_WORKER) return false;
+  if (runtime.saveInFlight) {
+    runtime.saveQueued = true;
+    try { await runtime.saving; } catch { }
+    if (!runtime.saveQueued && !runtime.unsavedDraft && !runtime.saveFailed) return true;
+  }
+  runtime.saveInFlight = true;
+  runtime.saveQueued = false;
   const seq = runtime.draftSeq || 0;
-  const prevRev = project.revision || 0;
-  const localDraftDoc = { ...projectJSON(), revision: prevRev, agentLog: eventLog().toJSON() };
-  project.revision = prevRev + 1;
-  const body = JSON.stringify({ ...projectJSON(), agentLog: eventLog().toJSON() }, null, 2);   // the event log is kept in the project (summaries)
+  const saveProjectId = runtime.projectId || null;
+  const saveProjectGen = runtime.projectGen || 0;
+  const baseRev = Number.isSafeInteger(runtime.confirmedRevision) ? runtime.confirmedRevision : (project.revision || 0);
+  const nextRev = baseRev + 1;
+  const localDraftDoc = { ...projectJSON(), revision: baseRev, agentLog: eventLog().toJSON() };
+  const body = JSON.stringify({ ...projectJSON(), revision: nextRev, agentLog: eventLog().toJSON() }, null, 2);   // the event log is kept in the project (summaries)
+  let ok = false;
   try {
-    const headers = { "Content-Type": "application/json", "X-MontClip-Draft-Seq": String(seq) };
-    if (runtime.projectId) headers["X-FableCut-Project"] = runtime.projectId;   // the project this edit belongs to
+    const headers = {
+      "Content-Type": "application/json",
+      "X-MontClip-Draft-Seq": String(seq),
+      "X-MontClip-Base-Revision": String(baseRev),
+    };
+    if (saveProjectId) headers["X-FableCut-Project"] = saveProjectId;   // the project this edit belongs to
     if (runtime.uiChannelToken) headers["X-MontClip-Ui-Channel"] = runtime.uiChannelToken;
     const res = await fetch("/api/project", { method: "PUT", headers, body });
     if (res.status === 409) {
       // an external tool saved a newer revision while this change was pending
-      project.revision = prevRev;
-      const loaded = await syncFromServer(true, { conflict: true, localDraftDoc, draftSeq: seq });
+      const loaded = await syncFromServer(true, { conflict: true, localDraftDoc, draftSeq: seq, projectId: saveProjectId, projectGen: saveProjectGen });
       runtime.saveFailed = loaded !== true;
-      return loaded === true;   // the newer document on disk is now what this tab shows
+      // The pending edit did not land: return false so flushSave() callers (project switch, save/restore version) stay put.
+      return false;
     }
     runtime.saveFailed = !res.ok;
     if (res.ok) {
-      if ((runtime.draftSeq || 0) === seq) runtime.unsavedDraft = false;
-      eventLog().settle(project.revision); persistUndoSoon();
-    } else {
-      project.revision = prevRev;
+      if ((runtime.projectGen || 0) === saveProjectGen && (!saveProjectId || runtime.projectId === saveProjectId)) {
+        project.revision = nextRev;
+        runtime.confirmedRevision = nextRev;
+        if ((runtime.draftSeq || 0) === seq) runtime.unsavedDraft = false;
+      }
+      eventLog().settle(nextRev); persistUndoSoon();
     }
-    return res.ok;
-  } catch { project.revision = prevRev; runtime.saveFailed = true; return false; }
+    ok = res.ok;
+    return ok;
+  } catch {
+    runtime.saveFailed = true;
+    return false;
+  } finally {
+    runtime.saveInFlight = false;
+    if (runtime.saveQueued && !runtime.saveTimer) {
+      runtime.saveQueued = false;
+      runtime.saving = saveNow();
+    } else if (runtime.pendingSync && !runtime.saveTimer) {
+      syncFromServer();
+    }
+  }
 }
 /** Write a pending edit now (and wait for one in flight), e.g. before switching projects.
  *  False when that save did not land. */
 async function flushSave() {
   try { await runtime.saving; } catch { }
   // a pending edit, or one whose last save did not land: send it (again) now
-  if (runtime.saveTimer || runtime.saveFailed) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; runtime.saving = saveNow(); }
+  if (runtime.saveTimer || runtime.saveQueued || runtime.saveFailed) {
+    clearTimeout(runtime.saveTimer); runtime.saveTimer = null; runtime.saveQueued = false;
+    runtime.saving = saveNow();
+  }
   try { return (await runtime.saving) !== false; } catch { return false; }
 }
 /** Desktop close transaction: freeze input and accept only an unchanged, durable
@@ -2264,7 +2309,7 @@ async function flushSaveForClose(attempt = 1) {
 }
 async function flushSaveBeforeSwitch() {
   if (await flushSave()) return true;
-  toast("Your last change couldn't be saved, so the project stays open. Try again in a moment.");
+  if (!conflictNoticeActive()) toast("Your last change couldn't be saved, so the project stays open. Try again in a moment.");
   return false;
 }
 /** One clip as saved: only the fields the editor knows (unknown runtime fields stay out). */
@@ -2437,8 +2482,22 @@ function listenSSE() {
    they compare equal and are skipped without any timing heuristics. Deferred
    during gestures/exports and re-run when they end (runtime.pendingSync). */
 /** True when the server's document was loaded (a later caller may rely on it). */
+/** True when localDraft differs from externalDoc in project-level fields or non-active sequences
+ *  that a single-sequence outsideEditStep cannot restore completely (QQ #484 item 6). */
+function hasUncoveredDraftDiff(localDoc, externalDoc) {
+  if (!localDoc || !externalDoc) return false;
+  const projectKeys = ["name", "notes", "width", "height", "fps", "folders", "collections", "delivery", "outputs", "encodeProfile", "songs"];
+  for (const k of projectKeys) {
+    if (stableJson(localDoc[k] ?? null) !== stableJson(externalDoc[k] ?? null)) return true;
+  }
+  const otherSeqs = (doc) => {
+    const others = typeof SeqLib !== "undefined" && SeqLib.others ? SeqLib.others(doc) : [];
+    return others.map((s) => [s.id, s]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  };
+  return stableJson(otherSeqs(localDoc)) !== stableJson(otherSeqs(externalDoc));
+}
 async function syncFromServer(force, opts = {}) {
-  if (state.gesture || state.exporting) { runtime.pendingSync = true; return false; }
+  if (state.gesture || state.exporting || (!force && runtime.saveInFlight)) { runtime.pendingSync = true; return false; }
   runtime.pendingSync = false;
   if (state.binTab === "templates") fetchSaved("templates").then(() => { if (state.binTab === "templates") renderTemplatesTab(); });
   else if (state.binTab !== "project" && state.binTab !== "shapes") fetchLibrary(state.binTab).then(renderLibrary);
@@ -2454,14 +2513,50 @@ async function syncFromServer(force, opts = {}) {
     if (!data || !Array.isArray(data.clips)) return;
     // another project was opened (the dashboard, another tab, an agent)
     const pid = res.headers.get("X-FableCut-Project");
-    const switched = !!(pid && runtime.projectId && pid !== runtime.projectId);
-    if (pid) runtime.projectId = pid;
-    if ((switched || !runtime.eventLog) && typeof MontClipEvents !== "undefined") runtime.eventLog = MontClipEvents.createLog(data.agentLog);
+    const prevPid = runtime.projectId;
+    const switched = !!(pid && prevPid && pid !== prevPid);
     if (switched) {
+      if (prevPid !== "?" && (runtime.unsavedDraft || runtime.saveTimer || runtime.saveFailed)) {
+        const oldDraftSeq = runtime.draftSeq || 0;
+        const oldGen = runtime.projectGen || 0;
+        const oldDraft = {
+          ...projectJSON(),
+          revision: Number.isSafeInteger(runtime.confirmedRevision) ? runtime.confirmedRevision : (project.revision || 0),
+          agentLog: eventLog().toJSON(),
+        };
+        let oldBackedUp = false;
+        try {
+          const bRes = await fetch("/api/versions/conflict", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              project: prevPid,
+              localDoc: oldDraft,
+              localName: uiText("own.conflict-local-version-name"),
+              externalName: uiText("own.conflict-external-version-name"),
+            }),
+          });
+          oldBackedUp = bRes.ok;
+        } catch { oldBackedUp = false; }
+        if (seq !== runtime.syncSeq || (runtime.projectGen || 0) !== oldGen || (runtime.draftSeq || 0) !== oldDraftSeq) return false;
+        if (!oldBackedUp) {
+          runtime.unsavedDraft = true;
+          runtime.saveFailed = true;
+          reportEditorDraft(true, oldDraftSeq, prevPid);
+          toastHeld(uiText("own.conflict-backup-failed"), { conflictFail: true });
+          return false;
+        }
+        reportEditorDraft(false, oldDraftSeq, prevPid);
+      } else if (prevPid && prevPid !== "?") {
+        reportEditorDraft(false, runtime.draftSeq || 0, prevPid);
+      }
+      if (pid) runtime.projectId = pid;
+      if (typeof MontClipEvents !== "undefined") runtime.eventLog = MontClipEvents.createLog(data.agentLog);
       runtime.unsavedDraft = false;
-      reportEditorDraft(false, runtime.draftSeq);
+      runtime.saveQueued = false;
       onProjectSwitched();
       applyProject(data);
+      runtime.confirmedRevision = data.revision || 0;
       { // decoded audio is by file: keep what this project uses, free the rest
         const srcs = new Set(project.media.map((m) => m.src));
         for (const key of [...runtime.audioBufs.keys()]) if (!srcs.has(key.split("#")[0])) runtime.audioBufs.delete(key);
@@ -2474,6 +2569,8 @@ async function syncFromServer(force, opts = {}) {
       await probeMissingMeta();
       return true;
     }
+    if (pid) runtime.projectId = pid;
+    if (!runtime.eventLog && typeof MontClipEvents !== "undefined") runtime.eventLog = MontClipEvents.createLog(data.agentLog);
     // our own save, or an answer older than this page's document (a GET sent before our save and
     // answered after it): disk revisions only go up, so an older one is stale, not an outside edit
     if (!force && (data.revision || 0) <= (project.revision || 0)) return;
@@ -2483,18 +2580,27 @@ async function syncFromServer(force, opts = {}) {
     const mediaBefore = project.media;
     const extraBefore = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
     const clash = !!(opts.conflict || runtime.saveTimer || runtime.unsavedDraft || runtime.saveFailed);
+    let localDraftForCheck = null;
     if (clash) {
       // Save both the unsaved desktop draft (L) and the external version (X) into version history
       // before replacing unsaved content or clearing redo, so neither state relies solely on the redo stack.
+      const expectedDraftSeq = Number.isSafeInteger(opts.draftSeq) ? opts.draftSeq : (runtime.draftSeq || 0);
+      const expectedProjectId = opts.projectId || runtime.projectId || pid || null;
+      const expectedGen = Number.isSafeInteger(opts.projectGen) ? opts.projectGen : (runtime.projectGen || 0);
+      const draftStale = () => (runtime.draftSeq || 0) !== expectedDraftSeq
+        || (runtime.projectGen || 0) !== expectedGen
+        || !!(expectedProjectId && runtime.projectId !== expectedProjectId)
+        || (!opts.conflict && !runtime.saveTimer && !runtime.unsavedDraft && !runtime.saveFailed);
+      if (draftStale()) return false;
       const localDraft = opts.localDraftDoc || { ...projectJSON(), agentLog: eventLog().toJSON() };
+      localDraftForCheck = localDraft;
       let backedUp = false;
       try {
-        const bRes = await fetch("/api/versions", {
+        const bRes = await fetch("/api/versions/conflict", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "save_conflict",
-            project: runtime.projectId && runtime.projectId !== "?" ? runtime.projectId : undefined,
+            project: expectedProjectId && expectedProjectId !== "?" ? expectedProjectId : undefined,
             localDoc: localDraft,
             externalDoc: data,
             localName: uiText("own.conflict-local-version-name"),
@@ -2503,25 +2609,27 @@ async function syncFromServer(force, opts = {}) {
         });
         backedUp = bRes.ok;
       } catch { backedUp = false; }
-      if (seq !== runtime.syncSeq) return false;
+      if (seq !== runtime.syncSeq || draftStale()) return false;
       if (!backedUp) {
         runtime.unsavedDraft = true;
         runtime.saveFailed = true;
-        reportEditorDraft(true, runtime.draftSeq);
-        toastHeld(uiText("own.conflict-backup-failed"));
+        reportEditorDraft(true, expectedDraftSeq, expectedProjectId);
+        toastHeld(uiText("own.conflict-backup-failed"), { conflictFail: true });
         return false;
       }
       if (runtime.saveTimer) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; }
       runtime.unsavedDraft = false;
       runtime.saveFailed = false;
-      reportEditorDraft(false, runtime.draftSeq);
+      reportEditorDraft(false, expectedDraftSeq, expectedProjectId);
       // the undo steps describe the superseded draft; replaying one would overwrite the external write
       runtime.undo.length = 0; runtime.redo.length = 0;
     }
     applyProject(data);
+    runtime.confirmedRevision = data.revision || 0;
     const extraAfter = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
     const batchId = !clash && typeof data.lastBatchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(data.lastBatchId) ? data.lastBatchId : null;
-    const step = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media, extraBefore, extraAfter, batchId);
+    const rawStep = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media, extraBefore, extraAfter, batchId);
+    const step = clash && rawStep && hasUncoveredDraftDiff(localDraftForCheck, data) ? null : rawStep;
     if (step) { pushUndo(step, { noEvent: true }); persistUndoSoon(); }
     if (clash) {
       if (step) {
@@ -5205,7 +5313,7 @@ async function saveVersionNow() {
 /** Write the open project's pending edit before a version action; false (with a toast) when it didn't land. */
 async function flushSaveForVersion(skipped) {
   if (await flushSave()) return true;
-  toast(`Your last change couldn't be saved, so ${skipped}. Try again in a moment.`);
+  if (!conflictNoticeActive()) toast(`Your last change couldn't be saved, so ${skipped}. Try again in a moment.`);
   return false;
 }
 /* Called by syncFromServer when ./project.json is now another project. */
@@ -13174,7 +13282,7 @@ let toastHold = null;
 function dismissToast() {
   clearTimeout(toastTimer); toastTimer = null;
   if (toastHold) toastHold.stop();
-  if (els.toast) els.toast.classList.remove("show", "has-action");
+  if (els.toast) { delete els.toast.dataset.conflict; delete els.toast.dataset.conflictFail; els.toast.classList.remove("show", "has-action", "held"); }
 }
 function toastAction(msg, label, onClick, note = "") {
   if (!els.toast) return;
@@ -13193,6 +13301,7 @@ function toastAction(msg, label, onClick, note = "") {
 function toastActions(msg, actions, opts = {}) {
   if (!els.toast) return;
   els.toast.textContent = "";
+  delete els.toast.dataset.conflictFail;
   if (opts.conflict) els.toast.dataset.conflict = "1";
   else delete els.toast.dataset.conflict;
   const span = document.createElement("span");
