@@ -24641,12 +24641,16 @@ const SIDE_SLOTS = {
   agent: { cssVar: "--agent-pane-width", key: "montclip-agent-pane-w" },
 };
 const agentPaneOpen = () => $("app").classList.contains("agent-open");
-const sideSlot = (side) => SIDE_SLOTS[side === "left" ? "bin" : agentPaneOpen() ? "agent" : "inspector"];
-const sidePanel = (side) => document.querySelector(side === "left" ? ".upper > .bin" : ".upper > .inspector");
+/* At ≤1100 px the preview has ONE side panel beside it (style.css): the media panel when 素材 is on, else the
+   assistant or the inspector. The right edge is the seam between the two and drives that panel. */
+const pairLayout = () => matchMedia("(max-width:1100px)").matches && !$("app").classList.contains("ws-color");
+const pairMedia = () => pairLayout() && $("app").classList.contains("media-open");
+const sideSlot = (side) => SIDE_SLOTS[side === "left" || pairMedia() ? "bin" : agentPaneOpen() ? "agent" : "inspector"];
+const sidePanel = (side) => document.querySelector(side === "left" || pairMedia() ? ".upper > .bin" : ".upper > .inspector");
 function sideRoom(side) {
   const upper = document.querySelector(".upper"), other = sidePanel(side === "left" ? "right" : "left");
-  const agent = agentPaneOpen(), mins = MontClipNarrow.sideMins(agent);
-  return { min: mins[side], centerMin: mins.center, total: upper.getBoundingClientRect().width,
+  const agent = agentPaneOpen() && !pairMedia(), mins = MontClipNarrow.sideMins(agent), pair = pairLayout();
+  return { pair, min: pairMedia() ? MontClipNarrow.SIDE_LEFT_MIN : mins[side], centerMin: mins.center, total: upper.getBoundingClientRect().width,
     gap: parseFloat(getComputedStyle(upper).columnGap) || 0, other: other ? other.getBoundingClientRect().width : 0,
     windowWidth: window.innerWidth, maxShare: side === "right" && agent ? MontClipNarrow.SIDE_AGENT_SHARE : MontClipNarrow.SIDE_MAX_SHARE };
 }
@@ -24683,6 +24687,7 @@ function syncSideSplits() {
     const panel = sidePanel(handle.dataset.side);
     if (!panel || !handle.offsetParent) continue;
     const room = sideRoom(handle.dataset.side);
+    handle.toggleAttribute("data-inert", MontClipNarrow.sideWidth({ want: Infinity, ...room }) <= room.min);
     handle.setAttribute("aria-valuemin", String(room.min));
     handle.setAttribute("aria-valuemax", String(MontClipNarrow.sideWidth({ want: Infinity, ...room })));
     handle.setAttribute("aria-valuenow", String(Math.round(panel.getBoundingClientRect().width)));
@@ -24760,6 +24765,8 @@ function initSideSplits() {
   }
   syncSideSplits();
   window.addEventListener("resize", reclampSideWidths);
+  { const mp = document.getElementById("monitorPanel"); if (mp && typeof ResizeObserver !== "undefined") new ResizeObserver(() => mp.classList.toggle("mon-tight", mp.getBoundingClientRect().width < 420)).observe(mp); }
+  new MutationObserver(() => syncSideSplits()).observe($("app"), { attributes: true, attributeFilter: ["class"] });
 }
 
 /* ── Boot ── */
