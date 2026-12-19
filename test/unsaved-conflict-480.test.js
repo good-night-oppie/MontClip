@@ -315,6 +315,112 @@ test("POST /api/versions/conflict persists both L and X into version history, de
   assert.equal(gotX.body.clips.some((c) => c.id === "c_ext"), true);
 });
 
+/* Zero-dependency CDP WebSocket client: uses global WebSocket on Node 22+,
+ * falls back to a minimal RFC 6455 client over node:http on Node 18/20. */
+function openCdpSocket(wsUrl, { forceFallback = false } = {}) {
+  if (!forceFallback && typeof globalThis.WebSocket === "function") {
+    return new Promise((resolve, reject) => {
+      const ws = new globalThis.WebSocket(wsUrl);
+      const listeners = [];
+      ws.addEventListener("message", (ev) => {
+        const text = typeof ev.data === "string" ? ev.data : Buffer.from(ev.data).toString("utf8");
+        for (const fn of listeners) fn(text);
+      });
+      ws.addEventListener("open", () => resolve({
+        send: (str) => ws.send(str),
+        close: () => { try { ws.close(); } catch { } },
+        onMessage: (fn) => listeners.push(fn),
+      }), { once: true });
+      ws.addEventListener("error", (err) => reject(err instanceof Error ? err : new Error("WebSocket error")), { once: true });
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const u = new URL(wsUrl);
+    const key = crypto.randomBytes(16).toString("base64");
+    const req = http.request({
+      hostname: u.hostname,
+      port: Number(u.port) || 80,
+      path: u.pathname + u.search,
+      headers: {
+        Connection: "Upgrade",
+        Upgrade: "websocket",
+        "Sec-WebSocket-Key": key,
+        "Sec-WebSocket-Version": "13",
+      },
+    });
+    req.on("error", reject);
+    req.on("response", (res) => reject(new Error(`WebSocket upgrade rejected (${res.statusCode})`)));
+    req.on("upgrade", (_res, socket, head) => {
+      const listeners = [];
+      let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+      let chunks = [];
+      const sendFrame = (opcode, payload) => {
+        const data = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), "utf8");
+        const len = data.length;
+        let hdr;
+        if (len < 126) {
+          hdr = Buffer.from([0x80 | opcode, 0x80 | len]);
+        } else if (len < 65536) {
+          hdr = Buffer.alloc(4);
+          hdr[0] = 0x80 | opcode; hdr[1] = 0x80 | 126; hdr.writeUInt16BE(len, 2);
+        } else {
+          hdr = Buffer.alloc(10);
+          hdr[0] = 0x80 | opcode; hdr[1] = 0x80 | 127; hdr.writeBigUInt64BE(BigInt(len), 2);
+        }
+        const mask = crypto.randomBytes(4);
+        const masked = Buffer.alloc(len);
+        for (let i = 0; i < len; i++) masked[i] = data[i] ^ mask[i & 3];
+        if (!socket.destroyed) socket.write(Buffer.concat([hdr, mask, masked]));
+      };
+      const drain = () => {
+        while (buf.length >= 2) {
+          const fin = (buf[0] & 0x80) !== 0;
+          const opcode = buf[0] & 0x0f;
+          const isMasked = (buf[1] & 0x80) !== 0;
+          let len = buf[1] & 0x7f;
+          let off = 2;
+          if (len === 126) {
+            if (buf.length < 4) return;
+            len = buf.readUInt16BE(2); off = 4;
+          } else if (len === 127) {
+            if (buf.length < 10) return;
+            len = Number(buf.readBigUInt64BE(2)); off = 10;
+          }
+          let mask = null;
+          if (isMasked) {
+            if (buf.length < off + 4) return;
+            mask = buf.subarray(off, off + 4); off += 4;
+          }
+          if (buf.length < off + len) return;
+          const payload = Buffer.from(buf.subarray(off, off + len));
+          buf = buf.subarray(off + len);
+          if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+          if (opcode === 0x8) { try { socket.end(); } catch { } return; }
+          if (opcode === 0x9) { sendFrame(0xA, payload); continue; }
+          if (opcode === 0xA) continue;
+          if (opcode === 0x1 || opcode === 0x0) {
+            chunks.push(payload);
+            if (fin) {
+              const text = Buffer.concat(chunks).toString("utf8");
+              chunks = [];
+              for (const fn of listeners) fn(text);
+            }
+          }
+        }
+      };
+      socket.on("error", () => { });
+      socket.on("data", (chunk) => { buf = buf.length ? Buffer.concat([buf, chunk]) : chunk; drain(); });
+      if (buf.length) drain();
+      resolve({
+        send: (str) => sendFrame(0x1, str),
+        close: () => { try { sendFrame(0x8, Buffer.alloc(0)); socket.end(); socket.destroy(); } catch { } },
+        onMessage: (fn) => listeners.push(fn),
+      });
+    });
+    req.end();
+  });
+}
+
 /* ── Minimal zero-dependency CDP helper for headless Chrome E2E ── */
 async function launchHeadlessCdp(t, url) {
   try { await sweepLeftovers(); } catch (err) { noteCleanupError("sweep", err); }
@@ -345,14 +451,13 @@ async function launchHeadlessCdp(t, url) {
   }
   assert.ok(wsUrl, "headless Chrome CDP target did not appear");
 
-  const ws = new WebSocket(wsUrl);
-  await new Promise((res, rej) => { ws.addEventListener("open", res, { once: true }); ws.addEventListener("error", rej, { once: true }); });
+  const ws = await openCdpSocket(wsUrl);
   t.after(() => { try { ws.close(); } catch { } });
 
   let seq = 0;
   const waiters = new Map();
-  ws.addEventListener("message", (ev) => {
-    const msg = JSON.parse(ev.data);
+  ws.onMessage((raw) => {
+    const msg = JSON.parse(raw);
     if (msg.id && waiters.has(msg.id)) {
       const { resolve, reject } = waiters.get(msg.id);
       waiters.delete(msg.id);
