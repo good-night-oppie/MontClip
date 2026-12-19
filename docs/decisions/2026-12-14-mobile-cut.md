@@ -80,6 +80,13 @@ A failed project rename can leave a valid extra recovery version. Disk errors
 or a crash may also leave partial history files. Project and history files
 are separate, without a crash-atomic transaction. Refresh after any failure.
 
+## Unsaved desktop draft conflict protection (2026-12-19 revision)
+
+Per PG decision `issuecomment-7860698147` and JJ specification `issuecomment-7860678195`:
+
+1. **Priority reject path**: A connected editor tab reports unsaved local edits to the engine via `POST /api/editor-draft` (authenticated by its live SSE `X-MontClip-Ui-Channel` token; cleared automatically on a matching `PUT /api/project` 200 or SSE disconnect). While a live tab has an unsaved draft for the active project, `POST /api/mobile-cut` rejects with 409 `DESKTOP_UNSAVED_CHANGES` (no partial write, no history entry, no revision change) and returns JJ's Chinese/English prompt instructing the user to save on the computer first, then refresh and retry on the phone.
+2. **Accept fallback path (`PUT 409` and SSE/poll `syncFromServer`)**: If an external/mobile write has already landed on disk before the desktop saves or syncs, the editor persists **both** the unsaved desktop draft (`L`) and the external version (`X`) into project Version history via `POST /api/versions/conflict` (128 MB body limit; `POST /api/versions` stays at 1 MB) before replacing unsaved state or clearing redo. Neither state relies solely on the redo stack: after undo → new edit `N` → save → reload, both `X` and `L` remain recoverable in Version history (`〔历史版本…〕`), and restoring either saves `N` first. When no undo step is available or the draft includes project-level / cross-sequence edits that a single-sequence undo step cannot restore completely, the editor omits the restore button so no fake or partial-restore action is shown. If conflict backup fails, the editor keeps the unsaved draft intact and refuses to overwrite it. External project switches also back up any unsaved draft of the previous project before switching. `PUT /api/project` is single-flight serialized and sends the server-confirmed `X-MontClip-Base-Revision`, and conflict completions verify `(projectId, projectGen, draftSeq)` so stale responses never wipe newer edits.
+
 ## Concurrency limits and rollout
 
 Desktop PUT, guarded patches and participating MCP writers share the project
