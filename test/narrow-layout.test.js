@@ -206,7 +206,7 @@ test('with the assistant open the right panel and the preview keep 280; the colu
  a.match(split,/trackEdgeDrag\(handle, e, "resizing-panels"/,'and the edge above the timeline');
  a.doesNotMatch(split,/addEventListener\("pointerup", onUp\)/,'no longer only the release');
  // E2E ⑥: the right edge with the assistant open writes the assistant's width, not a second value
- a.match(app,/const sideSlot = \(side\) => SIDE_SLOTS\[side === "left" \? "bin" : agentPaneOpen\(\) \? "agent" : "inspector"\];/);
+ a.match(app,/const sideSlot = \(side\) => SIDE_SLOTS\[side === "left" || pairMedia\(\) ? "bin" : agentPaneOpen\(\) ? "agent" : "inspector"\];/);
  a.match(app,/agent: \{ cssVar: "--agent-pane-width", key: "montclip-agent-pane-w" \}/);
  // E2E ⑧, the negative control: the default height is not the upper limit any more
  a.doesNotMatch(css,/\.app \.timeline-panel \{[^}]*32vh/,'no 32vh cap on the timeline panel');
