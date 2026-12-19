@@ -1149,7 +1149,7 @@ const findUiChannelClient = (req) => {
   for (const c of sseClients) if (typeof c.montclipUiToken === "string" && sameSecret(h, c.montclipUiToken)) return c;
   return null;
 };
-const hasUnsavedEditorDraft = (pid) => !!pid && [...sseClients].some((c) => c.montclipDraft && c.montclipDraft.project === pid);
+const hasUnsavedEditorDraft = (pid) => !!pid && [...sseClients].some((c) => c.montclipDrafts && c.montclipDrafts.has(pid));
 const getSettledDraftSeq = (client, pid) => {
   if (!client || !pid || !client.montclipDraftSettled) return -1;
   const v = client.montclipDraftSettled.get(pid);
@@ -1482,26 +1482,29 @@ async function handleRequest(req, res) {
     }
     if (dirty) {
       const settledSeq = getSettledDraftSeq(client, project);
-      const prevSeq = client.montclipDraft && client.montclipDraft.project === project && Number.isSafeInteger(client.montclipDraft.draftSeq)
-        ? client.montclipDraft.draftSeq : -1;
+      const existing = client.montclipDrafts && client.montclipDrafts.get(project);
+      const prevSeq = existing && Number.isSafeInteger(existing.draftSeq) ? existing.draftSeq : -1;
       if (draftSeq > settledSeq && draftSeq >= prevSeq) {
-        client.montclipDraft = {
+        if (!client.montclipDrafts) client.montclipDrafts = new Map();
+        client.montclipDrafts.set(project, {
           project,
           baseRevision: Number.isSafeInteger(a.baseRevision) && a.baseRevision >= 0 ? a.baseRevision : null,
           draftSeq,
           at: Date.now(),
-        };
+        });
       }
     } else {
-      const targetProj = project || (client.montclipDraft && client.montclipDraft.project) || projects.peekActive();
-      if (targetProj) noteSettledDraftSeq(client, targetProj, draftSeq);
-      if (client.montclipDraft) {
-        const sameProject = !project || client.montclipDraft.project === project;
-        const curSeq = Number.isSafeInteger(client.montclipDraft.draftSeq) ? client.montclipDraft.draftSeq : 0;
-        if (sameProject && draftSeq >= curSeq) client.montclipDraft = null;
+      const targetProj = project || projects.peekActive();
+      if (targetProj) {
+        noteSettledDraftSeq(client, targetProj, draftSeq);
+        const existing = client.montclipDrafts && client.montclipDrafts.get(targetProj);
+        if (existing) {
+          const curSeq = Number.isSafeInteger(existing.draftSeq) ? existing.draftSeq : 0;
+          if (draftSeq >= curSeq) client.montclipDrafts.delete(targetProj);
+        }
       }
     }
-    sendJSON(res, 200, { ok: true, dirty: !!client.montclipDraft });
+    sendJSON(res, 200, { ok: true, dirty: !!(client.montclipDrafts && client.montclipDrafts.size > 0) });
     return;
   }
   if (p === "/api/versions/conflict" && req.method === "POST") {
@@ -2230,11 +2233,9 @@ async function handleRequest(req, res) {
         const savedProj = meant && meant !== "?" ? meant : openProj;
         if (savedProj && Number.isSafeInteger(putSeq)) {
           noteSettledDraftSeq(uiClient, savedProj, putSeq);
-        }
-        if (uiClient.montclipDraft) {
-          const sameProj = !savedProj || uiClient.montclipDraft.project === savedProj;
-          if (sameProj && Number.isSafeInteger(putSeq) && putSeq >= (uiClient.montclipDraft.draftSeq || 0)) {
-            uiClient.montclipDraft = null;
+          const cur = uiClient.montclipDrafts && uiClient.montclipDrafts.get(savedProj);
+          if (cur && putSeq >= (cur.draftSeq || 0)) {
+            uiClient.montclipDrafts.delete(savedProj);
           }
         }
       }
