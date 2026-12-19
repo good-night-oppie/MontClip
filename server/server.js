@@ -238,7 +238,11 @@ const McpKey = require("./mcp-key");
 const MCP_KEY = McpKey.issue(DATA_DIR);
 const projects = createProjects({ dataDir: DATA_DIR, projectFile: PROJECT_FILE, libraryDir: LIBRARY_DIR });
 const undoStacks = require("./undo-stacks").createUndoStacks({ dir: path.join(ANALYSIS_DIR, "undo") });
-const history = createHistory({ projects, autoMinutes: Number(process.env.MONTCLIP_AUTO_VERSION_MIN) || 10 });
+const history = createHistory({
+  projects,
+  autoMinutes: Number(process.env.MONTCLIP_AUTO_VERSION_MIN) || 10,
+  hasUnsavedDraft: (pid) => hasUnsavedEditorDraft(pid),
+});
 /* project.json that can't be read at startup (a crash mid-write by another tool, a
    bad hand edit): keep it aside and put back the newest good copy. */
 if (fs.existsSync(PROJECT_FILE)) {
@@ -395,6 +399,7 @@ function bodyToFile(req, file) {
 const MAX_BODY = 1024 * 1024;
 const BODY_LIMITS = {
   "PUT /api/project": 64 * 1048576,              // the project document
+  "POST /api/versions": 64 * 1048576,            // version actions including conflict dual-snapshot backup
   "POST /api/scenes": 64 * 1048576,              // a montclip.scenes package (every sequence of a project)
   "POST /api/projects": 128 * 1048576,           // an imported project or backup, with its versions
   "POST /api/transcript": 16 * 1048576,          // the words of a long recording
@@ -1137,12 +1142,18 @@ const isPageReq = (req) => { const h = req.headers["x-montclip-page"]; return !!
    a page script, another program that does not have the key — is treated like the page: send:true needs the streamer's click. */
 const isAgentReq = (req) => McpKey.matches(req, MCP_KEY);
 const isLoopback = (req) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket && req.socket.remoteAddress);
+const findUiChannelClient = (req) => {
+  if (isAgentReq(req) || (embed && embed.worker(req))) return null;
+  const h = req.headers["x-montclip-ui-channel"];
+  if (typeof h !== "string" || !/^[a-f0-9]{64}$/.test(h)) return null;
+  for (const c of sseClients) if (typeof c.montclipUiToken === "string" && sameSecret(h, c.montclipUiToken)) return c;
+  return null;
+};
+const hasUnsavedEditorDraft = (pid) => !!pid && [...sseClients].some((c) => c.montclipDraft && c.montclipDraft.project === pid);
 const isVerifiedUiChannel = (req) => {
   if (isAgentReq(req) || (embed && embed.worker(req))) return false;
   if (isPageReq(req) || isMainReq(req)) return true;
-  const h = req.headers["x-montclip-ui-channel"];
-  if (typeof h !== "string" || !/^[a-f0-9]{64}$/.test(h)) return false;
-  return [...sseClients].some((c) => typeof c.montclipUiToken === "string" && sameSecret(h, c.montclipUiToken));
+  return !!findUiChannelClient(req);
 };
 const approvalChannelOf = (req) => (isVerifiedUiChannel(req) ? "ui" : "non_ui");
 
@@ -1431,6 +1442,31 @@ async function handleRequest(req, res) {
     catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); }
     return;
   }
+  if (p === "/api/editor-draft" && req.method === "POST") {
+    const client = findUiChannelClient(req);
+    if (!client) { sendJSON(res, 403, { error: "editor ui channel required" }); return; }
+    let a;
+    try { a = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
+    catch { sendJSON(res, 400, { error: "body must be JSON" }); return; }
+    const dirty = !!a.dirty;
+    const draftSeq = Number.isSafeInteger(a.draftSeq) && a.draftSeq >= 0 ? a.draftSeq : 0;
+    const project = typeof a.project === "string" && a.project ? a.project : projects.peekActive();
+    if (dirty && project) {
+      const prevSeq = client.montclipDraft && Number.isSafeInteger(client.montclipDraft.draftSeq) ? client.montclipDraft.draftSeq : -1;
+      if (draftSeq >= prevSeq) {
+        client.montclipDraft = {
+          project,
+          baseRevision: Number.isSafeInteger(a.baseRevision) && a.baseRevision >= 0 ? a.baseRevision : null,
+          draftSeq,
+          at: Date.now(),
+        };
+      }
+    } else if (!dirty) {
+      if (!client.montclipDraft || !draftSeq || draftSeq >= (client.montclipDraft.draftSeq || 0)) client.montclipDraft = null;
+    }
+    sendJSON(res, 200, { ok: true, dirty: !!client.montclipDraft });
+    return;
+  }
   if (embed && p === "/api/mobile-cut" && req.method === "POST") {
     if (!embed.worker(req)) { sendJSON(res, 403, { error: "worker required" }); return; }
     let a, out;
@@ -1439,7 +1475,8 @@ async function handleRequest(req, res) {
     try { out = history.mobileCut(a); }
     catch (e) {
       const code = e.status ? e.code : "MOBILE_SAVE_FAILED";
-      sendJSON(res, e.status || 500, { error: code, code });
+      const extra = e.userMessage ? { message: e.userMessage, userMessage: e.userMessage, ...(e.messages ? { messages: e.messages } : {}) } : {};
+      sendJSON(res, e.status || 500, { error: code, code, ...extra });
       return;
     }
     broadcast("versions", JSON.stringify({ project: out.project, action: "save" }));
@@ -2132,6 +2169,12 @@ async function handleRequest(req, res) {
         language: lang,
         batchId: data.batchId || null,
       });
+      const uiClient = findUiChannelClient(req);
+      if (uiClient && uiClient.montclipDraft) {
+        const rawSeq = req.headers["x-montclip-draft-seq"];
+        const putSeq = typeof rawSeq === "string" && /^\d+$/.test(rawSeq) ? Number(rawSeq) : null;
+        if (putSeq === null || putSeq >= (uiClient.montclipDraft.draftSeq || 0)) uiClient.montclipDraft = null;
+      }
       const putReceipt = sanitizeHttp({
         ok: true,
         revision: doc.revision,
