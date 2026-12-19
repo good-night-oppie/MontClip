@@ -418,10 +418,6 @@ function createHistory({ projects, autoMinutes = 10, keepAuto = 30, hasUnsavedDr
     switch (a.action || "list") {
       case "list": return list(pid);
       case "save": return save(pid, { name: a.name, note: a.note, final: !!a.final });
-      case "save_conflict": return saveConflict(pid, {
-        localDoc: a.localDoc, externalDoc: a.externalDoc,
-        localName: a.localName, externalName: a.externalName,
-      });
       // before the AI changes the project: one agent version (none when the project is already saved as it is)
       case "before_agent": return { version: beforeAgent(typeof a.name === "string" ? a.name.slice(0, 80) : "Before AI changes") };
       case "restore": return restore(pid, a.version);
