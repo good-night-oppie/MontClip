@@ -2668,7 +2668,7 @@ obvious cuts were missed, raise it if motion is being misread as cuts.
 
 ## REST API (alternative to file editing)
 
-Request bodies are limited: 1 MB, except `PUT /api/project`, `POST /api/scenes` and `PUT /api/ui/undo-stack` (64 MB), `POST /api/projects` (128 MB, imports and backups), `POST /api/transcript` (16 MB) and `POST /api/export/frame` (one raw frame of the largest canvas). A larger body gets **413** `{code:"BODY_TOO_LARGE", limit}` and is not kept. `POST /api/upload` and `/api/export/audio` stream to disk and have no such limit.
+Request bodies are limited: 1 MB, except `PUT /api/project`, `POST /api/scenes` and `PUT /api/ui/undo-stack` (64 MB), `POST /api/projects` and `POST /api/versions/conflict` (128 MB, imports, backups and dual-snapshot conflict backups), `POST /api/transcript` (16 MB) and `POST /api/export/frame` (one raw frame of the largest canvas). A larger body gets **413** `{code:"BODY_TOO_LARGE", limit}` and is not kept. `POST /api/upload` and `/api/export/audio` stream to disk and have no such limit.
 
 An `/api/` path must be written plainly: lower case, no percent-encoding, no `//`, no `.` / `..` segments, no backslash. Any other spelling that could name an API route (`/api/%72eview/…`, `/API/…`, `/api//…`, `/api/x/../…`) gets **400** `{code:"NONCANONICAL_PATH"}` before anything else is read (MontClip #326 review). In the desktop app the main process stops such a request from the editor window before it leaves, with the same check (`server/api-path.js`). Query strings may be encoded as usual. The main process also stops every request to the server that does not come from the editor window itself (a SharedWorker or a Service Worker belongs to no window), and the window starts workers only from the app's own files (`worker-src 'self'`, no `blob:`). **Who is an agent is said positively** (MontClip #369): only a request carrying the MCP client's key (`X-MontClip-Mcp`, `server/mcp-key.js`: drawn when the server starts and written to `.montclip-mcp-key` in the data folder, which is never served; `mcp-server.js` — on its own or inside the Cindy plugin's worker — reads it and sends it on every request). Any other request — the page, a worker, an iframe, another program without the key — is read like the page: a review `send:true` needs the streamer's click.
 
@@ -2731,7 +2731,7 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   `/api/mobile-cut` rejects with 409 `DESKTOP_UNSAVED_CHANGES` (no partial write) until the desktop
   saves and the phone refreshes. If an external write already landed before a desktop save or sync,
   the editor backs up both the unsaved desktop draft and the external version via
-  `POST /api/versions {action:"save_conflict"}` before replacing unsaved state or clearing redo.
+  `POST /api/versions/conflict` before replacing unsaved state or clearing redo.
   On conflict (409), lost response or restart, discard the receipt and reload. Never substitute
   desktop undo or ordinary version restore. See the #480 ADR for writer and integration limits.
 - `GET  /api/library?dir=sfx|elements|svg|fonts|presets|templates` — list library assets
