@@ -24856,22 +24856,26 @@ const SIDE_SLOTS = {
   agent: { cssVar: "--agent-pane-width", key: "montclip-agent-pane-w" },
 };
 const agentPaneOpen = () => $("app").classList.contains("agent-open");
-const sideSlot = (side) => SIDE_SLOTS[side === "left" ? "bin" : agentPaneOpen() ? "agent" : "inspector"];
-const sidePanel = (side) => document.querySelector(side === "left" ? ".upper > .bin" : ".upper > .inspector");
+/* At ≤1100 px the preview has ONE side panel beside it (style.css): the media panel when 素材 is on, else the
+   assistant or the inspector. The right edge is the seam between the two and drives that panel. */
+const pairLayout = () => matchMedia("(max-width:1100px)").matches && !$("app").classList.contains("ws-color");
+const pairMedia = () => pairLayout() && $("app").classList.contains("media-open");
+const sideSlot = (side) => SIDE_SLOTS[side === "left" || pairMedia() ? "bin" : agentPaneOpen() ? "agent" : "inspector"];
+const sidePanel = (side) => document.querySelector(side === "left" || pairMedia() ? ".upper > .bin" : ".upper > .inspector");
 function sideRoom(side) {
   const upper = document.querySelector(".upper"), other = sidePanel(side === "left" ? "right" : "left");
-  const agent = agentPaneOpen(), mins = MontClipNarrow.sideMins(agent);
-  return { min: mins[side], centerMin: mins.center, total: upper.getBoundingClientRect().width,
+  const agent = agentPaneOpen() && !pairMedia(), mins = MontClipNarrow.sideMins(agent), pair = pairLayout();
+  return { pair, min: pairMedia() ? MontClipNarrow.SIDE_LEFT_MIN : mins[side], centerMin: mins.center, total: upper.getBoundingClientRect().width,
     gap: parseFloat(getComputedStyle(upper).columnGap) || 0, other: other ? other.getBoundingClientRect().width : 0,
     windowWidth: window.innerWidth, maxShare: side === "right" && agent ? MontClipNarrow.SIDE_AGENT_SHARE : MontClipNarrow.SIDE_MAX_SHARE };
 }
-function setSideWidth(side, want) {
+function setSideWidth(side, want, slot = sideSlot(side)) {
   const w = MontClipNarrow.sideWidth({ want, ...sideRoom(side) });
-  $("app").style.setProperty(sideSlot(side).cssVar, w + "px");
+  $("app").style.setProperty(slot.cssVar, w + "px");
   return w;
 }
-function keepSideWidth(side) {
-  try { localStorage.setItem(sideSlot(side).key, String(Math.round(sidePanel(side).getBoundingClientRect().width))); } catch { }
+function keepSideWidth(side, slot = sideSlot(side), panel = sidePanel(side)) {
+  try { localStorage.setItem(slot.key, String(Math.round(panel.getBoundingClientRect().width))); } catch { }
   syncSideSplits();
 }
 /** One edge back to its default (double-click). */
@@ -24898,6 +24902,7 @@ function syncSideSplits() {
     const panel = sidePanel(handle.dataset.side);
     if (!panel || !handle.offsetParent) continue;
     const room = sideRoom(handle.dataset.side);
+    handle.toggleAttribute("data-inert", MontClipNarrow.sideWidth({ want: Infinity, ...room }) <= room.min);
     handle.setAttribute("aria-valuemin", String(room.min));
     handle.setAttribute("aria-valuemax", String(MontClipNarrow.sideWidth({ want: Infinity, ...room })));
     handle.setAttribute("aria-valuenow", String(Math.round(panel.getBoundingClientRect().width)));
@@ -24954,11 +24959,15 @@ function initSideSplits() {
     handle.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault(); e.stopPropagation();
-      const x0 = e.clientX, w0 = sidePanel(side).getBoundingClientRect().width, slot = sideSlot(side), before = $("app").style.getPropertyValue(slot.cssVar);
+      // the panel and the value this press took stay the drag's own: when the window crosses 1100 px (or 素材 flips)
+      // while the button is held, the edge no longer drives that panel — it puts it back and writes nothing (PG 7862171271)
+      const x0 = e.clientX, panel = sidePanel(side), w0 = panel.getBoundingClientRect().width, slot = sideSlot(side), before = $("app").style.getPropertyValue(slot.cssVar);
+      const same = () => sideSlot(side) === slot && sidePanel(side) === panel;
+      const restore = () => { if (before) $("app").style.setProperty(slot.cssVar, before); else $("app").style.removeProperty(slot.cssVar); syncSideSplits(); };
       trackEdgeDrag(handle, e, "resizing-columns", {
-        onMove: (ev) => setSideWidth(side, w0 + dir * (ev.clientX - x0)),
-        onKeep: () => keepSideWidth(side),
-        onCancel: () => { if (before) $("app").style.setProperty(slot.cssVar, before); else $("app").style.removeProperty(slot.cssVar); syncSideSplits(); },
+        onMove: (ev) => { if (same()) setSideWidth(side, w0 + dir * (ev.clientX - x0), slot); else restore(); },
+        onKeep: () => { if (same()) keepSideWidth(side, slot, panel); else restore(); },
+        onCancel: restore,
       });
     });
     handle.addEventListener("click", (e) => e.stopPropagation());
@@ -24975,6 +24984,8 @@ function initSideSplits() {
   }
   syncSideSplits();
   window.addEventListener("resize", reclampSideWidths);
+  { const mp = document.getElementById("monitorPanel"); if (mp && typeof ResizeObserver !== "undefined") new ResizeObserver(() => mp.classList.toggle("mon-tight", mp.getBoundingClientRect().width < 420)).observe(mp); }
+  new MutationObserver(() => syncSideSplits()).observe($("app"), { attributes: true, attributeFilter: ["class"] });
 }
 
 /* ── Boot ── */

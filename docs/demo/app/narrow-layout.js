@@ -25,7 +25,13 @@
       wide that the preview drops under its least width or the other side panel (`other`, as wide as it is now) is
       pushed. total: the width of the whole upper row; gap: between two panels. A row too narrow for all three
       leaves `min`. */
-  function sideWidth({ want, min, other, total, gap = 0, centerMin = SIDE_CENTER_MIN, windowWidth = Infinity, maxShare = SIDE_MAX_SHARE }) {
+  function sideWidth({ want, min, other, total, gap = 0, centerMin = SIDE_CENTER_MIN, windowWidth = Infinity, maxShare = SIDE_MAX_SHARE, pair = false }) {
+    // two columns (preview + one side panel, #270 v4): all the room beside the preview's least; no three-column share
+    if (pair) {
+      const pmax = Math.floor(total - gap - centerMin);
+      const pw = Math.round(want === Infinity ? pmax : Number.isFinite(want) ? want : min);
+      return Math.max(min, Math.min(pw, Math.max(min, pmax)));
+    }
     // …and never more than its share of the window (40%; the assistant's panel 34%)
     const max = Math.min(Math.floor(total - 2 * gap - centerMin - other), Math.floor(windowWidth * maxShare));
     // Infinity: as wide as it may get (aria-valuemax asks this); no number: its least width
