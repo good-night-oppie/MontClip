@@ -164,6 +164,20 @@ test("priority reject path: unsaved desktop draft blocks mobile cut with verbati
   });
   assert.equal(spoof2.status, 403);
 
+  // Invalid project or missing/negative draftSeq rejected (QQ #484 item 5)
+  const badSeq = await fetch(s.base + "/api/editor-draft", {
+    method: "POST",
+    headers: { ...pageHeaders, "X-MontClip-Ui-Channel": sse.uiToken },
+    body: JSON.stringify({ project: pid, dirty: true }),
+  });
+  assert.equal(badSeq.status, 400);
+  const badProj = await fetch(s.base + "/api/editor-draft", {
+    method: "POST",
+    headers: { ...pageHeaders, "X-MontClip-Ui-Channel": sse.uiToken },
+    body: JSON.stringify({ project: "nonexistent-project-id", dirty: true, draftSeq: 1 }),
+  });
+  assert.equal(badProj.status, 404);
+
   // Desktop tab reports unsaved draft L (draftSeq = 1)
   const draftRes = await fetch(s.base + "/api/editor-draft", {
     method: "POST",
@@ -171,6 +185,15 @@ test("priority reject path: unsaved desktop draft blocks mobile cut with verbati
     body: JSON.stringify({ project: pid, dirty: true, baseRevision: rev0, draftSeq: 1 }),
   });
   assert.equal(draftRes.status, 200);
+
+  // Stale dirty:false with draftSeq:0 must NOT clear draftSeq:1 (no !draftSeq short-circuit)
+  const staleZeroClear = await fetch(s.base + "/api/editor-draft", {
+    method: "POST",
+    headers: { ...pageHeaders, "X-MontClip-Ui-Channel": sse.uiToken },
+    body: JSON.stringify({ project: pid, dirty: false, draftSeq: 0 }),
+  });
+  assert.equal(staleZeroClear.status, 200);
+  assert.equal((await staleZeroClear.json()).dirty, true);
 
   // Phone attempts mobile cut -> MUST be rejected with 409 DESKTOP_UNSAVED_CHANGES & exact zh-CN message
   const cutBlocked = await s.postJson("/api/mobile-cut", {
@@ -210,31 +233,47 @@ test("priority reject path: unsaved desktop draft blocks mobile cut with verbati
   assert.equal(cutStillBlocked.status, 409);
   assert.equal(cutStillBlocked.body.code, "DESKTOP_UNSAVED_CHANGES");
 
-  // Desktop saves draftSeq=2 -> clears dirty flag automatically
-  const docL2 = {
+  // PUT without X-MontClip-Draft-Seq header must NOT clear montclipDraft (no putSeq===null short-circuit)
+  const docL1NoSeq = {
     ...docL1,
     revision: rev0 + 2,
-    clips: [...docL1.clips, { id: "c_l2", kind: "text", mediaId: null, track: "V2", start: 4, duration: 2, props: { text: "L2" } }],
+    clips: [...docL1.clips, { id: "c_l1b", kind: "text", mediaId: null, track: "V2", start: 3, duration: 1, props: { text: "L1B" } }],
+  };
+  const putNoSeq = await s.putProject(docL1NoSeq, {
+    ...pageHeaders, "X-FableCut-Project": pid, "X-MontClip-Ui-Channel": sse.uiToken,
+  });
+  assert.equal(putNoSeq.status, 200);
+  const cutBlockedNoSeq = await s.postJson("/api/mobile-cut", {
+    action: "cut", project: pid, expectedRevision: rev0 + 2, from: 2, to: 4,
+  });
+  assert.equal(cutBlockedNoSeq.status, 409);
+  assert.equal(cutBlockedNoSeq.body.code, "DESKTOP_UNSAVED_CHANGES");
+
+  // Desktop saves draftSeq=2 -> clears dirty flag automatically
+  const docL2 = {
+    ...docL1NoSeq,
+    revision: rev0 + 3,
+    clips: [...docL1NoSeq.clips, { id: "c_l2", kind: "text", mediaId: null, track: "V2", start: 4, duration: 2, props: { text: "L2" } }],
   };
   const putL2 = await s.putProject(docL2, {
     ...pageHeaders, "X-FableCut-Project": pid, "X-MontClip-Ui-Channel": sse.uiToken, "X-MontClip-Draft-Seq": "2",
   });
   assert.equal(putL2.status, 200);
 
-  // Phone refreshes and retries mobile cut at rev0+2 -> succeeds!
+  // Phone refreshes and retries mobile cut at rev0+3 -> succeeds!
   const refreshed = await s.getProject();
-  assert.equal(refreshed.doc.revision, rev0 + 2);
+  assert.equal(refreshed.doc.revision, rev0 + 3);
   const cutOk = await s.postJson("/api/mobile-cut", {
     action: "cut", project: pid, expectedRevision: refreshed.doc.revision, from: 2, to: 4,
   });
   assert.equal(cutOk.status, 200);
-  assert.equal(cutOk.body.revision, rev0 + 3);
+  assert.equal(cutOk.body.revision, rev0 + 4);
 
   // If tab reports dirty and then disconnects, dirty lock is automatically cleaned up
   await fetch(s.base + "/api/editor-draft", {
     method: "POST",
     headers: { ...pageHeaders, "X-MontClip-Ui-Channel": sse.uiToken },
-    body: JSON.stringify({ project: pid, dirty: true, baseRevision: rev0 + 3, draftSeq: 3 }),
+    body: JSON.stringify({ project: pid, dirty: true, baseRevision: rev0 + 4, draftSeq: 3 }),
   });
   sse.close();
   await new Promise((r) => setTimeout(r, 100));
@@ -242,18 +281,18 @@ test("priority reject path: unsaved desktop draft blocks mobile cut with verbati
   assert.equal(undoAfterClose.status, 200);
 });
 
-test("save_conflict persists both L and X into version history, deduplicates retries, and rejects invalid docs", async (t) => {
+test("POST /api/versions/conflict persists both L and X into version history, deduplicates retries, and rejects invalid docs", async (t) => {
   const s = await startEmbedded(t);
   const initial = await s.getProject();
   const pid = initial.projectId;
   const localDoc = { ...initial.doc, clips: [...initial.doc.clips, { id: "c_local", kind: "text", mediaId: null, track: "V2", start: 0, duration: 2, props: { text: "DRAFT_L" } }] };
   const externalDoc = { ...initial.doc, revision: (initial.doc.revision || 0) + 1, clips: [{ id: "c_ext", kind: "text", mediaId: null, track: "V1", start: 0, duration: 8, props: { text: "EXT_X" } }] };
 
-  const bad = await s.postJson("/api/versions", { action: "save_conflict", project: pid, localDoc: "not-a-doc" });
+  const bad = await s.postJson("/api/versions/conflict", { project: pid, localDoc: "not-a-doc" });
   assert.equal(bad.status, 400);
 
-  const first = await s.postJson("/api/versions", {
-    action: "save_conflict", project: pid, localDoc, externalDoc,
+  const first = await s.postJson("/api/versions/conflict", {
+    project: pid, localDoc, externalDoc,
     localName: "电脑未保存草稿（冲突备份）", externalName: "别处修改版本（冲突备份）",
   });
   assert.equal(first.status, 200);
@@ -262,8 +301,8 @@ test("save_conflict persists both L and X into version history, deduplicates ret
   assert.notEqual(first.body.localVersion.v, first.body.externalVersion.v);
 
   // Retry with identical docs reuses the same version entries (no spam)
-  const second = await s.postJson("/api/versions", {
-    action: "save_conflict", project: pid, localDoc, externalDoc,
+  const second = await s.postJson("/api/versions/conflict", {
+    project: pid, localDoc, externalDoc,
   });
   assert.equal(second.status, 200);
   assert.equal(second.body.localVersion.v, first.body.localVersion.v);
@@ -400,9 +439,9 @@ test("headless Chrome E2E: reject path, PUT 409 & SSE sync accept paths (with & 
   assert.equal(cutX409.status, 200);
   const xRev = cutX409.body.revision;
 
-  // Desktop attempts saveNow() -> hits PUT 409!
+  // Desktop attempts saveNow() -> hits PUT 409! (returns false so flushSave callers abort switch/version save)
   const put409Res = await evalJs(`saveNow()`);
-  assert.equal(put409Res, true);
+  assert.equal(put409Res, false);
 
   // Verify exact JJ zh-CN prompt & BOTH buttons ("恢复电脑这一版", "保留别处这一版")
   const toast409 = await evalJs(`({
@@ -575,7 +614,7 @@ test("headless Chrome E2E: reject path, PUT 409 & SSE sync accept paths (with & 
     const origFetch = window.fetch.bind(window);
     window.__origFetch480 = origFetch;
     window.fetch = (input, init) => {
-      if (typeof input === "string" && input === "/api/versions" && init && typeof init.body === "string" && init.body.includes("save_conflict")) {
+      if (typeof input === "string" && input === "/api/versions/conflict") {
         return Promise.resolve(new Response(JSON.stringify({ error: "disk full" }), { status: 500, headers: { "Content-Type": "application/json" } }));
       }
       return origFetch(input, init);
@@ -596,4 +635,545 @@ test("headless Chrome E2E: reject path, PUT 409 & SSE sync accept paths (with & 
   assert.equal(kept.hasDraftClip, true, "unsaved draft L must NOT be overwritten when conflict backup fails");
   assert.equal(kept.unsavedDraft, true);
   assert.equal(kept.saveFailed, true);
+});
+
+test("headless Chrome E2E (PG #484 race): delayed save_conflict response never wipes newer edit B across PUT 409 & syncFromServer (with & without undo step), and B + X remain recoverable after save & reload", { skip: browser ? false : "no Chrome / Edge", timeout: 120000 }, async (t) => {
+  const s = await startEmbedded(t);
+  const initial = await s.getProject();
+  const pid = initial.projectId;
+  const pageUrl = `${s.base}/?host=cindy&token=${s.token}`;
+  const { evalJs, waitUntil } = await launchHeadlessCdp(t, pageUrl);
+
+  await waitUntil(`typeof state !== "undefined" && state.connected && typeof runtime !== "undefined" && !!runtime.uiChannelToken && typeof mcView !== "undefined"`);
+  await evalJs(`mcView.set({ language: "zh-CN" }); true`);
+  await evalJs(`flushSave()`);
+
+  // Helper installed in page to delay the NEXT save_conflict response and record /api/editor-draft payloads
+  const installRaceHook = () => evalJs(`(() => {
+    if (!window.__origFetchRace) window.__origFetchRace = window.fetch.bind(window);
+    window.__draftReports = [];
+    window.__delayNextConflict = false;
+    window.__conflictStarted = null;
+    window.__conflictRelease = null;
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : (input && input.url) || "";
+      if (url === "/api/editor-draft" && init && typeof init.body === "string") {
+        try { window.__draftReports.push(JSON.parse(init.body)); } catch {}
+      }
+      if (window.__delayNextConflict && url === "/api/versions/conflict") {
+        window.__delayNextConflict = false;
+        const p = window.__origFetchRace(input, init);
+        return new Promise((resolve, reject) => {
+          window.__conflictStarted = true;
+          window.__conflictRelease = () => p.then(resolve, reject);
+        });
+      }
+      return window.__origFetchRace(input, init);
+    };
+    return true;
+  })()`);
+
+  await installRaceHook();
+
+  // ── Case 1: PUT 409 WITH undo step + delayed save_conflict while user adds edit B ──
+  const rev1 = await evalJs(`project.revision || 0`);
+  await evalJs(`(() => {
+    window.__draftReports.length = 0;
+    window.__delayNextConflict = true;
+    state.gesture = true; // defer SSE change so PUT 409 deterministically owns the conflict entry
+    project.clips.push({ id: "c_race409_A", kind: "text", mediaId: null, track: "V2", start: 0, duration: 1, props: { text: "A_409" } });
+    runtime.unsavedDraft = true;
+    runtime.draftSeq = (runtime.draftSeq || 0) + 1;
+    return true;
+  })()`);
+  const cutX1 = await s.postJson("/api/mobile-cut", { action: "cut", project: pid, expectedRevision: rev1, from: 2, to: 4 });
+  assert.equal(cutX1.status, 200, "cutX1 failed: " + JSON.stringify(cutX1.body));
+  const x1Rev = cutX1.body.revision;
+
+  // Kick off saveNow() for A (hits PUT 409 -> pauses inside save_conflict)
+  await evalJs(`(() => { state.gesture = false; runtime.pendingSync = false; window.__pSave409 = saveNow(); return true; })()`);
+  await waitUntil(`window.__conflictStarted === true`);
+
+  // While A/X save_conflict is in flight, user makes new edit B via pushUndo + scheduleSave()
+  const seqB1 = await evalJs(`(() => {
+    pushUndo(undoSnapshot());
+    project.clips.push({ id: "c_race409_B", kind: "text", mediaId: null, track: "V2", start: 1, duration: 1, props: { text: "B_409" } });
+    scheduleSave();
+    clearTimeout(runtime.saveTimer);
+    runtime.saveTimer = setTimeout(() => {}, 60000); // keep timer active so we can inspect before auto-save fires
+    return runtime.draftSeq;
+  })()`);
+
+  // Release delayed A/X save_conflict (succeeds with 200!)
+  const saveAResult = await evalJs(`(async () => { window.__conflictRelease(); return await window.__pSave409; })()`);
+  assert.equal(saveAResult, false, "stale A/X conflict response must return false when draftSeq advanced to B");
+
+  const stateAfterStale409 = await evalJs(`({
+    hasA: project.clips.some((c) => c.id === "c_race409_A"),
+    hasB: project.clips.some((c) => c.id === "c_race409_B"),
+    hasTimer: !!runtime.saveTimer,
+    unsavedDraft: runtime.unsavedDraft,
+    undoLen: runtime.undo.length,
+    falseCleanForB: window.__draftReports.some((r) => r.dirty === false && r.draftSeq >= ${seqB1}),
+  })`);
+  assert.equal(stateAfterStale409.hasA, true);
+  assert.equal(stateAfterStale409.hasB, true, "new edit B must NOT be wiped by stale A/X save_conflict");
+  assert.equal(stateAfterStale409.hasTimer, true, "B saveTimer must NOT be cleared");
+  assert.equal(stateAfterStale409.unsavedDraft, true, "B unsavedDraft must stay true");
+  assert.ok(stateAfterStale409.undoLen > 0, "undo stack must NOT be cleared");
+  assert.equal(stateAfterStale409.falseCleanForB, false, "must NOT report dirty=false for B's draftSeq");
+
+  // Continue saving B -> hits PUT 409 (flushSave returns false) -> backs up B and X -> click "恢复电脑这一版" -> save -> reload
+  const flushB1 = await evalJs(`flushSave()`);
+  assert.equal(flushB1, false);
+  await evalJs(`(() => {
+    const btn = [...els.toast.querySelectorAll("button.toast-action")].find((b) => b.textContent === ${JSON.stringify(BTN_RESTORE_ZH)});
+    btn.click();
+    return true;
+  })()`);
+  await evalJs(`flushSave()`);
+  await evalJs(`location.reload(); true`);
+  await new Promise((r) => setTimeout(r, 400));
+  await waitUntil(`typeof state !== "undefined" && state.connected && typeof runtime !== "undefined" && !!runtime.uiChannelToken`);
+  await evalJs(`mcView.set({ language: "zh-CN" }); true`);
+
+  // Verify BOTH B and X are actually recoverable from Version history after reload!
+  const vers1 = (await s.getJson(`/api/versions?project=${encodeURIComponent(pid)}`)).body.versions;
+  let vB1 = null, vX1 = null;
+  for (const v of vers1) {
+    const doc = (await s.getJson(`/api/versions/file?project=${encodeURIComponent(pid)}&version=${v.v}`)).body;
+    if (!vB1 && doc.clips.some((c) => c.id === "c_race409_B")) vB1 = v.v;
+    if (!vX1 && doc.revision === x1Rev && !doc.clips.some((c) => c.id === "c_race409_B")) vX1 = v.v;
+  }
+  assert.ok(vB1, "PUT 409 race: edit B must be recoverable in Version history after reload");
+  assert.ok(vX1, "PUT 409 race: mobile cut X must be recoverable in Version history after reload");
+  assert.equal((await s.postJson("/api/versions", { action: "restore", project: pid, version: vX1 })).status, 200);
+  assert.equal((await s.getProject()).doc.clips.some((c) => c.id === "c_race409_B"), false);
+  assert.equal((await s.postJson("/api/versions", { action: "restore", project: pid, version: vB1 })).status, 200);
+  const restoredB1 = (await s.getProject()).doc;
+  assert.equal(restoredB1.clips.some((c) => c.id === "c_race409_B"), true);
+  await waitUntil(`(project.revision || 0) === ${restoredB1.revision}`);
+
+  // ── Case 2: syncFromServer() WITH undo step + delayed save_conflict while user adds edit B ──
+  await installRaceHook();
+  const rev2 = await evalJs(`project.revision || 0`);
+  await evalJs(`(() => {
+    window.__draftReports.length = 0;
+    window.__delayNextConflict = true;
+    project.clips.push({ id: "c_raceSync_A", kind: "text", mediaId: null, track: "V2", start: 2, duration: 1, props: { text: "A_SYNC" } });
+    runtime.unsavedDraft = true;
+    runtime.draftSeq = (runtime.draftSeq || 0) + 1;
+    runtime.saveTimer = setTimeout(() => {}, 60000);
+    return true;
+  })()`);
+  const cutX2 = await s.postJson("/api/mobile-cut", { action: "cut", project: pid, expectedRevision: rev2, from: 0, to: 1 });
+  assert.equal(cutX2.status, 200);
+  const x2Rev = cutX2.body.revision;
+  await waitUntil(`window.__conflictStarted === true`);
+
+  const seqB2 = await evalJs(`(() => {
+    pushUndo(undoSnapshot());
+    project.clips.push({ id: "c_raceSync_B", kind: "text", mediaId: null, track: "V2", start: 3, duration: 1, props: { text: "B_SYNC" } });
+    scheduleSave();
+    clearTimeout(runtime.saveTimer);
+    runtime.saveTimer = setTimeout(() => {}, 60000);
+    return runtime.draftSeq;
+  })()`);
+  await evalJs(`(() => { window.__conflictRelease(); return true; })()`);
+  await new Promise((r) => setTimeout(r, 150));
+
+  const stateAfterStaleSync = await evalJs(`({
+    hasB: project.clips.some((c) => c.id === "c_raceSync_B"),
+    hasTimer: !!runtime.saveTimer,
+    unsavedDraft: runtime.unsavedDraft,
+    undoLen: runtime.undo.length,
+    falseCleanForB: window.__draftReports.some((r) => r.dirty === false && r.draftSeq >= ${seqB2}),
+  })`);
+  assert.equal(stateAfterStaleSync.hasB, true, "syncFromServer race: B must NOT be wiped");
+  assert.equal(stateAfterStaleSync.hasTimer, true);
+  assert.equal(stateAfterStaleSync.unsavedDraft, true);
+  assert.ok(stateAfterStaleSync.undoLen > 0);
+  assert.equal(stateAfterStaleSync.falseCleanForB, false);
+
+  // Let B flush -> hits PUT 409 (returns false) -> backs up B & X -> reload -> both B and X recoverable!
+  assert.equal(await evalJs(`flushSave()`), false);
+  await evalJs(`location.reload(); true`);
+  await new Promise((r) => setTimeout(r, 400));
+  await waitUntil(`typeof state !== "undefined" && state.connected && typeof runtime !== "undefined" && !!runtime.uiChannelToken`);
+  await evalJs(`mcView.set({ language: "zh-CN" }); true`);
+  const vers2 = (await s.getJson(`/api/versions?project=${encodeURIComponent(pid)}`)).body.versions;
+  let vB2 = null, vX2 = null;
+  for (const v of vers2) {
+    const doc = (await s.getJson(`/api/versions/file?project=${encodeURIComponent(pid)}&version=${v.v}`)).body;
+    if (!vB2 && doc.clips.some((c) => c.id === "c_raceSync_B")) vB2 = v.v;
+    if (!vX2 && doc.revision === x2Rev && !doc.clips.some((c) => c.id === "c_raceSync_B")) vX2 = v.v;
+  }
+  assert.ok(vB2, "syncFromServer race: edit B must be recoverable in Version history after reload");
+  assert.ok(vX2, "syncFromServer race: mobile cut X must be recoverable in Version history after reload");
+  assert.equal((await s.postJson("/api/versions", { action: "restore", project: pid, version: vB2 })).status, 200);
+  assert.equal((await s.getProject()).doc.clips.some((c) => c.id === "c_raceSync_B"), true);
+  assert.equal((await s.postJson("/api/versions", { action: "restore", project: pid, version: vX2 })).status, 200);
+  const restoredX2 = (await s.getProject()).doc;
+  assert.equal(restoredX2.clips.some((c) => c.id === "c_raceSync_B"), false);
+  await waitUntil(`(project.revision || 0) === ${restoredX2.revision}`);
+
+  // ── Case 3: WITHOUT undo step (both PUT 409 and syncFromServer) + delayed save_conflict while user edits B ──
+  await installRaceHook();
+  for (const mode of ["put409", "sync"]) {
+    const revN = await evalJs(`project.revision || 0`);
+    const nameA = `NO_UNDO_${mode}_A`, nameB = `NO_UNDO_${mode}_B`, nameX = `NO_UNDO_${mode}_X`;
+    await evalJs(`(() => {
+      window.__draftReports.length = 0;
+      window.__delayNextConflict = true;
+      if (${JSON.stringify(mode)} === "put409") state.gesture = true;
+      project.name = ${JSON.stringify(nameA)};
+      runtime.unsavedDraft = true;
+      runtime.draftSeq = (runtime.draftSeq || 0) + 1;
+      if (${JSON.stringify(mode)} === "sync") runtime.saveTimer = setTimeout(() => {}, 60000);
+      return true;
+    })()`);
+    const diskN = (await s.getProject()).doc;
+    const extN = await s.putProject({ ...diskN, name: nameX, revision: revN + 1 }, s.workerHeaders);
+    assert.equal(extN.status, 200);
+    if (mode === "put409") await evalJs(`(() => { state.gesture = false; runtime.pendingSync = false; window.__pNoUndo = saveNow(); return true; })()`);
+    else await evalJs(`(() => { window.__pNoUndo = syncFromServer(); return true; })()`);
+    await waitUntil(`window.__conflictStarted === true`);
+
+    const seqBN = await evalJs(`(() => {
+      project.name = ${JSON.stringify(nameB)};
+      scheduleSave();
+      clearTimeout(runtime.saveTimer);
+      runtime.saveTimer = setTimeout(() => {}, 60000);
+      return runtime.draftSeq;
+    })()`);
+    await evalJs(`(() => { window.__conflictRelease(); return true; })()`);
+    if (mode === "put409") assert.equal(await evalJs(`window.__pNoUndo`), false);
+    else await new Promise((r) => setTimeout(r, 150));
+
+    const stN = await evalJs(`({
+      name: project.name,
+      hasTimer: !!runtime.saveTimer,
+      unsavedDraft: runtime.unsavedDraft,
+      falseClean: window.__draftReports.some((r) => r.dirty === false && r.draftSeq >= ${seqBN}),
+    })`);
+    assert.equal(stN.name, nameB, `no-undo ${mode}: B must NOT be overwritten by stale A/X backup`);
+    assert.equal(stN.hasTimer, true);
+    assert.equal(stN.unsavedDraft, true);
+    assert.equal(stN.falseClean, false);
+
+    // Let B flush -> hits PUT 409 (returns false) -> backs up B & X -> verify no fake restore button -> reload -> both B and X recoverable
+    assert.equal(await evalJs(`flushSave()`), false);
+    const toastN = await evalJs(`({
+      text: els.toast.querySelector("span")?.textContent || "",
+      buttons: [...els.toast.querySelectorAll("button.toast-action")].map((b) => b.textContent),
+    })`);
+    assert.equal(toastN.text, MSG_ACCEPT_NO_UNDO_ZH);
+    assert.deepEqual(toastN.buttons, [BTN_KEEP_ZH]);
+
+    await evalJs(`location.reload(); true`);
+    await new Promise((r) => setTimeout(r, 400));
+    await waitUntil(`typeof state !== "undefined" && state.connected && typeof runtime !== "undefined" && !!runtime.uiChannelToken`);
+    await evalJs(`mcView.set({ language: "zh-CN" }); true`);
+    await installRaceHook();
+
+    const versN = (await s.getJson(`/api/versions?project=${encodeURIComponent(pid)}`)).body.versions;
+    let vBN = null, vXN = null;
+    for (const v of versN) {
+      const doc = (await s.getJson(`/api/versions/file?project=${encodeURIComponent(pid)}&version=${v.v}`)).body;
+      if (!vBN && doc.name === nameB) vBN = v.v;
+      if (!vXN && doc.name === nameX) vXN = v.v;
+    }
+    assert.ok(vBN, `no-undo ${mode}: B must be recoverable in Version history after reload`);
+    assert.ok(vXN, `no-undo ${mode}: X must be recoverable in Version history after reload`);
+    assert.equal((await s.postJson("/api/versions", { action: "restore", project: pid, version: vBN })).status, 200);
+    assert.equal((await s.getProject()).doc.name, nameB);
+    assert.equal((await s.postJson("/api/versions", { action: "restore", project: pid, version: vXN })).status, 200);
+    const rXN = (await s.getProject()).doc;
+    assert.equal(rXN.name, nameX);
+    await waitUntil(`(project.revision || 0) === ${rXN.revision}`);
+  }
+});
+
+test("headless Chrome E2E (PG #484 concurrent PUT race): held first PUT 409 > 400ms + second edit B never overwrites mobile X on disk (with & without undo), and both X and A+B are recoverable after settle & reload", { skip: browser ? false : "no Chrome / Edge", timeout: 120000 }, async (t) => {
+  const s = await startEmbedded(t);
+  const initial = await s.getProject();
+  const pid = initial.projectId;
+  const pageUrl = `${s.base}/?host=cindy&token=${s.token}`;
+  const { evalJs, waitUntil } = await launchHeadlessCdp(t, pageUrl);
+
+  await waitUntil(`typeof state !== "undefined" && state.connected && typeof runtime !== "undefined" && !!runtime.uiChannelToken && typeof mcView !== "undefined"`);
+  await evalJs(`mcView.set({ language: "zh-CN" }); true`);
+  await evalJs(`flushSave()`);
+
+  const installPutHoldHook = () => evalJs(`(() => {
+    if (!window.__origFetchPut) window.__origFetchPut = window.fetch.bind(window);
+    window.__putLog = [];
+    window.__holdNextPut = false;
+    window.__putHeld = false;
+    window.__releaseHeldPut = null;
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : (input && input.url) || "";
+      if (url === "/api/project" && init && init.method === "PUT") {
+        const baseRevHeader = init.headers && (init.headers["X-MontClip-Base-Revision"] ?? init.headers["x-montclip-base-revision"]);
+        let bodyRev = null;
+        try { bodyRev = JSON.parse(init.body).revision; } catch {}
+        window.__putLog.push({ baseRevHeader, bodyRev });
+        if (window.__holdNextPut) {
+          window.__holdNextPut = false;
+          const p = window.__origFetchPut(input, init);
+          return new Promise((resolve, reject) => {
+            window.__putHeld = true;
+            window.__releaseHeldPut = () => p.then(resolve, reject);
+          });
+        }
+      }
+      return window.__origFetchPut(input, init);
+    };
+    return true;
+  })()`);
+
+  for (const withUndo of [true, false]) {
+    await installPutHoldHook();
+    const revBase = await evalJs(`project.revision || 0`);
+    const tag = withUndo ? "UNDO" : "NOUNDO";
+
+    // 1. Desktop creates edit A (without having notified server yet); mobile/external writes X at revBase+1
+    await evalJs(`(() => {
+      window.__putLog.length = 0;
+      window.__holdNextPut = true;
+      window.__putHeld = false;
+      state.gesture = true; // defer SSE while external write lands
+      if (${withUndo}) {
+        project.clips.push({ id: "c_putrace_${tag}_A", kind: "text", mediaId: null, track: "V2", start: 0, duration: 1, props: { text: "A_${tag}" } });
+      } else {
+        project.name = "PUTRACE_${tag}_A";
+      }
+      runtime.unsavedDraft = true;
+      runtime.draftSeq = (runtime.draftSeq || 0) + 1;
+      return true;
+    })()`);
+
+    let xRev;
+    if (withUndo) {
+      const cutX = await s.postJson("/api/mobile-cut", { action: "cut", project: pid, expectedRevision: revBase, from: 2, to: 4 });
+      assert.equal(cutX.status, 200, "mobile cut X failed: " + JSON.stringify(cutX.body));
+      xRev = cutX.body.revision;
+    } else {
+      const diskBefore = (await s.getProject()).doc;
+      const extX = await s.putProject({ ...diskBefore, name: `PUTRACE_${tag}_X`, revision: revBase + 1 }, s.workerHeaders);
+      assert.equal(extX.status, 200);
+      xRev = revBase + 1;
+    }
+
+    // 2. First 400ms timer triggers PUT #1 (A), which gets 409 from server and is HELD in flight > 400ms
+    await evalJs(`(() => {
+      state.gesture = false;
+      runtime.pendingSync = false;
+      runtime.saving = saveNow();
+      return true;
+    })()`);
+    await waitUntil(`window.__putHeld === true`);
+
+    // 3. While PUT #1 is held, user makes edit B -> scheduleSave() arms a 400ms timer -> wait 550ms so timer #2 fires!
+    await evalJs(`(() => {
+      if (${withUndo}) {
+        pushUndo(undoSnapshot());
+        project.clips.push({ id: "c_putrace_${tag}_B", kind: "text", mediaId: null, track: "V2", start: 1, duration: 1, props: { text: "B_${tag}" } });
+      } else {
+        project.name = "PUTRACE_${tag}_AB";
+      }
+      scheduleSave();
+      return true;
+    })()`);
+    await new Promise((r) => setTimeout(r, 550)); // > 400ms: timer #2 has fired!
+
+    // CHECKPOINT 1 (BEFORE releasing held 409):
+    // - Only 1 PUT was sent (single-flight blocked concurrent PUT #2), carrying X-MontClip-Base-Revision = revBase
+    // - Disk STILL holds X at xRev (NOT overwritten by A+B!)
+    const beforeRelease = await evalJs(`({
+      putCount: window.__putLog.length,
+      firstPut: window.__putLog[0] || null,
+      saveInFlight: runtime.saveInFlight,
+      saveQueued: runtime.saveQueued,
+    })`);
+    assert.equal(beforeRelease.putCount, 1, `${tag}: concurrent PUT #2 must NOT fire while PUT #1 is in flight`);
+    assert.equal(beforeRelease.firstPut.baseRevHeader, String(revBase), `${tag}: PUT #1 must send confirmed baseRevision`);
+    assert.equal(beforeRelease.saveInFlight, true);
+    assert.equal(beforeRelease.saveQueued, true);
+    const diskWhileHeld = (await s.getProject()).doc;
+    assert.equal(diskWhileHeld.revision, xRev, `${tag}: disk must still hold X at rev ${xRev} before 409 release`);
+    if (withUndo) assert.equal(diskWhileHeld.clips.some((c) => c.id === `c_putrace_${tag}_B`), false);
+    else assert.equal(diskWhileHeld.name, `PUTRACE_${tag}_X`);
+
+    // CHECKPOINT 2 (RELEASE held 409 and let chained PUT #2 settle):
+    await evalJs(`(() => { window.__releaseHeldPut(); return true; })()`);
+    await waitUntil(`!runtime.saveInFlight && !runtime.saveQueued && els.toast.dataset.conflict === "1"`);
+    const afterSettle = await evalJs(`({
+      putCount: window.__putLog.length,
+      secondPut: window.__putLog[1] || null,
+      toastText: els.toast.querySelector("span")?.textContent || "",
+      buttons: [...els.toast.querySelectorAll("button.toast-action")].map((b) => b.textContent),
+    })`);
+    assert.equal(afterSettle.putCount, 2, `${tag}: queued PUT #2 (A+B) must run after PUT #1 settles`);
+    assert.equal(afterSettle.secondPut.baseRevHeader, String(revBase), `${tag}: PUT #2 must still carry confirmed baseRevision ${revBase}, never optimistic rev+1`);
+    assert.equal(afterSettle.toastText, withUndo ? MSG_ACCEPT_UNDO_ZH : MSG_ACCEPT_NO_UNDO_ZH);
+    assert.deepEqual(afterSettle.buttons, withUndo ? [BTN_RESTORE_ZH, BTN_KEEP_ZH] : [BTN_KEEP_ZH]);
+
+    // CHECKPOINT 3 (continue saving & reload -> BOTH X and A+B are actually recoverable!):
+    if (withUndo) {
+      await evalJs(`(() => {
+        const btn = [...els.toast.querySelectorAll("button.toast-action")].find((b) => b.textContent === ${JSON.stringify(BTN_RESTORE_ZH)});
+        btn.click();
+        return true;
+      })()`);
+      await evalJs(`flushSave()`);
+    }
+    await evalJs(`location.reload(); true`);
+    await new Promise((r) => setTimeout(r, 400));
+    await waitUntil(`typeof state !== "undefined" && state.connected && typeof runtime !== "undefined" && !!runtime.uiChannelToken`);
+    await evalJs(`mcView.set({ language: "zh-CN" }); true`);
+    await evalJs(`flushSave()`);
+
+    const vers = (await s.getJson(`/api/versions?project=${encodeURIComponent(pid)}`)).body.versions;
+    let vAB = null, vX = null;
+    for (const v of vers) {
+      const doc = (await s.getJson(`/api/versions/file?project=${encodeURIComponent(pid)}&version=${v.v}`)).body;
+      if (withUndo) {
+        if (!vAB && doc.clips.some((c) => c.id === `c_putrace_${tag}_A`) && doc.clips.some((c) => c.id === `c_putrace_${tag}_B`)) vAB = v.v;
+        if (!vX && doc.revision === xRev && !doc.clips.some((c) => c.id === `c_putrace_${tag}_B`)) vX = v.v;
+      } else {
+        if (!vAB && doc.name === `PUTRACE_${tag}_AB`) vAB = v.v;
+        if (!vX && doc.name === `PUTRACE_${tag}_X`) vX = v.v;
+      }
+    }
+    assert.ok(vAB, `${tag}: desktop A+B must be recoverable in Version history after reload`);
+    assert.ok(vX, `${tag}: mobile/external X must be recoverable in Version history after reload`);
+
+    // Actually restore X and then A+B to prove both are real working snapshots
+    assert.equal((await s.postJson("/api/versions", { action: "restore", project: pid, version: vX })).status, 200);
+    const restoredX = (await s.getProject()).doc;
+    if (withUndo) assert.equal(restoredX.clips.some((c) => c.id === `c_putrace_${tag}_B`), false);
+    else assert.equal(restoredX.name, `PUTRACE_${tag}_X`);
+
+    assert.equal((await s.postJson("/api/versions", { action: "restore", project: pid, version: vAB })).status, 200);
+    const restoredAB = (await s.getProject()).doc;
+    if (withUndo) {
+      assert.equal(restoredAB.clips.some((c) => c.id === `c_putrace_${tag}_A`), true);
+      assert.equal(restoredAB.clips.some((c) => c.id === `c_putrace_${tag}_B`), true);
+    } else {
+      assert.equal(restoredAB.name, `PUTRACE_${tag}_AB`);
+    }
+    await waitUntil(`(project.revision || 0) === ${restoredAB.revision}`);
+  }
+});
+
+test("headless Chrome E2E (QQ #484 items 3, 4, 6): flushSave 409 aborts switch/version without clobbering toast, external project switch backs up old draft, and project-level+clip draft omits partial restore button", { skip: browser ? false : "no Chrome / Edge", timeout: 120000 }, async (t) => {
+  const s = await startEmbedded(t);
+  const initial = await s.getProject();
+  const pid1 = initial.projectId;
+  const pageUrl = `${s.base}/?host=cindy&token=${s.token}`;
+  const { evalJs, waitUntil } = await launchHeadlessCdp(t, pageUrl);
+
+  await waitUntil(`typeof state !== "undefined" && state.connected && typeof runtime !== "undefined" && !!runtime.uiChannelToken && typeof mcView !== "undefined"`);
+  await evalJs(`mcView.set({ language: "zh-CN" }); true`);
+  await evalJs(`flushSave()`);
+
+  // ── QQ Item 3: flushSaveBeforeSwitch & flushSaveForVersion return false on PUT 409 and preserve conflict toast ──
+  const rev3 = await evalJs(`project.revision || 0`);
+  await evalJs(`(() => {
+    state.gesture = true;
+    project.clips.push({ id: "c_qq3_L", kind: "text", mediaId: null, track: "V2", start: 0, duration: 1, props: { text: "QQ3_L" } });
+    runtime.unsavedDraft = true;
+    runtime.saveTimer = setTimeout(() => {}, 60000);
+    return true;
+  })()`);
+  const cut3 = await s.postJson("/api/mobile-cut", { action: "cut", project: pid1, expectedRevision: rev3, from: 2, to: 4 });
+  assert.equal(cut3.status, 200);
+  const switchBlocked = await evalJs(`(async () => { state.gesture = false; runtime.pendingSync = false; return await flushSaveBeforeSwitch(); })()`);
+  assert.equal(switchBlocked, false, "flushSaveBeforeSwitch must return false on PUT 409");
+  const toastAfterSwitch = await evalJs(`({
+    conflict: els.toast.dataset.conflict || null,
+    text: els.toast.querySelector("span")?.textContent || "",
+    buttons: [...els.toast.querySelectorAll("button.toast-action")].map((b) => b.textContent),
+  })`);
+  assert.equal(toastAfterSwitch.conflict, "1");
+  assert.equal(toastAfterSwitch.text, MSG_ACCEPT_UNDO_ZH, "flushSaveBeforeSwitch must NOT clobber conflict toast");
+  assert.deepEqual(toastAfterSwitch.buttons, [BTN_RESTORE_ZH, BTN_KEEP_ZH]);
+
+  // Same check for flushSaveForVersion
+  const rev3b = await evalJs(`project.revision || 0`);
+  await evalJs(`(() => {
+    state.gesture = true;
+    project.clips.push({ id: "c_qq3_ver_L", kind: "text", mediaId: null, track: "V2", start: 1, duration: 1, props: { text: "QQ3_VER_L" } });
+    runtime.unsavedDraft = true;
+    runtime.saveTimer = setTimeout(() => {}, 60000);
+    return true;
+  })()`);
+  const cut3b = await s.postJson("/api/mobile-cut", { action: "cut", project: pid1, expectedRevision: rev3b, from: 0, to: 1 });
+  assert.equal(cut3b.status, 200);
+  const verBlocked = await evalJs(`(async () => { state.gesture = false; runtime.pendingSync = false; return await flushSaveForVersion("no version was made"); })()`);
+  assert.equal(verBlocked, false, "flushSaveForVersion must return false on PUT 409");
+  const toastAfterVer = await evalJs(`({
+    conflict: els.toast.dataset.conflict || null,
+    text: els.toast.querySelector("span")?.textContent || "",
+  })`);
+  assert.equal(toastAfterVer.conflict, "1");
+  assert.equal(toastAfterVer.text, MSG_ACCEPT_UNDO_ZH, "flushSaveForVersion must NOT clobber conflict toast");
+
+  // ── QQ Item 6: Draft modifying BOTH a clip AND project.name must NOT show partial-restore button ──
+  const rev6 = await evalJs(`project.revision || 0`);
+  await evalJs(`(() => {
+    state.gesture = true;
+    project.clips.push({ id: "c_qq6_clip_and_name", kind: "text", mediaId: null, track: "V2", start: 2, duration: 1, props: { text: "QQ6_CLIP" } });
+    project.name = "QQ6_LOCAL_PROJECT_NAME";
+    runtime.unsavedDraft = true;
+    runtime.saveTimer = setTimeout(() => {}, 60000);
+    return true;
+  })()`);
+  const cut6 = await s.postJson("/api/mobile-cut", { action: "cut", project: pid1, expectedRevision: rev6, from: 1, to: 2 });
+  assert.equal(cut6.status, 200);
+  const res6 = await evalJs(`(async () => { state.gesture = false; runtime.pendingSync = false; return await saveNow(); })()`);
+  assert.equal(res6, false);
+  const toast6 = await evalJs(`({
+    text: els.toast.querySelector("span")?.textContent || "",
+    buttons: [...els.toast.querySelectorAll("button.toast-action")].map((b) => b.textContent),
+    undoLen: runtime.undo.length,
+  })`);
+  assert.equal(toast6.text, MSG_ACCEPT_NO_UNDO_ZH, "project-level + clip draft must route to no-undo branch");
+  assert.deepEqual(toast6.buttons, [BTN_KEEP_ZH], "must NOT show half-restoring button when project.name also changed");
+  assert.equal(toast6.undoLen, 0, "must NOT push partial outsideEditStep");
+  // Verify FULL draft (both clip AND project.name) is saved in Version history
+  const vers6 = (await s.getJson(`/api/versions?project=${encodeURIComponent(pid1)}`)).body.versions;
+  let foundFull6 = false;
+  for (const v of vers6) {
+    const doc = (await s.getJson(`/api/versions/file?project=${encodeURIComponent(pid1)}&version=${v.v}`)).body;
+    if (doc.name === "QQ6_LOCAL_PROJECT_NAME" && doc.clips.some((c) => c.id === "c_qq6_clip_and_name")) { foundFull6 = true; break; }
+  }
+  assert.equal(foundFull6, true, "complete localDraft (clip + project.name) must be saved in Version history");
+
+  // ── QQ Item 4: External project switch backs up old project's unsaved draft into old project's Version history ──
+  const created = await s.postJson("/api/projects", { action: "new", name: "SecondProject", open: false });
+  assert.equal(created.status, 200);
+  const pid2 = created.body.id;
+
+  await evalJs(`(() => {
+    project.clips.push({ id: "c_qq4_old_proj_draft", kind: "text", mediaId: null, track: "V2", start: 0, duration: 1, props: { text: "OLD_PROJ_UNSAVED" } });
+    runtime.unsavedDraft = true;
+    runtime.draftSeq = (runtime.draftSeq || 0) + 1;
+    runtime.saveTimer = setTimeout(() => {}, 60000);
+    return true;
+  })()`);
+  // Externally switch active project to pid2
+  const opened2 = await s.postJson("/api/projects", { action: "open", id: pid2 });
+  assert.equal(opened2.status, 200);
+  await waitUntil(`runtime.projectId === ${JSON.stringify(pid2)}`);
+
+  // Old project pid1's unsaved draft MUST be backed up in pid1's Version history!
+  const versPid1 = (await s.getJson(`/api/versions?project=${encodeURIComponent(pid1)}`)).body.versions;
+  let foundOldDraft = false;
+  for (const v of versPid1) {
+    const doc = (await s.getJson(`/api/versions/file?project=${encodeURIComponent(pid1)}&version=${v.v}`)).body;
+    if (doc.clips.some((c) => c.id === "c_qq4_old_proj_draft")) { foundOldDraft = true; break; }
+  }
+  assert.equal(foundOldDraft, true, "external project switch must back up old project's unsaved draft before switching");
 });
