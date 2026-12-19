@@ -1040,7 +1040,7 @@ const runtime = {
   seqUndo: new Map(),   // sequence id -> {undo, redo, time, sel}: each sequence keeps its own undo history this session
   seqOpen: null,        // the open sequence's id, to notice another one being opened
   audio: null,          // {ctx, master (sum), masterOut (fader), trackBus, recDest, meter?, meterReady?}
-  saveTimer: null, pendingSync: false,
+  saveTimer: null, pendingSync: false, unsavedDraft: false, draftSeq: 0,
   sfxPreview: null,     // <audio> element for library sound previews
   importUrlAbort: null, // AbortController for an in-flight /api/import-url
   importFolderId: null, // Project-bin folder to place the next import into
@@ -1550,7 +1550,8 @@ function toastHeld(msg) {
 function toast(msg) {
   if (EXPORT_WORKER) { bgWorker?.hooks.toast(msg); return; }   // nobody looks at an export page: the editor says it
   if (!els.toast) return;
-  els.toast.classList.remove("held");
+  delete els.toast.dataset.conflict;
+  els.toast.classList.remove("held", "has-action");
   els.toast.textContent = msg;
   els.toast.classList.add("show");
   if (toastHold) toastHold.stop();
@@ -2169,31 +2170,53 @@ function centreMonoStems(ids, side = "left") {
   }
   scheduleSave();
 }
+function reportEditorDraft(dirty, seq = runtime.draftSeq) {
+  if (!state.connected || EXPORT_WORKER || !runtime.uiChannelToken) return;
+  const pid = runtime.projectId && runtime.projectId !== "?" ? runtime.projectId : null;
+  if (dirty && !pid) return;
+  fetch("/api/editor-draft", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-MontClip-Ui-Channel": runtime.uiChannelToken },
+    body: JSON.stringify({ project: pid, dirty: !!dirty, baseRevision: project.revision || 0, draftSeq: seq }),
+  }).catch(() => { });
+}
 function scheduleSave() {
   state.dirtyTimeline = true;
   if (!state.connected || EXPORT_WORKER) return;   // an export page holds a copy: it never writes it back
+  runtime.unsavedDraft = true;
+  runtime.draftSeq = (runtime.draftSeq || 0) + 1;
+  reportEditorDraft(true, runtime.draftSeq);
   clearTimeout(runtime.saveTimer);
   runtime.saveTimer = setTimeout(() => { runtime.saveTimer = null; runtime.saving = saveNow(); }, 400);
 }
 async function saveNow() {
   if (EXPORT_WORKER) return false;
-  project.revision++;
+  const seq = runtime.draftSeq || 0;
+  const prevRev = project.revision || 0;
+  const localDraftDoc = { ...projectJSON(), revision: prevRev, agentLog: eventLog().toJSON() };
+  project.revision = prevRev + 1;
   const body = JSON.stringify({ ...projectJSON(), agentLog: eventLog().toJSON() }, null, 2);   // the event log is kept in the project (summaries)
   try {
-    const headers = { "Content-Type": "application/json" };
+    const headers = { "Content-Type": "application/json", "X-MontClip-Draft-Seq": String(seq) };
     if (runtime.projectId) headers["X-FableCut-Project"] = runtime.projectId;   // the project this edit belongs to
+    if (runtime.uiChannelToken) headers["X-MontClip-Ui-Channel"] = runtime.uiChannelToken;
     const res = await fetch("/api/project", { method: "PUT", headers, body });
     if (res.status === 409) {
       // an external tool saved a newer revision while this change was pending
-      const loaded = await syncFromServer(true);
-      toast("Project was updated externally — your last change may need redoing.");
+      project.revision = prevRev;
+      const loaded = await syncFromServer(true, { conflict: true, localDraftDoc, draftSeq: seq });
       runtime.saveFailed = loaded !== true;
       return loaded === true;   // the newer document on disk is now what this tab shows
     }
     runtime.saveFailed = !res.ok;
-    if (res.ok) { eventLog().settle(project.revision); persistUndoSoon(); }
+    if (res.ok) {
+      if ((runtime.draftSeq || 0) === seq) runtime.unsavedDraft = false;
+      eventLog().settle(project.revision); persistUndoSoon();
+    } else {
+      project.revision = prevRev;
+    }
     return res.ok;
-  } catch { runtime.saveFailed = true; return false; }
+  } catch { project.revision = prevRev; runtime.saveFailed = true; return false; }
 }
 /** Write a pending edit now (and wait for one in flight), e.g. before switching projects.
  *  False when that save did not land. */
@@ -2353,7 +2376,10 @@ function listenSSE() {
   es.addEventListener("asr", (e) => onAsrEvent(e.data));
   es.addEventListener("ui-command", (e) => onUiCommand(e.data));
   es.addEventListener("ui-channel", (e) => {
-    try { runtime.uiChannelToken = JSON.parse(e.data).uiChannelToken || null; } catch { }
+    try {
+      runtime.uiChannelToken = JSON.parse(e.data).uiChannelToken || null;
+      if (runtime.unsavedDraft) reportEditorDraft(true, runtime.draftSeq);
+    } catch { }
   });
   es.addEventListener("approval-required", (e) => {
     try { showRuntimeApprovalCard(JSON.parse(e.data)); } catch { }
@@ -2411,7 +2437,7 @@ function listenSSE() {
    they compare equal and are skipped without any timing heuristics. Deferred
    during gestures/exports and re-run when they end (runtime.pendingSync). */
 /** True when the server's document was loaded (a later caller may rely on it). */
-async function syncFromServer(force) {
+async function syncFromServer(force, opts = {}) {
   if (state.gesture || state.exporting) { runtime.pendingSync = true; return false; }
   runtime.pendingSync = false;
   if (state.binTab === "templates") fetchSaved("templates").then(() => { if (state.binTab === "templates") renderTemplatesTab(); });
@@ -2432,6 +2458,8 @@ async function syncFromServer(force) {
     if (pid) runtime.projectId = pid;
     if ((switched || !runtime.eventLog) && typeof MontClipEvents !== "undefined") runtime.eventLog = MontClipEvents.createLog(data.agentLog);
     if (switched) {
+      runtime.unsavedDraft = false;
+      reportEditorDraft(false, runtime.draftSeq);
       onProjectSwitched();
       applyProject(data);
       { // decoded audio is by file: keep what this project uses, free the rest
@@ -2454,20 +2482,59 @@ async function syncFromServer(force) {
     const before = !state.compCtx && SeqLib.activeId(data) === SeqLib.activeId(project) ? undoSnapshot() : null;
     const mediaBefore = project.media;
     const extraBefore = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
-    let clash = false;
-    if (runtime.saveTimer) { // unsaved local edit vs. external write: external wins, tell the user
-      clearTimeout(runtime.saveTimer); runtime.saveTimer = null;
-      // the undo steps describe the discarded edit; replaying one would re-save over the external write
+    const clash = !!(opts.conflict || runtime.saveTimer || runtime.unsavedDraft || runtime.saveFailed);
+    if (clash) {
+      // Save both the unsaved desktop draft (L) and the external version (X) into version history
+      // before replacing unsaved content or clearing redo, so neither state relies solely on the redo stack.
+      const localDraft = opts.localDraftDoc || { ...projectJSON(), agentLog: eventLog().toJSON() };
+      let backedUp = false;
+      try {
+        const bRes = await fetch("/api/versions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_conflict",
+            project: runtime.projectId && runtime.projectId !== "?" ? runtime.projectId : undefined,
+            localDoc: localDraft,
+            externalDoc: data,
+            localName: uiText("own.conflict-local-version-name"),
+            externalName: uiText("own.conflict-external-version-name"),
+          }),
+        });
+        backedUp = bRes.ok;
+      } catch { backedUp = false; }
+      if (seq !== runtime.syncSeq) return false;
+      if (!backedUp) {
+        runtime.unsavedDraft = true;
+        runtime.saveFailed = true;
+        reportEditorDraft(true, runtime.draftSeq);
+        toastHeld(uiText("own.conflict-backup-failed"));
+        return false;
+      }
+      if (runtime.saveTimer) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; }
+      runtime.unsavedDraft = false;
+      runtime.saveFailed = false;
+      reportEditorDraft(false, runtime.draftSeq);
+      // the undo steps describe the superseded draft; replaying one would overwrite the external write
       runtime.undo.length = 0; runtime.redo.length = 0;
-      clash = true;
     }
     applyProject(data);
     const extraAfter = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
     const batchId = !clash && typeof data.lastBatchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(data.lastBatchId) ? data.lastBatchId : null;
     const step = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media, extraBefore, extraAfter, batchId);
     if (step) { pushUndo(step, { noEvent: true }); persistUndoSoon(); }
-    if (clash) toast(step ? "The project was changed from outside while you were editing. Ctrl+Z puts your version back."
-      : "Project was updated externally — your last change may need redoing.");
+    if (clash) {
+      if (step) {
+        toastActions(uiText("own.conflict-accept-with-undo"), [
+          [uiText("own.conflict-btn-restore-local"), () => { if (runtime.undo.length && isOutsideStep(runtime.undo.at(-1))) undo(); }],
+          [uiText("own.conflict-btn-keep-external"), () => { }],
+        ], { sticky: true, conflict: true });
+      } else {
+        toastActions(uiText("own.conflict-accept-no-undo"), [
+          [uiText("own.conflict-btn-keep-external"), () => { }],
+        ], { sticky: true, conflict: true });
+      }
+    }
     syncCompCrumb();   // the top bar shows the project's name
     // "Compare with now" was against the document before this change
     // (always: a comparison still on its way was made against the old document too)
@@ -13122,23 +13189,33 @@ function toastAction(msg, label, onClick, note = "") {
   if (!toastHold) toastHold = holdToast(els.toast, hideHeldToast);
   toastHold.start();
 }
-/** A toast with a button per [label, onClick]; it stays while hovered, and any button closes it. */
-function toastActions(msg, actions) {
+/** A toast with a button per [label, onClick]; it stays while hovered (or until clicked when sticky), and any button closes it. */
+function toastActions(msg, actions, opts = {}) {
   if (!els.toast) return;
   els.toast.textContent = "";
+  if (opts.conflict) els.toast.dataset.conflict = "1";
+  else delete els.toast.dataset.conflict;
   const span = document.createElement("span");
   span.textContent = msg;
   els.toast.append(span);
   for (const [label, onClick] of actions) {
     const btn = document.createElement("button");
     btn.type = "button"; btn.className = "btn tiny toast-action"; btn.textContent = label;
-    btn.addEventListener("click", () => { els.toast.classList.remove("show", "has-action"); onClick(); }, { once: true });
+    btn.addEventListener("click", () => {
+      delete els.toast.dataset.conflict;
+      els.toast.classList.remove("show", "has-action");
+      onClick();
+    }, { once: true });
     els.toast.append(" ", btn);
   }
   els.toast.classList.add("show", "has-action");
   clearTimeout(toastTimer);
-  if (!toastHold) toastHold = holdToast(els.toast, hideHeldToast);
-  toastHold.start();
+  if (opts.sticky) {
+    if (toastHold) toastHold.stop();
+  } else {
+    if (!toastHold) toastHold = holdToast(els.toast, hideHeldToast);
+    toastHold.start();
+  }
 }
 
 /* step 4: export — the ticked parts put on the timeline (one undo step), then one file each through the export queue */

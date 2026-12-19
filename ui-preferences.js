@@ -852,6 +852,27 @@
     "as-undone": ["Undone", "已撤销"],
     // JJ's final words (2026-11-04, #111 follow-up): the undo of an edit made outside this tab
     "undo-outside": ["Undid a change made by the AI or in another window, not here. If that was a mistake, click Redo to bring it back.", "撤销的这一步是 AI 或另一个窗口改的，不是你在这里改的。撤错了，点「重做」就能改回来。"],
+    // JJ's final words (2026-12-19, #480 comment 7860678195): unsaved-draft conflict with external/mobile edit
+    "conflict-reject-mobile": [
+      "There are unsaved changes on the computer, so this cut was not saved. Save on the computer first, then refresh on your phone and try again.",
+      "电脑上还有没保存的改动，这次剪切没有写入。请先在电脑上保存，再在手机刷新后重试。",
+    ],
+    "conflict-accept-with-undo": [
+      "This project was just changed elsewhere (for example, on your phone), so your unsaved changes here were not written. Both versions cannot be kept at once: clicking \"Restore computer version\" undoes the change made elsewhere; clicking \"Keep other version\" keeps the current version. Both versions are saved as recoverable versions; after you make a new edit and save, Redo can no longer switch back, but you can recover the other version from Version history… on this computer.",
+      "这个项目刚在别处被改过（比如手机上），你这边还没保存的改动没有写入。两边不能同时保留：点「恢复电脑这一版」会撤掉别处刚做的修改；点「保留别处这一版」会保留现在这一版。两版都会存成可找回的版本；之后再做新的修改并保存，就不能用「重做」切回，但可到电脑的〔历史版本…〕找回另一版。",
+    ],
+    "conflict-accept-no-undo": [
+      "This project was just changed elsewhere (for example, on your phone), so your unsaved changes here were not written. Both versions are saved as recoverable versions; after you make a new edit and save, Redo can no longer switch back, but you can recover the other version from Version history… on this computer.",
+      "这个项目刚在别处被改过（比如手机上），你这边还没保存的改动没有写入。两版都会存成可找回的版本；之后再做新的修改并保存，就不能用「重做」切回，但可到电脑的〔历史版本…〕找回另一版。",
+    ],
+    "conflict-btn-restore-local": ["Restore computer version", "恢复电脑这一版"],
+    "conflict-btn-keep-external": ["Keep other version", "保留别处这一版"],
+    "conflict-backup-failed": [
+      "This project was changed elsewhere, but saving a backup of your unsaved draft failed. Your current unsaved edits were kept so nothing is lost; save or back up first.",
+      "这个项目刚在别处被改过，但备份未保存草稿失败。为避免丢失，已保留电脑当前未保存内容，请先保存或导出备份。",
+    ],
+    "conflict-local-version-name": ["Unsaved computer draft (conflict backup)", "电脑未保存草稿（冲突备份）"],
+    "conflict-external-version-name": ["External edit (conflict backup)", "别处修改版本（冲突备份）"],
     "as-dropped": ["Taken out: {n} (open to put them back)", "拿掉的 {n} 条（点开可以放回来）"],
     "as-put-back": ["Put back", "放回来"],
     "as-sum-n": ["{n} clips", "{n} 条"],

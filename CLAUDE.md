@@ -2726,9 +2726,14 @@ An `/api/` path must be written plainly: lower case, no percent-encoding, no `//
   using the existing `extract` operation. Success returns `{project, revision, next}`.
   Keep `next` in the originating task. On explicit undo or redo, post that exact object
   (action, project, cutId, version, expectedRevision) to the same route and replace it with the
-  returned one. Only the latest cut in this running engine is reversible. On conflict (409),
-  lost response or restart, discard the receipt and reload. Never substitute desktop undo
-  or ordinary version restore. See the #480 ADR for writer and integration limits.
+  returned one. Only the latest cut in this running engine is reversible. If a live desktop editor
+  tab has reported unsaved local changes via `POST /api/editor-draft` (`X-MontClip-Ui-Channel`),
+  `/api/mobile-cut` rejects with 409 `DESKTOP_UNSAVED_CHANGES` (no partial write) until the desktop
+  saves and the phone refreshes. If an external write already landed before a desktop save or sync,
+  the editor backs up both the unsaved desktop draft and the external version via
+  `POST /api/versions {action:"save_conflict"}` before replacing unsaved state or clearing redo.
+  On conflict (409), lost response or restart, discard the receipt and reload. Never substitute
+  desktop undo or ordinary version restore. See the #480 ADR for writer and integration limits.
 - `GET  /api/library?dir=sfx|elements|svg|fonts|presets|templates` — list library assets
 - `GET  /api/presets` · `GET /api/templates` — the saved presets / templates, validated (bad files skipped);
   `POST /api/presets {preset}` · `POST /api/templates {template}` — validate one and save it as
