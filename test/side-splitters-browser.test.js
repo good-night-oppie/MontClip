@@ -184,12 +184,12 @@ test("the two side edges can be dragged, each on its own; the edge above the tim
   });
 });
 
-test("narrow windows: no side edge where a panel is hidden (#270)", { skip, timeout: 120000 }, async (t) => {
+test("narrow windows: the left edge is hidden with the media panel, the right edge stays beside the preview (#270 v4)", { skip, timeout: 120000 }, async (t) => {
   const dir = makeDataDir(t, seedProject({ media: [], clips: [] }));
   const { base } = await startServer(t, dir, { MONTCLIP_NO_FS_WATCH: "1" });
   await withPage({ browser, url: base + "/", width: 1000, height: 800, settleMs: 1500 }, async ({ evaluate }) => {
     const shown = await evaluate(`["splitBinMonitor", "splitMonitorInspector"].map((id) => { const e = document.getElementById(id); return e ? e.getBoundingClientRect().width > 0 : null; })`);
-    assert.deepEqual(shown, [false, false], "at 1000 px the media panel is hidden and the window sets the two columns: the edges are there but not shown");
+    assert.deepEqual(shown, [false, true], "at 1000 px the media panel is hidden (no left edge) but the inspector is beside the preview: the right edge is shown (it used to be hidden too)");
   });
 });
 

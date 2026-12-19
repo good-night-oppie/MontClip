@@ -164,6 +164,7 @@ body.resizing-panels * {
   background: var(--accent);
 }
 .h-split:focus { outline: none; }
+.h-split[data-inert] { visibility:hidden; pointer-events:none; }   /* no room to share: no handle that does nothing (#270) */
 body.resizing-columns,
 body.resizing-columns * {
   cursor: col-resize !important;
@@ -4870,8 +4871,13 @@ body[data-mc-mode] .upper > .inspector { grid-column:3; grid-row:1; }
 .topbar-center { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .topbar-right { flex-wrap:wrap; gap:4px; }
 @media(max-width:1100px) {
- .app .upper,.app.agent-open .upper { grid-template-columns:minmax(260px,1fr) minmax(250px,32vw); }
- body[data-mc-mode] .app:not(.ws-color) .upper > .h-split { display:none; }
+ /* #270 (JJ v4 two columns): the preview and ONE side panel. The side panel may take everything the row has beside the
+    preview's least 280 (row = window - 12, gap 6), not the three-column 40% / 34%; app.js sideRoom `pair` holds the same numbers. */
+ .app .upper,.app.agent-open .upper { grid-template-columns:minmax(280px,1fr) minmax(260px,min(var(--inspector-w,320px),calc(100vw - 298px))); }
+ .app.agent-open .upper { grid-template-columns:minmax(280px,1fr) minmax(280px,min(var(--agent-pane-width,340px),calc(100vw - 298px))); }
+ .app.media-open .upper,.app.media-open.agent-open .upper { grid-template-columns:minmax(280px,1fr) minmax(150px,min(var(--bin-w,320px),calc(100vw - 298px))); }
+ body[data-mc-mode] .app:not(.ws-color) .upper > .h-split[data-side="left"] { display:none; }
+ body[data-mc-mode] .app:not(.ws-color) .upper > .h-split[data-side="right"] { grid-column:1 / 2; }
  body[data-mc-mode] .upper > .bin, .app.ws-color .upper > .scopes { display:none; }
  body[data-mc-mode] .upper > .monitor { grid-column:1; }
  body[data-mc-mode] .upper > .inspector { grid-column:2; }
@@ -4903,6 +4909,7 @@ body[data-mc-mode] .upper > .inspector { grid-column:3; grid-row:1; }
  .app.media-open .upper,.app.media-open.agent-open .upper { grid-template-columns:minmax(0,1fr); }
  body[data-mc-mode] .app.media-open .upper > .monitor { display:none; }
  body[data-mc-mode] .app.media-open .upper > .bin { grid-column:1; }
+ body[data-mc-mode] .app.media-open .upper > .h-split { display:none; }
 }
 /* JJ (2026-11-05): at 360 px ⚙ and ? keep their place on the top bar, also beside 返回播放器: tighter buttons there */
 @media(max-width:560px) {
@@ -5493,3 +5500,12 @@ html[data-host-theme="light"] .review-dialog .review-jump { color: #4b3fd6; }
 .review-dialog .btn.review-send { background: #4b3fd6; border: none; color: #fff; font-weight: 600; }
 .review-dialog .btn.review-send:hover { background: #3f34c0; }
 .review-dialog .review-small { padding: 3px 10px; font-size: 12px; }
+/* #270 (PG 7861621820): a preview squeezed to its least (two large side panels at 1101 px) gets the same two-row player
+   bar as ≤700 px, so the time code is never under 「检查这 10 秒」. Keyed (class mon-tight, app.js) to the preview's own width, not the window's. */
+@media all { /* .mon-tight: app.js sets it while the preview is under 420 px wide */
+ #monitorPanel.mon-tight .transport { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px; padding:2px; }
+ #monitorPanel.mon-tight .transport-btns { grid-column:1 / -1; grid-row:1; justify-content:center; }
+ #monitorPanel.mon-tight .transport > .tc-playhead { grid-column:1; grid-row:2; min-width:0; }
+ #monitorPanel.mon-tight .transport-end { grid-column:2; grid-row:2; max-width:100%; overflow-x:auto; }
+ #monitorPanel.mon-tight .transport-end .tc-io.idle { display:none !important; }
+}
