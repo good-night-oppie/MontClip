@@ -878,10 +878,11 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
   await evalJs(`mcView.set({ language: "zh-CN" }); true`);
   await evalJs(`flushSave()`);
 
-  // Helper installed in page to delay the NEXT save_conflict response and record /api/editor-draft payloads
+  // Helper installed in page to delay the NEXT save_conflict response and record /api/editor-draft & /api/versions/conflict payloads
   const installRaceHook = () => evalJs(`(() => {
     if (!window.__origFetchRace) window.__origFetchRace = window.fetch.bind(window);
     window.__draftReports = [];
+    window.__conflictLog = [];
     window.__delayNextConflict = false;
     window.__conflictStarted = null;
     window.__conflictRelease = null;
@@ -890,13 +891,26 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
       if (url === "/api/editor-draft" && init && typeof init.body === "string") {
         try { window.__draftReports.push(JSON.parse(init.body)); } catch {}
       }
-      if (window.__delayNextConflict && url === "/api/versions/conflict") {
-        window.__delayNextConflict = false;
-        const p = window.__origFetchRace(input, init);
-        return new Promise((resolve, reject) => {
-          window.__conflictStarted = true;
-          window.__conflictRelease = () => p.then(resolve, reject);
+      if (url === "/api/versions/conflict") {
+        let localClips = [], localName = null;
+        try {
+          const parsed = JSON.parse(init && init.body || "{}");
+          localClips = Array.isArray(parsed.localDoc?.clips) ? parsed.localDoc.clips.map((c) => c.id) : [];
+          localName = parsed.localDoc?.name ?? null;
+        } catch {}
+        window.__conflictLog.push({
+          source: runtime.saveInFlight ? "put409" : "sse",
+          localClips,
+          localName,
         });
+        if (window.__delayNextConflict) {
+          window.__delayNextConflict = false;
+          const p = window.__origFetchRace(input, init);
+          return new Promise((resolve, reject) => {
+            window.__conflictStarted = true;
+            window.__conflictRelease = () => p.then(resolve, reject);
+          });
+        }
       }
       return window.__origFetchRace(input, init);
     };
@@ -934,13 +948,14 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
     return runtime.draftSeq;
   })()`);
 
-  // Release delayed A/X save_conflict (succeeds with 200!); defer any stray fs.watch SSE change while inspecting
-  const { saveAResult, stateAfterStale409 } = await evalJs(`(async () => {
+  // Release delayed A/X save_conflict (succeeds with 200!); sample atomically in the same evalJs microtask
+  const { saveAResult, stateAfterStale409, conflictLogAtSample } = await evalJs(`(async () => {
     state.gesture = true;
     window.__conflictRelease();
     const saveAResult = await window.__pSave409;
     return {
       saveAResult,
+      conflictLogAtSample: window.__conflictLog.slice(),
       stateAfterStale409: {
         hasA: project.clips.some((c) => c.id === "c_race409_A"),
         hasB: project.clips.some((c) => c.id === "c_race409_B"),
@@ -952,6 +967,10 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
     };
   })()`);
   assert.equal(saveAResult, false, "stale A/X conflict response must return false when draftSeq advanced to B");
+  assert.equal(conflictLogAtSample.length, 1, "no second syncFromServer/conflict backup may run before atomic sampling");
+  assert.equal(conflictLogAtSample[0].source, "put409", "held conflict backup must belong to PUT 409 entry");
+  assert.equal(conflictLogAtSample[0].localClips.includes("c_race409_A"), true);
+  assert.equal(conflictLogAtSample[0].localClips.includes("c_race409_B"), false);
   assert.equal(stateAfterStale409.hasA, true);
   assert.equal(stateAfterStale409.hasB, true, "new edit B must NOT be wiped by stale A/X save_conflict");
   assert.equal(stateAfterStale409.hasTimer, true, "B saveTimer must NOT be cleared");
@@ -959,9 +978,13 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
   assert.ok(stateAfterStale409.undoLen > 0, "undo stack must NOT be cleared");
   assert.equal(stateAfterStale409.falseCleanForB, false, "must NOT report dirty=false for B's draftSeq");
 
-  // Continue saving B -> hits PUT 409 (flushSave returns false) -> backs up B and X -> click "恢复电脑这一版" -> save -> reload
-  const flushB1 = await evalJs(`(() => { state.gesture = false; runtime.pendingSync = false; return flushSave(); })()`);
-  assert.equal(flushB1, false);
+  // Now release gesture so the real 150ms onFsChange SSE "change" takes effect -> backs up A+B and X -> click "恢复电脑这一版" -> save -> reload
+  await evalJs(`(() => { state.gesture = false; if (runtime.pendingSync) syncFromServer(); return true; })()`);
+  await waitUntil(`window.__conflictLog.length >= 2 && els.toast.dataset.conflict === "1"`);
+  const secondConflict = await evalJs(`window.__conflictLog[1]`);
+  assert.equal(secondConflict.source, "sse", "second conflict backup must come from real late SSE change");
+  assert.equal(secondConflict.localClips.includes("c_race409_A"), true);
+  assert.equal(secondConflict.localClips.includes("c_race409_B"), true);
   await evalJs(`(() => {
     const btn = [...els.toast.querySelectorAll("button.toast-action")].find((b) => b.textContent === ${JSON.stringify(BTN_RESTORE_ZH)});
     btn.click();
@@ -1064,6 +1087,7 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
     const nameA = `NO_UNDO_${mode}_A`, nameB = `NO_UNDO_${mode}_B`, nameX = `NO_UNDO_${mode}_X`;
     await evalJs(`(() => {
       window.__draftReports.length = 0;
+      window.__conflictLog.length = 0;
       window.__delayNextConflict = true;
       window.__conflictStarted = false;
       if (${JSON.stringify(mode)} === "put409") state.gesture = true;
@@ -1087,12 +1111,13 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
       runtime.saveTimer = setTimeout(() => {}, 60000);
       return runtime.draftSeq;
     })()`);
-    const { noUndoResult, stN } = await evalJs(`(async () => {
+    const { noUndoResult, stN, conflictLogN } = await evalJs(`(async () => {
       state.gesture = true;
       window.__conflictRelease();
       const noUndoResult = await window.__pNoUndo;
       return {
         noUndoResult,
+        conflictLogN: window.__conflictLog.slice(),
         stN: {
           name: project.name,
           hasTimer: !!runtime.saveTimer,
@@ -1102,6 +1127,8 @@ test("headless Chrome E2E (PG #484 race): delayed save_conflict response never w
       };
     })()`);
     if (mode === "put409") assert.equal(noUndoResult, false);
+    assert.equal(conflictLogN.length, 1, `no-undo ${mode}: no second conflict backup before atomic sampling`);
+    assert.equal(conflictLogN[0].source, mode === "put409" ? "put409" : "sse");
     assert.equal(stN.name, nameB, `no-undo ${mode}: B must NOT be overwritten by stale A/X backup`);
     assert.equal(stN.hasTimer, true);
     assert.equal(stN.unsavedDraft, true);
