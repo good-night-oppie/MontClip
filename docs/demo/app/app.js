@@ -24654,13 +24654,13 @@ function sideRoom(side) {
     gap: parseFloat(getComputedStyle(upper).columnGap) || 0, other: other ? other.getBoundingClientRect().width : 0,
     windowWidth: window.innerWidth, maxShare: side === "right" && agent ? MontClipNarrow.SIDE_AGENT_SHARE : MontClipNarrow.SIDE_MAX_SHARE };
 }
-function setSideWidth(side, want) {
+function setSideWidth(side, want, slot = sideSlot(side)) {
   const w = MontClipNarrow.sideWidth({ want, ...sideRoom(side) });
-  $("app").style.setProperty(sideSlot(side).cssVar, w + "px");
+  $("app").style.setProperty(slot.cssVar, w + "px");
   return w;
 }
-function keepSideWidth(side) {
-  try { localStorage.setItem(sideSlot(side).key, String(Math.round(sidePanel(side).getBoundingClientRect().width))); } catch { }
+function keepSideWidth(side, slot = sideSlot(side), panel = sidePanel(side)) {
+  try { localStorage.setItem(slot.key, String(Math.round(panel.getBoundingClientRect().width))); } catch { }
   syncSideSplits();
 }
 /** One edge back to its default (double-click). */
@@ -24744,11 +24744,15 @@ function initSideSplits() {
     handle.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault(); e.stopPropagation();
-      const x0 = e.clientX, w0 = sidePanel(side).getBoundingClientRect().width, slot = sideSlot(side), before = $("app").style.getPropertyValue(slot.cssVar);
+      // the panel and the value this press took stay the drag's own: when the window crosses 1100 px (or 素材 flips)
+      // while the button is held, the edge no longer drives that panel — it puts it back and writes nothing (PG 7862171271)
+      const x0 = e.clientX, panel = sidePanel(side), w0 = panel.getBoundingClientRect().width, slot = sideSlot(side), before = $("app").style.getPropertyValue(slot.cssVar);
+      const same = () => sideSlot(side) === slot && sidePanel(side) === panel;
+      const restore = () => { if (before) $("app").style.setProperty(slot.cssVar, before); else $("app").style.removeProperty(slot.cssVar); syncSideSplits(); };
       trackEdgeDrag(handle, e, "resizing-columns", {
-        onMove: (ev) => setSideWidth(side, w0 + dir * (ev.clientX - x0)),
-        onKeep: () => keepSideWidth(side),
-        onCancel: () => { if (before) $("app").style.setProperty(slot.cssVar, before); else $("app").style.removeProperty(slot.cssVar); syncSideSplits(); },
+        onMove: (ev) => { if (same()) setSideWidth(side, w0 + dir * (ev.clientX - x0), slot); else restore(); },
+        onKeep: () => { if (same()) keepSideWidth(side, slot, panel); else restore(); },
+        onCancel: restore,
       });
     });
     handle.addEventListener("click", (e) => e.stopPropagation());

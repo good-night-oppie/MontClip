@@ -59,6 +59,8 @@ for (const width of [1101, 1100, 1000]) {
       assert.ok(a.right.shown, `the right edge is shown at ${width} px (inspector ${a.inspector.w} wide)`);
       if (width <= 1100) assert.ok(!a.left.shown, "the left edge stays hidden: the media panel is not beside the preview");
       else assert.ok(a.left.shown, "1101: both edges");
+      assert.equal(a.inspector.w, 320, `nothing stored: the properties panel starts at the same 320 on both sides of 1100 (PG 7862071769) (${a.inspector.w})`);
+      assert.equal(a.store.inspector, null, "and nothing was written by the layout");
       const [x, y] = h.mid(a.right);
       await h.drag(x, y, x - 40, y);
       const b = await h.layout();
@@ -181,3 +183,34 @@ test("558 × 600: the panel can be 266 wide, and 4 px back moves it 4 at once; 5
     assert.equal(vis, "hidden", "601: nothing to drag, so no edge is offered");
   });
 });
+
+// PG 7862171271: 1000 px, 素材 on, the pointer held on the right edge and the window crossing 1100 before it lets go
+// (or Esc): the edge went on to write the properties panel's width (--inspector-w and its stored value) — a panel it
+// never started to drag. An edge keeps to the panel it took at the press.
+for (const end of ["release", "escape"]) {
+  test(`1000 px, media on: a drag that crosses 1100 before ${end} leaves the properties width alone (PG 7862171271)`, { skip, timeout: 120000 }, async (t) => {
+    await open(t, 1000, 800, async (h) => {
+      await h.evaluate(`document.getElementById("mcMediaToggle").click()`);
+      await new Promise((r) => setTimeout(r, 300));
+      const a = await h.layout();
+      assert.ok(a.bin.shown && a.right.shown, "media panel and the edge are there");
+      const [x, y] = h.mid(a.right);
+      const mouse = (type, px, py, more = {}) => h.send("Input.dispatchMouseEvent", { type, x: px, y: py, ...more });
+      await mouse("mouseMoved", x, y);
+      await mouse("mousePressed", x, y, { button: "left", clickCount: 1 });
+      for (let i = 1; i <= 5; i++) await mouse("mouseMoved", x - 6 * i, y, { button: "left", buttons: 1 });
+      await h.send("Emulation.setDeviceMetricsOverride", { width: 1101, height: 800, deviceScaleFactor: 1, mobile: false });
+      await new Promise((r) => setTimeout(r, 400));
+      for (let i = 1; i <= 5; i++) await mouse("mouseMoved", x - 30 - 6 * i, y, { button: "left", buttons: 1 });
+      if (end === "escape") { await h.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }); await h.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }); }
+      else await mouse("mouseReleased", x - 60, y, { button: "left", clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 400));
+      const got = await h.evaluate(`({ inspectorVar: document.getElementById("app").style.getPropertyValue("--inspector-w"), inspectorKey: localStorage.getItem("montclip-inspector-w"), binKey: localStorage.getItem("montclip-bin-w"), agentKey: localStorage.getItem("montclip-agent-pane-w"), resizing: document.body.classList.contains("resizing-columns") })`);
+      console.log("cross 1100 / " + end + ": " + JSON.stringify(got));
+      assert.equal(got.inspectorKey, "333", "the stored properties width is the one she had");
+      assert.equal(got.inspectorVar, "333px", "the properties panel's own width is what was stored (set at start-up), not a dragged one");
+      assert.equal(got.agentKey, null, "no assistant width written");
+      assert.equal(got.resizing, false, "nothing left locked");
+    }, `localStorage.setItem("montclip-inspector-w", "333");`);
+  });
+}
