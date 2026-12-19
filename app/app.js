@@ -2454,20 +2454,71 @@ async function syncFromServer(force) {
     const before = !state.compCtx && SeqLib.activeId(data) === SeqLib.activeId(project) ? undoSnapshot() : null;
     const mediaBefore = project.media;
     const extraBefore = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
-    let clash = false;
-    if (runtime.saveTimer) { // unsaved local edit vs. external write: external wins, tell the user
-      clearTimeout(runtime.saveTimer); runtime.saveTimer = null;
-      // the undo steps describe the discarded edit; replaying one would re-save over the external write
+    const clash = !!(opts.conflict || runtime.saveTimer || runtime.unsavedDraft || runtime.saveFailed);
+    let localDraftForCheck = null;
+    if (clash) {
+      // Save both the unsaved desktop draft (L) and the external version (X) into version history
+      // before replacing unsaved content or clearing redo, so neither state relies solely on the redo stack.
+      const expectedDraftSeq = Number.isSafeInteger(opts.draftSeq) ? opts.draftSeq : (runtime.draftSeq || 0);
+      const expectedProjectId = opts.projectId || runtime.projectId || pid || null;
+      const expectedGen = Number.isSafeInteger(opts.projectGen) ? opts.projectGen : (runtime.projectGen || 0);
+      const draftStale = () => (runtime.draftSeq || 0) !== expectedDraftSeq
+        || (runtime.projectGen || 0) !== expectedGen
+        || !!(expectedProjectId && runtime.projectId !== expectedProjectId)
+        || (!opts.conflict && !runtime.saveTimer && !runtime.unsavedDraft && !runtime.saveFailed);
+      if (draftStale()) return false;
+      const localDraft = opts.localDraftDoc || { ...projectJSON(), agentLog: eventLog().toJSON() };
+      localDraftForCheck = localDraft;
+      let backedUp = false;
+      try {
+        const bRes = await fetch("/api/versions/conflict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            project: expectedProjectId && expectedProjectId !== "?" ? expectedProjectId : undefined,
+            localDoc: localDraft,
+            externalDoc: data,
+            localName: uiText("own.conflict-local-version-name"),
+            externalName: uiText("own.conflict-external-version-name"),
+          }),
+        });
+        backedUp = bRes.ok;
+      } catch { backedUp = false; }
+      if (seq !== runtime.syncSeq || draftStale()) return false;
+      if (!backedUp) {
+        runtime.unsavedDraft = true;
+        runtime.saveFailed = true;
+        if (typeof reportEditorDraft === "function") reportEditorDraft(true, expectedDraftSeq, expectedProjectId);
+        toastHeld(uiText("own.conflict-backup-failed"), { conflictFail: true });
+        return false;
+      }
+      if (runtime.saveTimer) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; }
+      runtime.unsavedDraft = false;
+      runtime.saveFailed = false;
+      if (typeof reportEditorDraft === "function") reportEditorDraft(false, expectedDraftSeq, expectedProjectId);
+      // the undo steps describe the superseded draft; replaying one would overwrite the external write
       runtime.undo.length = 0; runtime.redo.length = 0;
-      clash = true;
     }
     applyProject(data);
+    runtime.confirmedRevision = data.revision || 0;
+    const externalNormalized = clash && typeof projectJSON === "function" ? projectJSON() : data;
     const extraAfter = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
     const batchId = !clash && typeof data.lastBatchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(data.lastBatchId) ? data.lastBatchId : null;
-    const step = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media, extraBefore, extraAfter, batchId);
+    const rawStep = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media, extraBefore, extraAfter, batchId);
+    const step = clash && rawStep && typeof hasUncoveredDraftDiff === "function" && hasUncoveredDraftDiff(localDraftForCheck, externalNormalized) ? null : rawStep;
     if (step) { pushUndo(step, { noEvent: true }); persistUndoSoon(); }
-    if (clash) toast(step ? "The project was changed from outside while you were editing. Ctrl+Z puts your version back."
-      : "Project was updated externally — your last change may need redoing.");
+    if (clash) {
+      if (step) {
+        toastActions(uiText("own.conflict-accept-with-undo"), [
+          [uiText("own.conflict-btn-restore-local"), () => { if (runtime.undo.length && isOutsideStep(runtime.undo.at(-1))) undo(); }],
+          [uiText("own.conflict-btn-keep-external"), () => { }],
+        ], { sticky: true, conflict: true });
+      } else {
+        toastActions(uiText("own.conflict-accept-no-undo"), [
+          [uiText("own.conflict-btn-keep-external"), () => { }],
+        ], { sticky: true, conflict: true });
+      }
+    }
     syncCompCrumb();   // the top bar shows the project's name
     // "Compare with now" was against the document before this change
     // (always: a comparison still on its way was made against the old document too)
@@ -5138,7 +5189,7 @@ async function saveVersionNow() {
 /** Write the open project's pending edit before a version action; false (with a toast) when it didn't land. */
 async function flushSaveForVersion(skipped) {
   if (await flushSave()) return true;
-  toast(`Your last change couldn't be saved, so ${skipped}. Try again in a moment.`);
+  if (!conflictNoticeActive()) toast(`Your last change couldn't be saved, so ${skipped}. Try again in a moment.`);
   return false;
 }
 /* Called by syncFromServer when ./project.json is now another project. */
@@ -13107,7 +13158,7 @@ let toastHold = null;
 function dismissToast() {
   clearTimeout(toastTimer); toastTimer = null;
   if (toastHold) toastHold.stop();
-  if (els.toast) els.toast.classList.remove("show", "has-action");
+  if (els.toast) { if (els.toast.dataset) { delete els.toast.dataset.conflict; delete els.toast.dataset.conflictFail; } els.toast.classList.remove("show", "has-action", "held"); }
 }
 function toastAction(msg, label, onClick, note = "") {
   if (!els.toast) return;
@@ -13122,23 +13173,36 @@ function toastAction(msg, label, onClick, note = "") {
   if (!toastHold) toastHold = holdToast(els.toast, hideHeldToast);
   toastHold.start();
 }
-/** A toast with a button per [label, onClick]; it stays while hovered, and any button closes it. */
-function toastActions(msg, actions) {
+/** A toast with a button per [label, onClick]; it stays while hovered (or until clicked when sticky), and any button closes it. */
+function toastActions(msg, actions, opts = {}) {
   if (!els.toast) return;
   els.toast.textContent = "";
+  if (els.toast.dataset) {
+    delete els.toast.dataset.conflictFail;
+    if (opts.conflict) els.toast.dataset.conflict = "1";
+    else delete els.toast.dataset.conflict;
+  }
   const span = document.createElement("span");
   span.textContent = msg;
   els.toast.append(span);
   for (const [label, onClick] of actions) {
     const btn = document.createElement("button");
     btn.type = "button"; btn.className = "btn tiny toast-action"; btn.textContent = label;
-    btn.addEventListener("click", () => { els.toast.classList.remove("show", "has-action"); onClick(); }, { once: true });
+    btn.addEventListener("click", () => {
+      if (els.toast.dataset) delete els.toast.dataset.conflict;
+      els.toast.classList.remove("show", "has-action");
+      onClick();
+    }, { once: true });
     els.toast.append(" ", btn);
   }
   els.toast.classList.add("show", "has-action");
   clearTimeout(toastTimer);
-  if (!toastHold) toastHold = holdToast(els.toast, hideHeldToast);
-  toastHold.start();
+  if (opts.sticky) {
+    if (toastHold) toastHold.stop();
+  } else {
+    if (!toastHold) toastHold = holdToast(els.toast, hideHeldToast);
+    toastHold.start();
+  }
 }
 
 /* step 4: export — the ticked parts put on the timeline (one undo step), then one file each through the export queue */
@@ -23065,6 +23129,7 @@ async function runTrackJob(ticket, fail) {
         pruneSelection(); renderInspector(); drawFrame();
         return fail(res.status === 409 ? "the project changed while tracking — nothing was saved; run it again" : `could not save the project (${res.status}) — nothing was kept`);
       }
+      runtime.confirmedRevision = project.revision;
     }
     renderInspector(); drawFrame();
     const qs = used.map((sm) => sm[5]);
