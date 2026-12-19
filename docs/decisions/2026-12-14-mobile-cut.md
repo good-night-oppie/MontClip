@@ -80,6 +80,13 @@ A failed project rename can leave a valid extra recovery version. Disk errors
 or a crash may also leave partial history files. Project and history files
 are separate, without a crash-atomic transaction. Refresh after any failure.
 
+## Unsaved desktop draft conflict protection (2026-12-19 revision)
+
+Per PG decision `issuecomment-7860698147` and JJ specification `issuecomment-7860678195`:
+
+1. **Priority reject path**: A connected editor tab reports unsaved local edits to the engine via `POST /api/editor-draft` (authenticated by its live SSE `X-MontClip-Ui-Channel` token; cleared automatically on a matching `PUT /api/project` 200 or SSE disconnect). While a live tab has an unsaved draft for the active project, `POST /api/mobile-cut` rejects with 409 `DESKTOP_UNSAVED_CHANGES` (no partial write, no history entry, no revision change) and returns JJ's Chinese/English prompt instructing the user to save on the computer first, then refresh and retry on the phone.
+2. **Accept fallback path (`PUT 409` and SSE/poll `syncFromServer`)**: If an external/mobile write has already landed on disk before the desktop saves or syncs, the editor persists **both** the unsaved desktop draft (`L`) and the external version (`X`) into project Version history via `POST /api/versions {action:"save_conflict"}` before replacing unsaved state or clearing redo. Neither state relies solely on the redo stack: after undo → new edit `N` → save → reload, both `X` and `L` remain recoverable in Version history (`〔历史版本…〕`), and restoring either saves `N` first. When no undo step is available (e.g., nested composition or sequence switch), the editor omits the restore button so no fake action is shown. If conflict backup fails, the editor keeps the unsaved draft intact and refuses to overwrite it.
+
 ## Concurrency limits and rollout
 
 Desktop PUT, guarded patches and participating MCP writers share the project
