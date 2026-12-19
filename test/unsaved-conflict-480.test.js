@@ -281,6 +281,118 @@ test("priority reject path: unsaved desktop draft blocks mobile cut with verbati
   assert.equal(undoAfterClose.status, 200);
 });
 
+test("late/reordered editor-draft notifications never resurrect settled drafts while preserving newer edits, other projects, and other tabs (PG #480 7861796147)", async (t) => {
+  const s = await startEmbedded(t);
+  const cookie = await openEmbedCookie(s.base, s.token);
+  const pageHeaders = { Cookie: cookie, "Content-Type": "application/json" };
+  const initial = await s.getProject();
+  const pidA = initial.projectId;
+
+  // Create a second project B for cross-project isolation checks (keep A active)
+  const createdB = await s.postJson("/api/projects", { action: "new", name: "Other Project B" });
+  assert.equal(createdB.status, 200);
+  const pidB = createdB.body.id || (createdB.body.project && createdB.body.project.id);
+  assert.ok(pidB && pidB !== pidA, "project B should have distinct id");
+  assert.equal((await s.postJson("/api/projects", { action: "open", id: pidA })).status, 200);
+
+  const openTabSse = (tabId) => new Promise((resolve, reject) => {
+    const u = new URL(`${s.base}/api/events?tabId=${encodeURIComponent(tabId)}`);
+    const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, headers: { Cookie: cookie } }, (res) => {
+      let buf = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        buf += chunk;
+        const m = /event:\s*ui-channel\s*\ndata:\s*(\{[^\n]+\})/.exec(buf);
+        if (m) resolve({ uiToken: JSON.parse(m[1]).uiChannelToken, close: () => { req.destroy(); res.destroy(); } });
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  const sse1 = await openTabSse("tab_pg_1");
+  const sse2 = await openTabSse("tab_pg_2");
+  t.after(() => { sse1.close(); sse2.close(); });
+
+  const postDraft = async (uiToken, payload) => {
+    const r = await fetch(s.base + "/api/editor-draft", {
+      method: "POST",
+      headers: { ...pageHeaders, "X-MontClip-Ui-Channel": uiToken },
+      body: JSON.stringify(payload),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  const putNext = async (uiToken, projectId, draftSeq, baseRev) => {
+    const cur = (await s.getProject()).doc;
+    const rev = Number.isSafeInteger(baseRev) ? baseRev : (cur.revision || 0);
+    return s.putProject({ ...cur, revision: rev + 1 }, {
+      ...pageHeaders,
+      "X-FableCut-Project": projectId,
+      "X-MontClip-Ui-Channel": uiToken,
+      "X-MontClip-Draft-Seq": String(draftSeq),
+      "X-MontClip-Base-Revision": String(rev),
+    });
+  };
+  const tryCutA = async () => {
+    const cur = (await s.getProject()).doc;
+    return s.postJson("/api/mobile-cut", {
+      action: "cut", project: pidA, expectedRevision: cur.revision || 0, from: 0, to: 1,
+    });
+  };
+
+  // Case 1: PUT(seq=4) arrives BEFORE delayed dirty:true(seq=4) -> must NOT resurrect draft lock
+  const put4 = await putNext(sse1.uiToken, pidA, 4);
+  assert.equal(put4.status, 200);
+  const lateDirty4 = await postDraft(sse1.uiToken, { project: pidA, dirty: true, draftSeq: 4 });
+  assert.equal(lateDirty4.status, 200);
+  assert.equal(lateDirty4.body.dirty, false, "delayed dirty(4) after PUT(4) must not resurrect lock");
+  const cut1 = await tryCutA();
+  assert.equal(cut1.status, 200, "mobile cut allowed after PUT(4) + delayed dirty(4)");
+
+  // Case 2: Register dirty(5) -> PUT(5) -> duplicate dirty(5) and late dirty(3) must NOT resurrect
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: true, draftSeq: 5 })).body.dirty, true);
+  assert.equal((await tryCutA()).status, 409);
+  assert.equal((await putNext(sse1.uiToken, pidA, 5)).status, 200);
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: true, draftSeq: 5 })).body.dirty, false);
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: true, draftSeq: 3 })).body.dirty, false);
+  const cut2 = await tryCutA();
+  assert.equal(cut2.status, 200, "mobile cut allowed after PUT(5) + duplicate/late dirty(5/3)");
+
+  // Case 3: Explicit clear dirty:false(6) -> delayed dirty(6) and late dirty(4) must NOT resurrect
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: true, draftSeq: 6 })).body.dirty, true);
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: false, draftSeq: 6 })).body.dirty, false);
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: true, draftSeq: 6 })).body.dirty, false);
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: true, draftSeq: 4 })).body.dirty, false);
+  assert.equal((await tryCutA()).status, 200, "mobile cut allowed after explicit clear(6) + delayed dirty(6/4)");
+
+  // Case 4: Explicit clear dirty:false(7) arrives BEFORE dirty(7) -> delayed dirty(7) must NOT resurrect
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: false, draftSeq: 7 })).body.dirty, false);
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: true, draftSeq: 7 })).body.dirty, false);
+  assert.equal((await tryCutA()).status, 200);
+
+  // Case 5 (Control): New draft(8) is NOT cleared by old PUT(7) or old clear(7)
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: true, draftSeq: 8 })).body.dirty, true);
+  assert.equal((await putNext(sse1.uiToken, pidA, 7)).status, 200);
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: false, draftSeq: 7 })).body.dirty, true);
+  const blocked5 = await tryCutA();
+  assert.equal(blocked5.status, 409);
+  assert.equal(blocked5.body.code, "DESKTOP_UNSAVED_CHANGES");
+
+  // Case 6 (Control): Another project B's clear(99) does NOT clear project A's draft(8)
+  assert.equal((await postDraft(sse1.uiToken, { project: pidB, dirty: false, draftSeq: 99 })).body.dirty, true);
+  const blocked6 = await tryCutA();
+  assert.equal(blocked6.status, 409);
+  assert.equal(blocked6.body.code, "DESKTOP_UNSAVED_CHANGES");
+
+  // Case 7 (Control): Tab 1 settles draft(8), but Tab 2 has unsaved draft(1) on A -> still 409 until Tab 2 clears
+  assert.equal((await postDraft(sse2.uiToken, { project: pidA, dirty: true, draftSeq: 1 })).body.dirty, true);
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: false, draftSeq: 8 })).body.dirty, false);
+  const blocked7 = await tryCutA();
+  assert.equal(blocked7.status, 409);
+  assert.equal(blocked7.body.code, "DESKTOP_UNSAVED_CHANGES");
+  assert.equal((await postDraft(sse2.uiToken, { project: pidA, dirty: false, draftSeq: 1 })).body.dirty, false);
+  assert.equal((await tryCutA()).status, 200);
+});
+
 test("POST /api/versions/conflict persists both L and X into version history, deduplicates retries, and rejects invalid docs", async (t) => {
   const s = await startEmbedded(t);
   const initial = await s.getProject();

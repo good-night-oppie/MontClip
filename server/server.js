@@ -1150,6 +1150,16 @@ const findUiChannelClient = (req) => {
   return null;
 };
 const hasUnsavedEditorDraft = (pid) => !!pid && [...sseClients].some((c) => c.montclipDraft && c.montclipDraft.project === pid);
+const getSettledDraftSeq = (client, pid) => {
+  if (!client || !pid || !client.montclipDraftSettled) return -1;
+  const v = client.montclipDraftSettled.get(pid);
+  return Number.isSafeInteger(v) ? v : -1;
+};
+const noteSettledDraftSeq = (client, pid, seq) => {
+  if (!client || !pid || !Number.isSafeInteger(seq) || seq < 0) return;
+  if (!client.montclipDraftSettled) client.montclipDraftSettled = new Map();
+  if (seq > getSettledDraftSeq(client, pid)) client.montclipDraftSettled.set(pid, seq);
+};
 const isVerifiedUiChannel = (req) => {
   if (isAgentReq(req) || (embed && embed.worker(req))) return false;
   if (isPageReq(req) || isMainReq(req)) return true;
@@ -1471,8 +1481,10 @@ async function handleRequest(req, res) {
       catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); return; }
     }
     if (dirty) {
-      const prevSeq = client.montclipDraft && Number.isSafeInteger(client.montclipDraft.draftSeq) ? client.montclipDraft.draftSeq : -1;
-      if (draftSeq >= prevSeq) {
+      const settledSeq = getSettledDraftSeq(client, project);
+      const prevSeq = client.montclipDraft && client.montclipDraft.project === project && Number.isSafeInteger(client.montclipDraft.draftSeq)
+        ? client.montclipDraft.draftSeq : -1;
+      if (draftSeq > settledSeq && draftSeq >= prevSeq) {
         client.montclipDraft = {
           project,
           baseRevision: Number.isSafeInteger(a.baseRevision) && a.baseRevision >= 0 ? a.baseRevision : null,
@@ -1480,10 +1492,14 @@ async function handleRequest(req, res) {
           at: Date.now(),
         };
       }
-    } else if (client.montclipDraft) {
-      const sameProject = !project || client.montclipDraft.project === project;
-      const curSeq = Number.isSafeInteger(client.montclipDraft.draftSeq) ? client.montclipDraft.draftSeq : 0;
-      if (sameProject && draftSeq >= curSeq) client.montclipDraft = null;
+    } else {
+      const targetProj = project || (client.montclipDraft && client.montclipDraft.project) || projects.peekActive();
+      if (targetProj) noteSettledDraftSeq(client, targetProj, draftSeq);
+      if (client.montclipDraft) {
+        const sameProject = !project || client.montclipDraft.project === project;
+        const curSeq = Number.isSafeInteger(client.montclipDraft.draftSeq) ? client.montclipDraft.draftSeq : 0;
+        if (sameProject && draftSeq >= curSeq) client.montclipDraft = null;
+      }
     }
     sendJSON(res, 200, { ok: true, dirty: !!client.montclipDraft });
     return;
@@ -2208,13 +2224,18 @@ async function handleRequest(req, res) {
         batchId: data.batchId || null,
       });
       const uiClient = findUiChannelClient(req);
-      if (uiClient && uiClient.montclipDraft) {
+      if (uiClient) {
         const rawSeq = req.headers["x-montclip-draft-seq"];
         const putSeq = typeof rawSeq === "string" && /^\d+$/.test(rawSeq) ? Number(rawSeq) : null;
         const savedProj = meant && meant !== "?" ? meant : openProj;
-        const sameProj = !savedProj || uiClient.montclipDraft.project === savedProj;
-        if (sameProj && Number.isSafeInteger(putSeq) && putSeq >= (uiClient.montclipDraft.draftSeq || 0)) {
-          uiClient.montclipDraft = null;
+        if (savedProj && Number.isSafeInteger(putSeq)) {
+          noteSettledDraftSeq(uiClient, savedProj, putSeq);
+        }
+        if (uiClient.montclipDraft) {
+          const sameProj = !savedProj || uiClient.montclipDraft.project === savedProj;
+          if (sameProj && Number.isSafeInteger(putSeq) && putSeq >= (uiClient.montclipDraft.draftSeq || 0)) {
+            uiClient.montclipDraft = null;
+          }
         }
       }
       const putReceipt = sanitizeHttp({
