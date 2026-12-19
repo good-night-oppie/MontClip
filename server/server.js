@@ -399,7 +399,7 @@ function bodyToFile(req, file) {
 const MAX_BODY = 1024 * 1024;
 const BODY_LIMITS = {
   "PUT /api/project": 64 * 1048576,              // the project document
-  "POST /api/versions": 64 * 1048576,            // version actions including conflict dual-snapshot backup
+  "POST /api/versions/conflict": 128 * 1048576,  // dual-snapshot conflict backup (local draft + external doc)
   "POST /api/scenes": 64 * 1048576,              // a montclip.scenes package (every sequence of a project)
   "POST /api/projects": 128 * 1048576,           // an imported project or backup, with its versions
   "POST /api/transcript": 16 * 1048576,          // the words of a long recording
@@ -1448,10 +1448,29 @@ async function handleRequest(req, res) {
     let a;
     try { a = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
     catch { sendJSON(res, 400, { error: "body must be JSON" }); return; }
+    if (!a || typeof a !== "object" || Array.isArray(a)) { sendJSON(res, 400, { error: "body must be a JSON object" }); return; }
+    if (!Number.isSafeInteger(a.draftSeq) || a.draftSeq < 0) {
+      sendJSON(res, 400, { error: "draftSeq must be a non-negative integer" });
+      return;
+    }
     const dirty = !!a.dirty;
-    const draftSeq = Number.isSafeInteger(a.draftSeq) && a.draftSeq >= 0 ? a.draftSeq : 0;
-    const project = typeof a.project === "string" && a.project ? a.project : projects.peekActive();
-    if (dirty && project) {
+    const draftSeq = a.draftSeq;
+    let project = null;
+    if (a.project !== undefined && a.project !== null) {
+      if (typeof a.project !== "string" || !a.project.trim() || a.project === "?") {
+        sendJSON(res, 400, { error: "project must be a valid project id" });
+        return;
+      }
+      try { projects.mustExist(a.project); }
+      catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); return; }
+      project = a.project;
+    } else if (dirty) {
+      project = projects.peekActive();
+      if (!project) { sendJSON(res, 404, { error: "no active project" }); return; }
+      try { projects.mustExist(project); }
+      catch (e) { sendJSON(res, /^no project/.test(e.message) ? 404 : 400, { error: e.message }); return; }
+    }
+    if (dirty) {
       const prevSeq = client.montclipDraft && Number.isSafeInteger(client.montclipDraft.draftSeq) ? client.montclipDraft.draftSeq : -1;
       if (draftSeq >= prevSeq) {
         client.montclipDraft = {
@@ -1461,10 +1480,29 @@ async function handleRequest(req, res) {
           at: Date.now(),
         };
       }
-    } else if (!dirty) {
-      if (!client.montclipDraft || !draftSeq || draftSeq >= (client.montclipDraft.draftSeq || 0)) client.montclipDraft = null;
+    } else if (client.montclipDraft) {
+      const sameProject = !project || client.montclipDraft.project === project;
+      const curSeq = Number.isSafeInteger(client.montclipDraft.draftSeq) ? client.montclipDraft.draftSeq : 0;
+      if (sameProject && draftSeq >= curSeq) client.montclipDraft = null;
     }
     sendJSON(res, 200, { ok: true, dirty: !!client.montclipDraft });
+    return;
+  }
+  if (p === "/api/versions/conflict" && req.method === "POST") {
+    let a;
+    try { a = JSON.parse((await readBody(req)).toString("utf8") || "{}"); }
+    catch { sendJSON(res, 400, { error: "body must be JSON" }); return; }
+    try {
+      const out = history.saveConflict(a.project || null, {
+        localDoc: a.localDoc, externalDoc: a.externalDoc,
+        localName: a.localName, externalName: a.externalName,
+      });
+      broadcast("versions", JSON.stringify({ project: out.project, action: "save" }));
+      sendJSON(res, 200, out);
+    } catch (e) {
+      const st = e && e.status ? e.status : (/^no project/.test(e && e.message || "") ? 404 : 400);
+      sendJSON(res, st, { error: e && e.message ? e.message : String(e) });
+    }
     return;
   }
   if (embed && p === "/api/mobile-cut" && req.method === "POST") {
@@ -2173,7 +2211,11 @@ async function handleRequest(req, res) {
       if (uiClient && uiClient.montclipDraft) {
         const rawSeq = req.headers["x-montclip-draft-seq"];
         const putSeq = typeof rawSeq === "string" && /^\d+$/.test(rawSeq) ? Number(rawSeq) : null;
-        if (putSeq === null || putSeq >= (uiClient.montclipDraft.draftSeq || 0)) uiClient.montclipDraft = null;
+        const savedProj = meant && meant !== "?" ? meant : openProj;
+        const sameProj = !savedProj || uiClient.montclipDraft.project === savedProj;
+        if (sameProj && Number.isSafeInteger(putSeq) && putSeq >= (uiClient.montclipDraft.draftSeq || 0)) {
+          uiClient.montclipDraft = null;
+        }
       }
       const putReceipt = sanitizeHttp({
         ok: true,
