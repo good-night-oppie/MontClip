@@ -1535,8 +1535,10 @@ function holdToast(el, hide) {
 /** The held toasts (〔撤销〕 ones, and toastHeld) go when their time is up; a plain toast shown since keeps its own timer. */
 function hideHeldToast() {
   if (els.toast.classList.contains("has-action") || els.toast.classList.contains("held")) {
-    delete els.toast.dataset.conflict;
-    delete els.toast.dataset.conflictFail;
+    if (els.toast.dataset) {
+      delete els.toast.dataset.conflict;
+      delete els.toast.dataset.conflictFail;
+    }
     els.toast.classList.remove("show", "has-action", "held");
   }
 }
@@ -1544,9 +1546,11 @@ function hideHeldToast() {
  *  and the time stops while the pointer is on it. */
 function toastHeld(msg, opts = {}) {
   if (!els.toast) return;
-  delete els.toast.dataset.conflict;
-  if (opts.conflictFail) els.toast.dataset.conflictFail = "1";
-  else delete els.toast.dataset.conflictFail;
+  if (els.toast.dataset) {
+    delete els.toast.dataset.conflict;
+    if (opts.conflictFail) els.toast.dataset.conflictFail = "1";
+    else delete els.toast.dataset.conflictFail;
+  }
   els.toast.textContent = msg;
   els.toast.classList.remove("has-action");
   els.toast.classList.add("show", "held");
@@ -1557,8 +1561,10 @@ function toastHeld(msg, opts = {}) {
 function toast(msg) {
   if (EXPORT_WORKER) { bgWorker?.hooks.toast(msg); return; }   // nobody looks at an export page: the editor says it
   if (!els.toast) return;
-  delete els.toast.dataset.conflict;
-  delete els.toast.dataset.conflictFail;
+  if (els.toast.dataset) {
+    delete els.toast.dataset.conflict;
+    delete els.toast.dataset.conflictFail;
+  }
   els.toast.classList.remove("held", "has-action");
   els.toast.textContent = msg;
   els.toast.classList.add("show");
@@ -1566,7 +1572,7 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => els.toast.classList.remove("show"), 3200);
 }
-const conflictNoticeActive = () => !!(els.toast && els.toast.classList.contains("show") && (els.toast.dataset.conflict === "1" || els.toast.dataset.conflictFail === "1"));
+const conflictNoticeActive = () => !!(els.toast && els.toast.dataset && els.toast.classList.contains("show") && (els.toast.dataset.conflict === "1" || els.toast.dataset.conflictFail === "1"));
 
 /* True when keyboard events should go to a text-entry control (not range/checkbox). */
 function isTypingTarget(el) {
@@ -2242,8 +2248,8 @@ async function saveNow() {
         project.revision = nextRev;
         runtime.confirmedRevision = nextRev;
         if ((runtime.draftSeq || 0) === seq) runtime.unsavedDraft = false;
+        eventLog().settle(project.revision); persistUndoSoon();
       }
-      eventLog().settle(nextRev); persistUndoSoon();
     }
     ok = res.ok;
     return ok;
@@ -2502,13 +2508,20 @@ function hasUncoveredDraftDiff(localDoc, externalDoc) {
     if (COVERED_OR_META.has(k)) continue;
     if (stableJson(norm(k, localDoc[k])) !== stableJson(norm(k, externalDoc[k]))) return true;
   }
+  const activeSeqMeta = (doc) => {
+    const id = typeof SeqLib !== "undefined" && SeqLib.activeId ? SeqLib.activeId(doc) : (doc.sequence ?? null);
+    const entry = typeof SeqLib !== "undefined" && SeqLib.find && id ? SeqLib.find(doc, id) : null;
+    return [id ?? null, entry ? (entry.name ?? null) : null];
+  };
+  if (stableJson(activeSeqMeta(localDoc)) !== stableJson(activeSeqMeta(externalDoc))) return true;
   const otherSeqs = (doc) => {
     const others = typeof SeqLib !== "undefined" && SeqLib.others ? SeqLib.others(doc) : [];
     return others.map((s) => [s.id, s]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   };
   return stableJson(otherSeqs(localDoc)) !== stableJson(otherSeqs(externalDoc));
 }
-async function syncFromServer(force, opts = {}) {
+async function syncFromServer(force) {
+  const opts = arguments[1] || {};
   if (state.gesture || state.exporting || (!force && runtime.saveInFlight)) { runtime.pendingSync = true; return false; }
   runtime.pendingSync = false;
   if (state.binTab === "templates") fetchSaved("templates").then(() => { if (state.binTab === "templates") renderTemplatesTab(); });
@@ -2554,13 +2567,13 @@ async function syncFromServer(force, opts = {}) {
         if (!oldBackedUp) {
           runtime.unsavedDraft = true;
           runtime.saveFailed = true;
-          reportEditorDraft(true, oldDraftSeq, prevPid);
+          if (typeof reportEditorDraft === "function") reportEditorDraft(true, oldDraftSeq, prevPid);
           toastHeld(uiText("own.conflict-backup-failed"), { conflictFail: true });
           return false;
         }
-        reportEditorDraft(false, oldDraftSeq, prevPid);
+        if (typeof reportEditorDraft === "function") reportEditorDraft(false, oldDraftSeq, prevPid);
       } else if (prevPid && prevPid !== "?") {
-        reportEditorDraft(false, runtime.draftSeq || 0, prevPid);
+        if (typeof reportEditorDraft === "function") reportEditorDraft(false, runtime.draftSeq || 0, prevPid);
       }
       if (pid) runtime.projectId = pid;
       if (typeof MontClipEvents !== "undefined") runtime.eventLog = MontClipEvents.createLog(data.agentLog);
@@ -2625,23 +2638,24 @@ async function syncFromServer(force, opts = {}) {
       if (!backedUp) {
         runtime.unsavedDraft = true;
         runtime.saveFailed = true;
-        reportEditorDraft(true, expectedDraftSeq, expectedProjectId);
+        if (typeof reportEditorDraft === "function") reportEditorDraft(true, expectedDraftSeq, expectedProjectId);
         toastHeld(uiText("own.conflict-backup-failed"), { conflictFail: true });
         return false;
       }
       if (runtime.saveTimer) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; }
       runtime.unsavedDraft = false;
       runtime.saveFailed = false;
-      reportEditorDraft(false, expectedDraftSeq, expectedProjectId);
+      if (typeof reportEditorDraft === "function") reportEditorDraft(false, expectedDraftSeq, expectedProjectId);
       // the undo steps describe the superseded draft; replaying one would overwrite the external write
       runtime.undo.length = 0; runtime.redo.length = 0;
     }
     applyProject(data);
     runtime.confirmedRevision = data.revision || 0;
+    const externalNormalized = clash && typeof projectJSON === "function" ? projectJSON() : data;
     const extraAfter = before && typeof timelineExtraSnapshot === "function" ? timelineExtraSnapshot() : null;
     const batchId = !clash && typeof data.lastBatchId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(data.lastBatchId) ? data.lastBatchId : null;
     const rawStep = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media, extraBefore, extraAfter, batchId);
-    const step = clash && rawStep && hasUncoveredDraftDiff(localDraftForCheck, data) ? null : rawStep;
+    const step = clash && rawStep && typeof hasUncoveredDraftDiff === "function" && hasUncoveredDraftDiff(localDraftForCheck, externalNormalized) ? null : rawStep;
     if (step) { pushUndo(step, { noEvent: true }); persistUndoSoon(); }
     if (clash) {
       if (step) {
@@ -13294,7 +13308,7 @@ let toastHold = null;
 function dismissToast() {
   clearTimeout(toastTimer); toastTimer = null;
   if (toastHold) toastHold.stop();
-  if (els.toast) { delete els.toast.dataset.conflict; delete els.toast.dataset.conflictFail; els.toast.classList.remove("show", "has-action", "held"); }
+  if (els.toast) { if (els.toast.dataset) { delete els.toast.dataset.conflict; delete els.toast.dataset.conflictFail; } els.toast.classList.remove("show", "has-action", "held"); }
 }
 function toastAction(msg, label, onClick, note = "") {
   if (!els.toast) return;
@@ -13313,9 +13327,11 @@ function toastAction(msg, label, onClick, note = "") {
 function toastActions(msg, actions, opts = {}) {
   if (!els.toast) return;
   els.toast.textContent = "";
-  delete els.toast.dataset.conflictFail;
-  if (opts.conflict) els.toast.dataset.conflict = "1";
-  else delete els.toast.dataset.conflict;
+  if (els.toast.dataset) {
+    delete els.toast.dataset.conflictFail;
+    if (opts.conflict) els.toast.dataset.conflict = "1";
+    else delete els.toast.dataset.conflict;
+  }
   const span = document.createElement("span");
   span.textContent = msg;
   els.toast.append(span);
@@ -13323,7 +13339,7 @@ function toastActions(msg, actions, opts = {}) {
     const btn = document.createElement("button");
     btn.type = "button"; btn.className = "btn tiny toast-action"; btn.textContent = label;
     btn.addEventListener("click", () => {
-      delete els.toast.dataset.conflict;
+      if (els.toast.dataset) delete els.toast.dataset.conflict;
       els.toast.classList.remove("show", "has-action");
       onClick();
     }, { once: true });
@@ -23263,6 +23279,7 @@ async function runTrackJob(ticket, fail) {
         pruneSelection(); renderInspector(); drawFrame();
         return fail(res.status === 409 ? "the project changed while tracking — nothing was saved; run it again" : `could not save the project (${res.status}) — nothing was kept`);
       }
+      runtime.confirmedRevision = project.revision;
     }
     renderInspector(); drawFrame();
     const qs = used.map((sm) => sm[5]);
