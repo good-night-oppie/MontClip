@@ -391,6 +391,19 @@ test("late/reordered editor-draft notifications never resurrect settled drafts w
   assert.equal(blocked7.body.code, "DESKTOP_UNSAVED_CHANGES");
   assert.equal((await postDraft(sse2.uiToken, { project: pidA, dirty: false, draftSeq: 1 })).body.dirty, false);
   assert.equal((await tryCutA()).status, 200);
+
+  // Case 8 (PG cross-project interleaving on same tab): Q(pidA) dirty 15 -> delayed P(pidB) dirty 104 -> P(pidB) clear 104
+  // Q's unsaved protection MUST stay active (409) throughout all three steps!
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: true, draftSeq: 15 })).body.dirty, true);
+  assert.equal((await tryCutA()).status, 409, "step 1: Q(pidA) dirty 15 blocks mobile cut");
+  assert.equal((await postDraft(sse1.uiToken, { project: pidB, dirty: true, draftSeq: 104 })).body.dirty, true);
+  assert.equal((await tryCutA()).status, 409, "step 2: delayed P(pidB) dirty must NOT overwrite Q(pidA) protection");
+  assert.equal((await postDraft(sse1.uiToken, { project: pidB, dirty: false, draftSeq: 104 })).body.dirty, true);
+  const blocked8 = await tryCutA();
+  assert.equal(blocked8.status, 409, "step 3: P(pidB) clear must NOT drop Q(pidA) protection");
+  assert.equal(blocked8.body.code, "DESKTOP_UNSAVED_CHANGES");
+  assert.equal((await postDraft(sse1.uiToken, { project: pidA, dirty: false, draftSeq: 15 })).body.dirty, false);
+  assert.equal((await tryCutA()).status, 200, "Q(pidA) clear 15 releases protection");
 });
 
 test("POST /api/versions/conflict persists both L and X into version history, deduplicates retries, and rejects invalid docs", async (t) => {
