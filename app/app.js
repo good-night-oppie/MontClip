@@ -2192,31 +2192,36 @@ function scheduleSave() {
 async function saveNow() {
   if (EXPORT_WORKER) return false;
   const seq = runtime.draftSeq || 0;
+  const saveProjectId = runtime.projectId || null;
   const prevRev = project.revision || 0;
   const localDraftDoc = { ...projectJSON(), revision: prevRev, agentLog: eventLog().toJSON() };
   project.revision = prevRev + 1;
   const body = JSON.stringify({ ...projectJSON(), agentLog: eventLog().toJSON() }, null, 2);   // the event log is kept in the project (summaries)
   try {
     const headers = { "Content-Type": "application/json", "X-MontClip-Draft-Seq": String(seq) };
-    if (runtime.projectId) headers["X-FableCut-Project"] = runtime.projectId;   // the project this edit belongs to
+    if (saveProjectId) headers["X-FableCut-Project"] = saveProjectId;   // the project this edit belongs to
     if (runtime.uiChannelToken) headers["X-MontClip-Ui-Channel"] = runtime.uiChannelToken;
     const res = await fetch("/api/project", { method: "PUT", headers, body });
     if (res.status === 409) {
       // an external tool saved a newer revision while this change was pending
-      project.revision = prevRev;
-      const loaded = await syncFromServer(true, { conflict: true, localDraftDoc, draftSeq: seq });
+      if (!saveProjectId || runtime.projectId === saveProjectId) project.revision = prevRev;
+      const loaded = await syncFromServer(true, { conflict: true, localDraftDoc, draftSeq: seq, projectId: saveProjectId });
       runtime.saveFailed = loaded !== true;
       return loaded === true;   // the newer document on disk is now what this tab shows
     }
     runtime.saveFailed = !res.ok;
     if (res.ok) {
-      if ((runtime.draftSeq || 0) === seq) runtime.unsavedDraft = false;
+      if ((runtime.draftSeq || 0) === seq && (!saveProjectId || runtime.projectId === saveProjectId)) runtime.unsavedDraft = false;
       eventLog().settle(project.revision); persistUndoSoon();
-    } else {
+    } else if (!saveProjectId || runtime.projectId === saveProjectId) {
       project.revision = prevRev;
     }
     return res.ok;
-  } catch { project.revision = prevRev; runtime.saveFailed = true; return false; }
+  } catch {
+    if (!saveProjectId || runtime.projectId === saveProjectId) project.revision = prevRev;
+    runtime.saveFailed = true;
+    return false;
+  }
 }
 /** Write a pending edit now (and wait for one in flight), e.g. before switching projects.
  *  False when that save did not land. */
@@ -2486,6 +2491,12 @@ async function syncFromServer(force, opts = {}) {
     if (clash) {
       // Save both the unsaved desktop draft (L) and the external version (X) into version history
       // before replacing unsaved content or clearing redo, so neither state relies solely on the redo stack.
+      const expectedDraftSeq = Number.isSafeInteger(opts.draftSeq) ? opts.draftSeq : (runtime.draftSeq || 0);
+      const expectedProjectId = opts.projectId || runtime.projectId || pid || null;
+      const draftStale = () => (runtime.draftSeq || 0) !== expectedDraftSeq
+        || !!(expectedProjectId && runtime.projectId !== expectedProjectId)
+        || (!opts.conflict && !runtime.saveTimer && !runtime.unsavedDraft && !runtime.saveFailed);
+      if (draftStale()) return false;
       const localDraft = opts.localDraftDoc || { ...projectJSON(), agentLog: eventLog().toJSON() };
       let backedUp = false;
       try {
@@ -2494,7 +2505,7 @@ async function syncFromServer(force, opts = {}) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "save_conflict",
-            project: runtime.projectId && runtime.projectId !== "?" ? runtime.projectId : undefined,
+            project: expectedProjectId && expectedProjectId !== "?" ? expectedProjectId : undefined,
             localDoc: localDraft,
             externalDoc: data,
             localName: uiText("own.conflict-local-version-name"),
@@ -2503,18 +2514,18 @@ async function syncFromServer(force, opts = {}) {
         });
         backedUp = bRes.ok;
       } catch { backedUp = false; }
-      if (seq !== runtime.syncSeq) return false;
+      if (seq !== runtime.syncSeq || draftStale()) return false;
       if (!backedUp) {
         runtime.unsavedDraft = true;
         runtime.saveFailed = true;
-        reportEditorDraft(true, runtime.draftSeq);
+        reportEditorDraft(true, expectedDraftSeq);
         toastHeld(uiText("own.conflict-backup-failed"));
         return false;
       }
       if (runtime.saveTimer) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; }
       runtime.unsavedDraft = false;
       runtime.saveFailed = false;
-      reportEditorDraft(false, runtime.draftSeq);
+      reportEditorDraft(false, expectedDraftSeq);
       // the undo steps describe the superseded draft; replaying one would overwrite the external write
       runtime.undo.length = 0; runtime.redo.length = 0;
     }
