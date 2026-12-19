@@ -1151,6 +1151,50 @@ test("headless Chrome E2E (QQ #484 items 3, 4, 6): flushSave 409 aborts switch/v
   }
   assert.equal(foundFull6, true, "complete localDraft (clip + project.name) must be saved in Version history");
 
+  // ── PG #484 exportFrame counterexample: desktop L has different clips + portrait exportFrame {x:438,y:0,w:404,h:720},
+  //    mobile X has no exportFrame -> must route to no-undo branch (no partial restore button) and Version history restores full framing! ──
+  const revEf = await evalJs(`project.revision || 0`);
+  await evalJs(`(() => {
+    state.gesture = true;
+    project.clips.push({ id: "c_pg_ef_clip", kind: "text", mediaId: null, track: "V2", start: 0, duration: 1, props: { text: "EF_CLIP" } });
+    project.exportFrame = { x: 438, y: 0, w: 404, h: 720 };
+    runtime.unsavedDraft = true;
+    runtime.saveTimer = setTimeout(() => {}, 60000);
+    return true;
+  })()`);
+  const cutEf = await s.postJson("/api/mobile-cut", { action: "cut", project: pid1, expectedRevision: revEf, from: 0, to: 1 });
+  assert.equal(cutEf.status, 200);
+  const resEf = await evalJs(`(async () => { state.gesture = false; runtime.pendingSync = false; return await saveNow(); })()`);
+  assert.equal(resEf, false);
+  const toastEf = await evalJs(`({
+    text: els.toast.querySelector("span")?.textContent || "",
+    buttons: [...els.toast.querySelectorAll("button.toast-action")].map((b) => b.textContent),
+    undoLen: runtime.undo.length,
+  })`);
+  assert.equal(toastEf.text, MSG_ACCEPT_NO_UNDO_ZH, "exportFrame + clip draft must route to no-undo branch");
+  assert.deepEqual(toastEf.buttons, [BTN_KEEP_ZH], "must NOT show partial restore button that would drop exportFrame");
+  assert.equal(toastEf.undoLen, 0);
+
+  // Verify Version history contains complete L with BOTH c_pg_ef_clip AND exportFrame {x:438,y:0,w:404,h:720}, and restoring brings back full framing
+  const versEf = (await s.getJson(`/api/versions?project=${encodeURIComponent(pid1)}`)).body.versions;
+  let vEfL = null;
+  for (const v of versEf) {
+    const doc = (await s.getJson(`/api/versions/file?project=${encodeURIComponent(pid1)}&version=${v.v}`)).body;
+    if (doc.clips.some((c) => c.id === "c_pg_ef_clip") && doc.exportFrame &&
+        doc.exportFrame.x === 438 && doc.exportFrame.y === 0 && doc.exportFrame.w === 404 && doc.exportFrame.h === 720) {
+      vEfL = v.v;
+      break;
+    }
+  }
+  assert.ok(vEfL, "Version history must preserve desktop draft L with full portrait exportFrame");
+  assert.equal((await s.postJson("/api/versions", { action: "restore", project: pid1, version: vEfL })).status, 200);
+  const restoredEf = (await s.getProject()).doc;
+  assert.equal(restoredEf.clips.some((c) => c.id === "c_pg_ef_clip"), true);
+  assert.deepEqual(restoredEf.exportFrame, { x: 438, y: 0, w: 404, h: 720 });
+  await waitUntil(`(project.revision || 0) === ${restoredEf.revision}`);
+  const efInEditor = await evalJs(`project.exportFrame`);
+  assert.deepEqual(efInEditor, { x: 438, y: 0, w: 404, h: 720 }, "restored portrait exportFrame must appear in editor");
+
   // ── QQ Item 4: External project switch backs up old project's unsaved draft into old project's Version history ──
   const created = await s.postJson("/api/projects", { action: "new", name: "SecondProject", open: false });
   assert.equal(created.status, 200);

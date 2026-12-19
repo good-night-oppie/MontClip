@@ -2482,13 +2482,25 @@ function listenSSE() {
    they compare equal and are skipped without any timing heuristics. Deferred
    during gestures/exports and re-run when they end (runtime.pendingSync). */
 /** True when the server's document was loaded (a later caller may rely on it). */
-/** True when localDraft differs from externalDoc in project-level fields or non-active sequences
- *  that a single-sequence outsideEditStep cannot restore completely (QQ #484 item 6). */
+/** True when localDraft differs from externalDoc in any field (e.g. exportFrame, name, notes,
+ *  canvas/delivery settings, or non-active sequences) that a single-sequence outsideEditStep cannot
+ *  restore completely (QQ #484 item 6, PG #484 exportFrame counterexample). Uses an allowlist of
+ *  fields actually restored by outsideEditStep so new/unlisted fields fail safe to Version history. */
 function hasUncoveredDraftDiff(localDoc, externalDoc) {
   if (!localDoc || !externalDoc) return false;
-  const projectKeys = ["name", "notes", "width", "height", "fps", "folders", "collections", "delivery", "outputs", "encodeProfile", "songs"];
-  for (const k of projectKeys) {
-    if (stableJson(localDoc[k] ?? null) !== stableJson(externalDoc[k] ?? null)) return true;
+  const COVERED_OR_META = new Set([
+    // Restored by undoSnapshot + outsideEditStep + restoreSnapshot:
+    "clips", "markers", "comps", "media", "tracks", "buses", "master",
+    "inPoint", "outPoint", "captionOmissions", "lockedTracks", "hiddenTracks",
+    "disabledTracks", "untargetedTracks", "danmaku", "background",
+    // Non-content / structural metadata (other sequences checked below):
+    "revision", "lastBatchId", "agentLog", "panSchema", "sequence", "sequences",
+  ]);
+  const norm = (k, v) => (k === "folders" && (!Array.isArray(v) || !v.length) ? [] : (v ?? null));
+  const keys = new Set([...Object.keys(localDoc), ...Object.keys(externalDoc)]);
+  for (const k of keys) {
+    if (COVERED_OR_META.has(k)) continue;
+    if (stableJson(norm(k, localDoc[k])) !== stableJson(norm(k, externalDoc[k]))) return true;
   }
   const otherSeqs = (doc) => {
     const others = typeof SeqLib !== "undefined" && SeqLib.others ? SeqLib.others(doc) : [];
