@@ -1040,7 +1040,7 @@ const runtime = {
   seqUndo: new Map(),   // sequence id -> {undo, redo, time, sel}: each sequence keeps its own undo history this session
   seqOpen: null,        // the open sequence's id, to notice another one being opened
   audio: null,          // {ctx, master (sum), masterOut (fader), trackBus, recDest, meter?, meterReady?}
-  saveTimer: null, pendingSync: false,
+  saveTimer: null, pendingSync: false, unsavedDraft: false, draftSeq: 0, confirmedRevision: null, saveInFlight: false, saveQueued: false,
   sfxPreview: null,     // <audio> element for library sound previews
   importUrlAbort: null, // AbortController for an in-flight /api/import-url
   importFolderId: null, // Project-bin folder to place the next import into
@@ -1534,12 +1534,23 @@ function holdToast(el, hide) {
 }
 /** The held toasts (〔撤销〕 ones, and toastHeld) go when their time is up; a plain toast shown since keeps its own timer. */
 function hideHeldToast() {
-  if (els.toast.classList.contains("has-action") || els.toast.classList.contains("held")) els.toast.classList.remove("show", "has-action", "held");
+  if (els.toast.classList.contains("has-action") || els.toast.classList.contains("held")) {
+    if (els.toast.dataset) {
+      delete els.toast.dataset.conflict;
+      delete els.toast.dataset.conflictFail;
+    }
+    els.toast.classList.remove("show", "has-action", "held");
+  }
 }
 /** A line she must read to the end, with no button (VV, #221, 2026-11-07): it stays UNDO_TOAST_MS like a 〔撤销〕 toast,
  *  and the time stops while the pointer is on it. */
-function toastHeld(msg) {
+function toastHeld(msg, opts = {}) {
   if (!els.toast) return;
+  if (els.toast.dataset) {
+    delete els.toast.dataset.conflict;
+    if (opts.conflictFail) els.toast.dataset.conflictFail = "1";
+    else delete els.toast.dataset.conflictFail;
+  }
   els.toast.textContent = msg;
   els.toast.classList.remove("has-action");
   els.toast.classList.add("show", "held");
@@ -1550,13 +1561,18 @@ function toastHeld(msg) {
 function toast(msg) {
   if (EXPORT_WORKER) { bgWorker?.hooks.toast(msg); return; }   // nobody looks at an export page: the editor says it
   if (!els.toast) return;
-  els.toast.classList.remove("held");
+  if (els.toast.dataset) {
+    delete els.toast.dataset.conflict;
+    delete els.toast.dataset.conflictFail;
+  }
+  els.toast.classList.remove("held", "has-action");
   els.toast.textContent = msg;
   els.toast.classList.add("show");
   if (toastHold) toastHold.stop();
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => els.toast.classList.remove("show"), 3200);
 }
+const conflictNoticeActive = () => !!(els.toast && els.toast.dataset && els.toast.classList.contains("show") && (els.toast.dataset.conflict === "1" || els.toast.dataset.conflictFail === "1"));
 
 /* True when keyboard events should go to a text-entry control (not range/checkbox). */
 function isTypingTarget(el) {
@@ -1577,6 +1593,7 @@ async function connectServer() {
     if (!res.ok) throw 0;
     const data = await res.json();
     applyProject(data);
+    runtime.confirmedRevision = data.revision || 0;
     state.connected = true;
     els.projectName.textContent = projectStatusText();
     runtime.projectId = res.headers.get("X-FableCut-Project");
@@ -2169,19 +2186,54 @@ function centreMonoStems(ids, side = "left") {
   }
   scheduleSave();
 }
+function reportEditorDraft(dirty, seq = runtime.draftSeq, projectId = null) {
+  if (!state.connected || EXPORT_WORKER || !runtime.uiChannelToken) return;
+  const pid = projectId || (runtime.projectId && runtime.projectId !== "?" ? runtime.projectId : null);
+  if (dirty && !pid) return;
+  fetch("/api/editor-draft", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-MontClip-Ui-Channel": runtime.uiChannelToken },
+    body: JSON.stringify({ project: pid, dirty: !!dirty, baseRevision: Number.isSafeInteger(runtime.confirmedRevision) ? runtime.confirmedRevision : (project.revision || 0), draftSeq: seq }),
+  }).catch(() => { });
+}
 function scheduleSave() {
   state.dirtyTimeline = true;
   if (!state.connected || EXPORT_WORKER) return;   // an export page holds a copy: it never writes it back
+  runtime.unsavedDraft = true;
+  runtime.draftSeq = (runtime.draftSeq || 0) + 1;
+  reportEditorDraft(true, runtime.draftSeq);
   clearTimeout(runtime.saveTimer);
-  runtime.saveTimer = setTimeout(() => { runtime.saveTimer = null; runtime.saving = saveNow(); }, 400);
+  runtime.saveTimer = setTimeout(() => {
+    runtime.saveTimer = null;
+    if (runtime.saveInFlight) { runtime.saveQueued = true; return; }
+    runtime.saving = saveNow();
+  }, 400);
 }
 async function saveNow() {
   if (EXPORT_WORKER) return false;
-  project.revision++;
-  const body = JSON.stringify({ ...projectJSON(), agentLog: eventLog().toJSON() }, null, 2);   // the event log is kept in the project (summaries)
+  if (runtime.saveInFlight) {
+    runtime.saveQueued = true;
+    try { await runtime.saving; } catch { }
+    if (!runtime.saveQueued && !runtime.unsavedDraft && !runtime.saveFailed) return true;
+  }
+  runtime.saveInFlight = true;
+  runtime.saveQueued = false;
+  const seq = runtime.draftSeq || 0;
+  const saveProjectId = runtime.projectId || null;
+  const saveProjectGen = runtime.projectGen || 0;
+  const baseRev = Number.isSafeInteger(runtime.confirmedRevision) ? runtime.confirmedRevision : (project.revision || 0);
+  const nextRev = baseRev + 1;
+  const localDraftDoc = { ...projectJSON(), revision: baseRev, agentLog: eventLog().toJSON() };
+  const body = JSON.stringify({ ...projectJSON(), revision: nextRev, agentLog: eventLog().toJSON() }, null, 2);   // the event log is kept in the project (summaries)
+  let ok = false;
   try {
-    const headers = { "Content-Type": "application/json" };
-    if (runtime.projectId) headers["X-FableCut-Project"] = runtime.projectId;   // the project this edit belongs to
+    const headers = {
+      "Content-Type": "application/json",
+      "X-MontClip-Draft-Seq": String(seq),
+      "X-MontClip-Base-Revision": String(baseRev),
+    };
+    if (saveProjectId) headers["X-FableCut-Project"] = saveProjectId;   // the project this edit belongs to
+    if (runtime.uiChannelToken) headers["X-MontClip-Ui-Channel"] = runtime.uiChannelToken;
     const res = await fetch("/api/project", { method: "PUT", headers, body });
     if (res.status === 409) {
       // an external tool saved a newer revision while this change was pending
